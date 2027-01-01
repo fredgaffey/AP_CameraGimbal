@@ -25,7 +25,7 @@ M = {
     "stage_ending_not_cleared": (STAGE, "    reg32(ENDING_ADDRESS) = 0;\n", ""),
     "stage_cookie_check_ignored": (STAGE, " && h.cookie_check == ~COOKIE", ""),
     "stage_fallback_keeps_crashes": (STAGE, "        s.crashes = 0;\n        usable", "        usable"),
-    "stage_always_warm": (STAGE, "h.warm = warm;", "h.warm = (void)warm, 1;"),
+    "stage_always_warm": (STAGE, "h.warm = warm;", "h.warm = warm || true;"),
     "stage_uncounted_confirmed_refused": (STAGE, "        journal_write(s);  // an", "        if (!journal_write(s)) { factory_loader(); }  // an"),
     "stage_no_lost_journal_choice": (STAGE, "s.active = slot_valid(0, feed) ? 0 : 1;", "s.active = 0;"),
     "stage_interrupts_on": (STAGE, '        "cpsid i\\n"\n        "ldr r0', '        "cpsie i\\n"\n        "ldr r0'),
@@ -42,7 +42,7 @@ M = {
     "store_programs_used_word": (STORE, "if (reg32(address + i) != 0xFFFFFFFF ||\n            (word", "if ((word"),
     "store_bus_faults_not_ignored": (STORE, "reg32(SCB_CCR) = ccr_ | CCR_IGNORE_BUS_FAULTS;", "reg32(SCB_CCR) = ccr_; (void)CCR_IGNORE_BUS_FAULTS;"),
     "store_closed_slot_writable": (STORE, "(open_slots != 0 && inside(slot_base(open_slots - 1), SLOT_SIZE))", "inside(slot_base(0), 2 * SLOT_SIZE)"),
-    "store_vector_past_end": (STORE, " || vector >= base + image_size", ""),
+    "store_vector_past_end": (STORE, "vector >= base + image_size", "image_size == 0"),
     "store_vector_even": (STORE, "(vector & 1) == 0 || ", ""),
     "store_stack_alignment": (STORE, "stack % 8 != 0 || ", ""),
     "store_loader_keeps_cookie": (STORE, "        handoff().cookie = 0;\n", ""),
@@ -130,5 +130,5 @@ if __name__ == "__main__":
     for mutation in wanted:
         try:
             one(sys.argv[1], mutation)
-        except AssertionError as error:
-            print(error, flush=True)
+        except (AssertionError, subprocess.CalledProcessError) as error:
+            print(f"{mutation}: not run: {str(error)[:200]}", flush=True)
