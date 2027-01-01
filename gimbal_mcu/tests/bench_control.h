@@ -23,7 +23,7 @@ namespace Bench {
 
 using Sim::Vec;
 using Test::DEG;
-constexpr unsigned HZ = 4000;
+inline unsigned HZ = 4000;  // of the plant. Set before the first flight
 constexpr double BEGIN_S = 3.0, END_S = 8.0;  // measured part of a flight
 constexpr const char *KINDS[] = {"hover", "gust", "vibration", "turn", "follow", "fast_pan", "slow_pan", "step",
                                  "track", "knock", "start", "sitl_lock", "sitl_follow"};
@@ -35,6 +35,54 @@ struct Dice {
     double log(double low, double high) { return low * std::pow(high / low, flat(0, 1)); }
     double sign() { return flat(-1, 1) < 0 ? -1 : 1; }
 };
+
+// A board's own ranges, one "name low high" per line, from GIMBAL_BENCH_RANGES (bench_ranges.py writes it
+// from the board's hardware file). Without it the generic ranges below and in random_plant.h hold.
+inline const std::map<std::string, std::array<double, 2>> &board_ranges()
+{
+    static const std::map<std::string, std::array<double, 2>> ranges = [] {
+        std::map<std::string, std::array<double, 2>> all;
+        if (const char *path = std::getenv("GIMBAL_BENCH_RANGES")) {
+            std::ifstream file(path);
+            std::string name;
+            std::array<double, 2> r;
+            while (file >> name >> r[0] >> r[1]) all[name] = r;
+            if (all.empty() || !file.eof()) {
+                std::fprintf(stderr, "%s is not a list of ranges\n", path);
+                std::exit(2);
+            }
+        }
+        return all;
+    }();
+    return ranges;
+}
+
+inline void use_board(Sim::Plant_Config &c, uint32_t seed)
+{
+    Dice d(seed * 15485863U + 3U);
+    const auto draw = [&d](const std::string &name, double &value) {
+        const auto found = board_ranges().find(name);
+        if (found != board_ranges().end()) value = d.log(found->second[0], found->second[1]);
+        return found != board_ranges().end();
+    };
+    const char *axes[3] = {"roll", "pitch", "yaw"};
+    for (size_t i = 0; i < 3; i++) {
+        const std::string axis = axes[i];
+        if (draw("torque_nm_per_v_" + axis, c.torque_nm_per_v[i])) c.back_emf_nms[i] = 0.02 * c.torque_nm_per_v[i];
+        draw("back_emf_nms_" + axis, c.back_emf_nms[i]);
+        draw("coulomb_nm", c.coulomb_nm[i]);
+        draw("viscous_nms", c.viscous_nms[i]);
+        draw("encoder_error_rad", c.encoder_error_rad[i]);
+        if (draw("camera_moment_kgm", c.camera_moment_kgm[i])) c.camera_moment_kgm[i] *= d.sign();
+        draw("camera_inertia", c.camera_inertia[i]);
+        draw("roll_frame_inertia", c.roll_frame_inertia[i]);
+        draw("yaw_frame_inertia", c.yaw_frame_inertia[i]);
+    }
+    draw("gyro_noise_degs", c.gyro_noise_degs);
+    draw("accel_noise_g", c.accel_noise_g);
+    draw("encoder_noise_counts", c.encoder_noise_counts);
+    draw("winding_s", c.winding_s);
+}
 
 // The declared mechanisms of random_plant.h with every flaw added.
 inline Sim::Plant_Config flawed_plant(uint32_t seed)
@@ -57,6 +105,10 @@ inline Sim::Plant_Config flawed_plant(uint32_t seed)
     c.arm_damping = d.log(0.03, 0.12);
     c.supply = d.flat(0.8, 1.05);
     c.sag_per_v = d.flat(0, 0.02);
+    use_board(c, seed);
+    c.tick_hz = HZ;
+    c.demand_delay_ticks *= HZ / 4000;
+    c.imu_delay_ticks *= HZ / 4000;
     return c;
 }
 
@@ -372,7 +424,7 @@ inline void Run::measure(const float q_v[3], bool stabilising)
         const double rate = std::remainder(error[i] - last_[i], 360) * HZ;
         last_[i] = error[i];
         if (std::fabs(rate) < 2000) {  // not the step of the ideal itself
-            constexpr double FAST = 2 * M_PI * 200 / HZ;
+            const double FAST = 2 * M_PI * 200 / HZ;
             smooth_[i] += FAST / (1 + FAST) * (rate - smooth_[i]);
             slow_[i] += 2 * M_PI * 1 / HZ * (smooth_[i] - slow_[i]);
         }
@@ -392,7 +444,7 @@ inline void Run::measure(const float q_v[3], bool stabilising)
         peak_v_ = std::max(peak_v_, std::fabs(static_cast<double>(q_v[i])));
         last_q_[i] = q_v[i];
     }
-    if (tick_ % 4 == 0) {
+    if (tick_ % (HZ / 1000) == 0) {
         error_.push_back(error);
         rate_.push_back({smooth_[0] - slow_[0], smooth_[1] - slow_[1], smooth_[2] - slow_[2]});
         const double yaw = camera_.empty() ? angle[2] / DEG : camera_.back()[2] + std::remainder(angle[2] / DEG - camera_.back()[2], 360);

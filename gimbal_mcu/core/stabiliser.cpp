@@ -80,8 +80,8 @@ bool Stabiliser::init(const Stabiliser_Config &config)
     }
     for (const Axis_Loop &l : config.loop) {
         valid = valid && l.kp >= 0.0f && l.kp <= 20.0f && l.ki >= 0.0f && l.ki <= 1.0f && l.kd >= 0.0f && l.kd <= 40.0f &&
-                l.angle >= 0.0f && l.angle <= 100.0f && l.gyro_hz >= 50.0f && l.gyro_hz <= 0.25f * static_cast<float>(hz) &&
-                l.notch_hz >= 0.0f && l.notch_hz <= 0.25f * static_cast<float>(hz);
+                l.angle >= 0.0f && l.angle <= 100.0f && l.gyro_hz >= 50.0f && l.gyro_hz <= 0.35f * static_cast<float>(hz) &&
+                l.notch_hz >= 0.0f && l.notch_hz <= 0.35f * static_cast<float>(hz);
     }
     if (!valid || !imu_.configure(config.imu, static_cast<float>(hz))) {
         return false;

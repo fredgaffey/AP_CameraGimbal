@@ -11,7 +11,7 @@ float Foresight::step(uint64_t now_us, const Yaw_Intent &intent, float vehicle_r
     constexpr float JUDGE_PER_S = 5.0f;       // memory of how well the target foretold the turn
     constexpr float CLEAR = 0.0027f;          // (3 deg/s)^2. Smaller turns prove nothing
     constexpr float WOBBLE_RADS = 0.13962634f;  // 8 deg/s. Slower turns are left to the pull towards the centre
-    constexpr float SMOOTH_PER_S = 9.0f;
+    constexpr float SMOOTH_PER_S = 7.0f;
 
     if (intent.valid && intent.time_us > last_us_ && intent.time_us <= now_us) {
         const float gap = static_cast<float>(intent.time_us - last_us_) * 1.0e-6f;
@@ -36,7 +36,7 @@ float Foresight::step(uint64_t now_us, const Yaw_Intent &intent, float vehicle_r
 
     turning_ += 15.0f * dt_s * (vehicle_rads - turning_);
     const float seen = turning_ - clamp(turning_, WOBBLE_RADS);
-    const float wanted = clamp(trust_ * target + (1.0f - trust_) * seen, RATE_MAX);
+    const float wanted = clamp(fresh ? trust_ * target + (1.0f - trust_) * seen : seen, RATE_MAX);
     smooth_ += SMOOTH_PER_S * dt_s * (wanted - smooth_);
     out_ += SMOOTH_PER_S * dt_s * (smooth_ - out_);
     return out_;
