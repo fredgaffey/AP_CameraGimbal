@@ -189,6 +189,7 @@ const char *explain(Code code)
     case Code::BAD_HEADER: return "the gimbal says the package does not fit it";
     case Code::REJECTED_BEFORE: return "this build failed on this gimbal before";
     case Code::CHECK_FAILED: return "the image in the gimbal did not pass its check";
+    case Code::LOW_SUPPLY: return "the gimbal supply voltage is too low";
     case Code::FLASH_FAILED: return "the gimbal could not write its flash";
     default: return "the gimbal refused a request";
     }

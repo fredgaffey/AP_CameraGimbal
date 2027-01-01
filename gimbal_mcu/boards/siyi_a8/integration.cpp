@@ -28,13 +28,13 @@ constexpr float RAD_PER_DEG = 0.017453292519943295f;
 Gimbal::Controller controller;
 Gimbal::Output output;
 Calibration joints;
-Gimbal::Config_Error config_error;
+volatile Gimbal::Config_Error config_error;  // for a debugger
 float last_angle[Gimbal::AXIS_COUNT];
 uint64_t last_time_us;
 
-// Travel for yaw and pitch is from [angle.limits_normal]. Roll travel, torque scale,
-// speed, acceleration and gains are unknown and stay zero. The controller rejects such
-// a profile, so its output is inhibited until someone measures them.
+// Travel for yaw and pitch is from [angle.limits_normal]. Roll travel, safe voltage, speed,
+// acceleration, protection thresholds and gains are unknown and stay zero. The controller
+// rejects such a profile, so its output stays inhibited until someone measures them.
 Gimbal::Profile board_profile()
 {
     Gimbal::Profile p{};
@@ -48,7 +48,7 @@ Gimbal::Profile board_profile()
     p.lease_us = 1000000;
     for (Gimbal::Axis_Profile &axis : p.axis) {
         axis.present = true;
-        axis.drive = Gimbal::Drive_Kind::TORQUE;
+        axis.drive = Gimbal::Drive_Kind::VOLTAGE;
         axis.inputs = Gimbal::INPUT_ANGLE | Gimbal::INPUT_RATE;
     }
     p.axis[Gimbal::PITCH].min_rad = -90.0f * RAD_PER_DEG;
@@ -95,7 +95,8 @@ void integration_tick(uint64_t now_us, const Sensor_Frame &frame)
     }
     last_time_us = frame.time_us;
     controller.step(now_us, sample, nullptr, output);
-    // Torque has no known conversion to phase voltage, so the demand ends here.
+    // The demand ends here. Connecting it to motor_tick() needs the bench facts that
+    // motor.cpp lists as permits, and a profile that the controller accepts.
 }
 
 #else
@@ -110,27 +111,34 @@ void integration_tick(uint64_t, const Sensor_Frame &)
 
 #endif
 
-#if SIYI_A8_TEST_UPDATE_ENTRY
-
-// Test builds stand in for the update command of the missing protocol.
-extern "C" {
-volatile uint32_t test_update_request;
-}
-
-void integration_poll(uint64_t)
+Loader_Refusal request_loader(Request_Link link)
 {
-    if (test_update_request != 0) {
-        motor_off();
-        enter_loader();
+    if (link != Request_Link::USB) {
+        return Loader_Refusal::LINK;
     }
+    if (motor_active()) {
+        return Loader_Refusal::MOTORS_ACTIVE;
+    }
+    heater_output_kill();
+    enter_loader();
+    return Loader_Refusal::FLASH;
 }
 
-bool integration_can_enter_loader()
+namespace {
+uint64_t usb_reported_us;
+}
+
+void usb_entry_report(uint64_t now_us)
 {
-    return true;
+    usb_reported_us = now_us;
 }
 
-#elif SIYI_A8_SELF_UPDATE
+bool usb_entry_alive()
+{
+    return usb_reported_us != 0 && time_us() - usb_reported_us < 100000;
+}
+
+#if SIYI_A8_SELF_UPDATE
 
 // The update receiver owns UART5 until a camera protocol is linked.
 void integration_poll(uint64_t now_us)
@@ -140,26 +148,44 @@ void integration_poll(uint64_t now_us)
     Self_Update::update_poll(now_us, data, uart_read(PORT_CAMERA, data, sizeof(data)));
 }
 
-// The first stage reaches the loader without help from this image.
-bool integration_can_enter_loader()
-{
-    return true;
-}
-
 #else
 
-// No protocol is linked yet. Received bytes are discarded and nothing is transmitted.
-void integration_poll(uint64_t)
+// No serial protocol is linked yet. Received bytes are discarded.
+void integration_poll(uint64_t now_us)
 {
     uint8_t unused[64];
     for (uint8_t port = 0; port < PORT_COUNT; port++) {
         uart_read(static_cast<Port>(port), unused, sizeof(unused));
     }
+#if SIYI_A8_USB_LOADER_ENTRY
+    usb_loader_entry(now_us);
+#else
+    (void)now_us;
+#endif
 }
 
-bool integration_can_enter_loader()
+#endif
+
+#if SIYI_A8_TEST_UPDATE_ENTRY
+
+extern "C" {
+volatile uint32_t test_update_request;  // 1 + Request_Link
+volatile uint32_t test_update_answer;   // 1 + Loader_Refusal
+volatile uint32_t test_usb_fault;       // not zero: the device is not initialized or not serviced
+
+void usb_loader_entry(uint64_t now_us)
 {
-    return false;
+    if (test_usb_fault != 0) {
+        return;
+    }
+    usb_entry_report(now_us);
+    const uint32_t request = test_update_request;
+    if (request != 0) {
+        test_update_request = 0;
+        test_update_answer =
+            1 + static_cast<uint32_t>(request_loader(static_cast<Request_Link>(request - 1)));
+    }
+}
 }
 
 #endif

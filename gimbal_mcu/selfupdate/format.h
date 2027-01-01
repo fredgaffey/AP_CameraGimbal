@@ -10,8 +10,8 @@ namespace Self_Update {
 constexpr uint32_t PAGE = 2048;
 constexpr uint32_t STAGE_BASE = 0x08003800, STAGE_SIZE = 4 * PAGE;
 constexpr uint32_t JOURNAL_BASE = 0x08005800, JOURNAL_PAGES = 2;
-constexpr uint32_t SLOT_SIZE = 119 * PAGE, SLOT_COUNT = 2;
-constexpr uint32_t WINDOW_END = 0x0807D800;  // calibration starts here
+constexpr uint32_t SLOT_SIZE = 118 * PAGE, SLOT_COUNT = 2;
+constexpr uint32_t WINDOW_END = 0x0807D000;  // the plain build's guard page, then calibration
 constexpr uint32_t slot_base(uint32_t slot) { return 0x08006800 + slot * SLOT_SIZE; }
 constexpr uint32_t slot_image(uint32_t slot) { return slot_base(slot) + PAGE; }
 constexpr uint32_t IMAGE_MAX = SLOT_SIZE - PAGE;
@@ -19,7 +19,7 @@ constexpr uint32_t VECTOR_COUNT = 128, MARKER_OFFSET = 0x200, IMAGE_MIN = 0x204;
 constexpr uint32_t STACK_LOW = 0x20000400, STACK_HIGH = 0x200107F0;
 static_assert(JOURNAL_BASE == STAGE_BASE + STAGE_SIZE, "");
 static_assert(slot_base(0) == JOURNAL_BASE + JOURNAL_PAGES * PAGE, "");
-static_assert(slot_base(SLOT_COUNT) == WINDOW_END, "");
+static_assert(slot_base(SLOT_COUNT) <= WINDOW_END, "");  // one page is left over
 
 constexpr uint32_t BUILD_ID = 8;
 
@@ -71,6 +71,7 @@ enum class Code : uint8_t {
     INCOMPLETE,
     CHECK_FAILED,     // the image in flash did not pass
     FLASH_FAILED,
+    LOW_SUPPLY,
 };
 
 enum class Result : uint8_t { NONE, CONFIRMED, TRIAL_FAILED, IMAGE_INVALID, FELL_BACK };

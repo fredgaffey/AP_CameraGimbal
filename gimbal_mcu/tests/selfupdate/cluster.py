@@ -19,7 +19,7 @@ import run
 from rig import ROOT
 
 CLIENT = Path.home() / "random_stuff/load_balancer"
-NEED_STOCK = {"usb_routes", "second_transfer_before_restart", "loader_refuses_slot_image",
+NEED_STOCK = {"usb_routes", "guard_page_across_stock", "second_transfer_before_restart", "loader_refuses_slot_image",
               "slot_image_has_loader_marker"}
 COMMAND = ("python3 -m pip install -q --target pylib unicorn==2.1.4 && "
            "PYTHONPATH=pylib python3 -B gimbal_mcu/tests/selfupdate/run.py ")
@@ -30,11 +30,16 @@ def bundle(directory, names):
     for path in ("selfupdate", "tests/selfupdate", "tools", "boards/siyi_a8/tests"):
         shutil.copytree(ROOT / "gimbal_mcu" / path, directory / "gimbal_mcu" / path,
                         ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copy(ROOT / "gimbal_mcu/boards/siyi_a8/registers.h", directory / "gimbal_mcu/boards/siyi_a8")
     for context in {run.context_of(name).name for name in names}:
         source, target = run.WORK / context, directory / "build/selfupdate_test" / context
         target.mkdir(parents=True)
         if (source / "recorded.pickle").exists():
             shutil.copy(source / "recorded.pickle", target)
+        if "guard_page_across_stock" in names and (source / "plain").exists():
+            (target / "plain").mkdir()
+            for name in ("app.bin", "names.json"):
+                shutil.copy(source / "plain" / name, target / "plain")
         for image in source.glob("*/stage.bin"):
             build = image.parent
             (target / build.name).mkdir()

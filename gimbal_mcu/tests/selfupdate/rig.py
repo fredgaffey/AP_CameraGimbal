@@ -79,7 +79,7 @@ def loader_bytes():
 
 def installed(build, journal=None):
     """Flash right after a USB install of the build."""
-    image = board_model.flash_image(build.usb(), loader_bytes())
+    image = board_model.flash_image(build.usb(), loader_bytes(), marks=[0x69123456, board_model.READY])
     if journal is not None:
         put(image, JOURNAL, journal.ljust(2 * PAGE, b"\xff"))
     return image
@@ -90,8 +90,8 @@ def put(image, address, data):
 
 
 def page_hash(flash):
-    """Loader, first stage and saved pages, which no update may change."""
-    return hashlib.sha256(flash[:STAGE_END - FLASH] + flash[0x7D800:0x7F800]).hexdigest()
+    """What no update may change: loader, first stage, spare page, guard page, saved pages."""
+    return hashlib.sha256(flash[:STAGE_END - FLASH] + flash[SLOT_END[1] - FLASH:0x7F800]).hexdigest()
 
 
 def journal_records(flash):
@@ -121,7 +121,7 @@ class Rig(board_model.Machine):
         self.entries, self.sleeps, self.delays, self.slot_names = {}, set(), set(), [None, None]
         for slot, base in enumerate(SLOTS):
             size = struct.unpack_from("<I", self.flash, base - FLASH + 12)[0]
-            image = self.flash[base + PAGE - FLASH:base + PAGE - FLASH + (size if size < 0x3B001 else 0)]
+            image = self.flash[base + PAGE - FLASH:base + PAGE - FLASH + (size if size <= pack.IMAGE_MAX else 0)]
             entry = struct.unpack_from("<I", self.flash, base + PAGE + 4 - FLASH)[0] & ~1
             self.entries[entry] = slot
             names = self.known.get(hashlib.sha256(image).digest())
@@ -203,7 +203,7 @@ class Rig(board_model.Machine):
             self.violations.append(("store outside the update area", hex(a), hex(pc)))
         if old != 0xFFFFFFFF and value != 0:
             self.violations.append(("programmed twice", hex(a), hex(old), hex(value)))
-        mode = self._operation()
+        mode = self._operation("program")
         new = old & value
         self.log.append(("write", a, value))
         if mode == "before" or self.flash_refuses:
@@ -221,7 +221,7 @@ class Rig(board_model.Machine):
             self.violations.append(("erase outside the update area", hex(page), hex(pc)))
             return
         self.time += 20000
-        mode = self._operation()
+        mode = self._operation("erase")
         self.log.append(("erase", page))
         if mode != "before" and not self.flash_refuses:
             old = self.uc.mem_read(page, PAGE)
@@ -298,7 +298,7 @@ def replay(flash, log, index, mode, random):
 # UART5 requests, built independently of the C++ code
 QUERY, BEGIN, DATA, FINISH, ACTIVATE, ABORT = 1, 2, 3, 4, 5, 6
 CODES = ("OK BUSY NOT_READY MOTORS_ACTIVE BAD_REQUEST BAD_HEADER ALREADY_RUNNING REJECTED_BEFORE NO_SESSION "
-         "WRONG_OFFSET INCOMPLETE CHECK_FAILED FLASH_FAILED").split()
+         "WRONG_OFFSET INCOMPLETE CHECK_FAILED FLASH_FAILED LOW_SUPPLY").split()
 
 
 def frame(kind, payload=b"", sequence=0):

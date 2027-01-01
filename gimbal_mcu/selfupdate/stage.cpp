@@ -3,6 +3,7 @@
 //
 // It has no initialized or zeroed data, so nothing can depend on startup code.
 #include "../boards/siyi_a8/registers.h"
+#include "../boards/siyi_a8/retained.h"
 #include "store.h"
 
 using namespace Self_Update;
@@ -96,6 +97,12 @@ void stage_main()
 {
     Handoff &h = handoff();
     const bool warm = h.cookie == COOKIE && h.cookie_check == ~COOKIE;
+    // A crash needs evidence, since RAM also survives a short power dip. The loader clears
+    // every cause bit after a watchdog reset and at no other time.
+    const uint32_t causes = reg32(RCC_RESET_FLAGS) & RESET_CAUSES;
+    const bool watchdog = causes == 0 || (causes & RESET_BY_WATCHDOG) != 0;
+    const bool crashed = warm && (reg32(ENDING_ADDRESS) == ENDED_BY_FAULT || watchdog);
+    reg32(ENDING_ADDRESS) = 0;
     h.cookie = COOKIE;
     h.cookie_check = ~COOKIE;
     feed();
@@ -124,8 +131,7 @@ void stage_main()
         }
     }
 
-    // Starts of the active image. Only a crash leaves RAM intact after an unfinished start.
-    if (warm && s.unfinished != 0 && s.crashes < LOADER_CRASHES) {
+    if (crashed && s.unfinished != 0 && s.crashes < LOADER_CRASHES) {
         s.crashes++;
     }
     const bool failing = s.crashes >= FALLBACK_CRASHES || s.unfinished >= FALLBACK_UNFINISHED;

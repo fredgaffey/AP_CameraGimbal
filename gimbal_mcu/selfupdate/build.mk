@@ -3,7 +3,7 @@
 SRC ?= gimbal_mcu
 OUT ?= build/siyi_a8_selfupdate
 ARM_PREFIX ?= /opt/gcc-arm-none-eabi-10-2020-q4-major/bin/arm-none-eabi-
-DEFINES ?= -DGIMBAL_ALGORITHM_PID_MIN
+DEFINES ?=
 STAGE_SOURCES = $(addprefix $(SRC)/selfupdate/,stage.cpp store.cpp sha256.cpp)
 
 all: $(OUT)/stage.bin slot_a slot_b
@@ -18,9 +18,9 @@ $(OUT)/stage.bin: $(STAGE_SOURCES) $(wildcard $(SRC)/selfupdate/*.h) $(SRC)/self
 	$(ARM_PREFIX)size $(OUT)/stage.elf
 
 slot_a: ORIGIN = 0x08007000
-slot_b: ORIGIN = 0x08042800
+slot_b: ORIGIN = 0x08042000
 slot_a slot_b:
 	$(MAKE) -s -f $(SRC)/boards/siyi_a8/build.mk SRC=$(SRC) OUT=$(OUT)/$@ ARM_PREFIX=$(ARM_PREFIX) SELF_UPDATE=1 \
-		DEFINES="$(DEFINES) -DSIYI_A8_SELF_UPDATE=1 -Wl,--defsym=_slot_origin=$(ORIGIN),--defsym=_slot_length=0x3B000"
+		DEFINES="$(DEFINES) -DSIYI_A8_SELF_UPDATE=1 -Wl,--defsym=_slot_origin=$(ORIGIN),--defsym=_slot_length=0x3A800"
 
 .PHONY: all slot_a slot_b

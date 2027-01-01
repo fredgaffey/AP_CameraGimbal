@@ -43,6 +43,8 @@ struct Handoff {
     uint32_t cookie, cookie_check;
 };
 constexpr uint32_t HANDOFF_ADDRESS = 0x200104C0, HANDOFF_MAGIC = 0x46464F48;
+// Siyi_A8::Retained::ending. The stage is never replaced, so this address is fixed.
+constexpr uint32_t RETAINED_ADDRESS = 0x20010400, ENDING_ADDRESS = RETAINED_ADDRESS + 8;
 inline Handoff &handoff() { return *reinterpret_cast<Handoff *>(HANDOFF_ADDRESS); }
 inline uint32_t handoff_check(const Handoff &h) { return h.magic ^ h.slot ^ h.trial ^ h.warm; }
 

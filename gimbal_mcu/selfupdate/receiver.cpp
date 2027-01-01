@@ -17,7 +17,8 @@ constexpr uint64_t TRIAL_TIMEOUT_US = 120000000;
 constexpr uint64_t SESSION_TIMEOUT_US = 10000000;
 constexpr uint64_t RESET_DELAY_US = 50000;        // lets the last reply leave
 
-static_assert(sizeof(Siyi_A8::Retained) <= HANDOFF_ADDRESS - 0x20010400, "handoff overlaps");
+static_assert(sizeof(Siyi_A8::Retained) <= HANDOFF_ADDRESS - RETAINED_ADDRESS, "handoff overlaps");
+static_assert(offsetof(Siyi_A8::Retained, ending) == ENDING_ADDRESS - RETAINED_ADDRESS, "the stage reads this");
 
 enum class Phase : uint8_t { IDLE, RECEIVING, CHECKING, READY };
 
@@ -74,12 +75,18 @@ void stop_session()
     flash_open(NO_SLOT);
 }
 
-Code may_update()
+Code may_update(uint64_t now)
 {
     if (trial || !healthy) {
         return Code::NOT_READY;
     }
-    return Siyi_A8::motor_active() ? Code::MOTORS_ACTIVE : Code::OK;
+    if (Siyi_A8::motor_active()) {
+        return Code::MOTORS_ACTIVE;
+    }
+    // Stock treats 10 V or below as low. A dip during an erase is the likeliest power cut.
+    const Siyi_A8::Adc_Frame &adc = Siyi_A8::adc_latest();
+    const bool good = adc.time_us != 0 && now - adc.time_us < 200000 && adc.supply_v > 10.0f;
+    return good ? Code::OK : Code::LOW_SUPPLY;
 }
 
 uint32_t word_at(const uint8_t *p)
@@ -121,6 +128,7 @@ Code begin(const uint8_t *payload, size_t length)
         return Code::FLASH_FAILED;
     }
     flash_open(spare_slot());
+    Siyi_A8::watchdog_feed();  // one erase takes up to half of the 0.1 s limit
     if (!flash_erase(slot_base(spare_slot()))) {
         stop_session();
         return Code::FLASH_FAILED;
@@ -147,6 +155,9 @@ Code store_block(const uint8_t *payload, size_t length)
         return Code::BAD_REQUEST;
     }
     const uint32_t address = slot_image(spare_slot()) + next_offset;
+    if (address % PAGE == 0) {
+        Siyi_A8::watchdog_feed();
+    }
     if ((address % PAGE == 0 && !flash_erase(address)) || !flash_write(address, payload + 8, count)) {
         stop_session();
         return Code::FLASH_FAILED;
@@ -213,7 +224,7 @@ Code answer(uint8_t type, const uint8_t *payload, size_t length, uint64_t now)
         }
         return Code::OK;
     }
-    const Code allowed = may_update();
+    const Code allowed = may_update(now);
     if (allowed != Code::OK) {
         return allowed;
     }

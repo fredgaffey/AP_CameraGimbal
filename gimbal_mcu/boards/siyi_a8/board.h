@@ -13,7 +13,18 @@
 #define SIYI_A8_OFF_DRIVES_PA9_LOW 0
 #endif
 
-// Test builds only: stands in for the update command of a protocol that is not linked.
+// The heater gains are unmeasured and the sensors work without it, so it is an option.
+#ifndef SIYI_A8_HEATER
+#define SIYI_A8_HEATER 0
+#endif
+
+// Promises a linked USB driver that defines usb_loader_entry(). Without it the image never
+// marks itself healthy, and the boot guard returns it to the loader after eight starts.
+#ifndef SIYI_A8_USB_LOADER_ENTRY
+#define SIYI_A8_USB_LOADER_ENTRY 0
+#endif
+
+// Test builds only: stands in for the USB driver.
 #ifndef SIYI_A8_TEST_UPDATE_ENTRY
 #define SIYI_A8_TEST_UPDATE_ENTRY 0
 #endif
@@ -51,7 +62,21 @@ bool stack_intact();
 
 // Watchdog
 void watchdog_start();
+void watchdog_tighten();  // from 2 s to 0.1 s, once the main loop runs
 void watchdog_feed();
+
+// Shared data. Holds back the SPI and control interrupts but never the tick, which must
+// always be able to stop the motors. Data that the tick writes needs another method.
+inline uint32_t mask_shared()
+{
+    uint32_t previous;
+    __asm volatile("mrs %0, basepri\n msr basepri, %1\n isb" : "=&r"(previous) : "r"(0x40) : "memory");
+    return previous;
+}
+inline void unmask_shared(uint32_t previous)
+{
+    __asm volatile("msr basepri, %0" : : "r"(previous) : "memory");
+}
 
 // Sensors on SPI2. Setup is blocking and runs before the tick starts.
 constexpr uint8_t ENCODER_COUNT = 3;
@@ -66,11 +91,11 @@ struct Sensor_Frame {
     bool imu_valid;
 };
 void sensors_init();
-// Tick interrupt. Starts a read of all four devices. Returns false if the previous read
+// Tick interrupt. Starts a read of the IMU and all encoders. Returns false if the previous read
 // had not finished, after aborting it.
 bool sensors_start();
 bool sensors_running();
-const Sensor_Frame &sensors_latest();  // control tick, or with interrupts masked
+const Sensor_Frame &sensors_latest();  // control tick, or under mask_shared()
 uint32_t sensors_completed();
 uint32_t sensors_timeouts();
 bool imu_identified();
@@ -83,7 +108,7 @@ struct Port_Counters {
     uint32_t line_errors;
 };
 void uarts_init();
-void uarts_poll();
+bool uarts_poll();  // false while a receiver is stopped or a transmission is stuck
 size_t uart_read(Port port, uint8_t *data, size_t capacity);
 size_t uart_write(Port port, const uint8_t *data, size_t length);  // all or nothing
 const Port_Counters &uart_counters(Port port);
@@ -132,8 +157,20 @@ void motor_tick(const Sensor_Frame &frame, bool healthy);  // control tick
 void integration_init(const Calibration &calibration);
 void integration_tick(uint64_t now_us, const Sensor_Frame &frame);  // control tick, 1 kHz
 void integration_poll(uint64_t now_us);
-// True only when a linked protocol can call enter_loader(). Without it a boot is never
-// marked healthy, so the guard returns the unit to the loader after a few boots.
-bool integration_can_enter_loader();
+
+// USB driver interface. The driver defines usb_loader_entry(), which the main loop calls on
+// every pass. It services the device, hands an update request to request_loader(USB), and
+// calls usb_entry_report() on each pass in which the device is initialized and able to take
+// that request. A connected host is not needed. The healthy mark requires recent reports.
+extern "C" void usb_loader_entry(uint64_t now_us);
+void usb_entry_report(uint64_t now_us);
+bool usb_entry_alive();
+
+// The only way for a protocol to enter the factory loader. The loader was proven to
+// listen on USB alone: entered for a request from a serial link, it would strand the
+// gimbal until someone connects USB. So only USB requests pass, with motors inactive.
+enum class Request_Link : uint32_t { USB, EXTERNAL_UART, CAMERA_UART };
+enum class Loader_Refusal : uint32_t { LINK, MOTORS_ACTIVE, FLASH };
+Loader_Refusal request_loader(Request_Link link);  // returns only when refused
 
 }  // namespace Siyi_A8

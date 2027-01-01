@@ -57,6 +57,12 @@ class Context:
         else:
             rig.build_tree(self.directory / variant, *VARIANTS[variant], *self.changes, base=base)
 
+    def build_plain(self):
+        """The default application, without this feature."""
+        subprocess.run(["make", "-s", "-f", "gimbal_mcu/boards/siyi_a8/build.mk", f"OUT={self.directory / 'plain'}"],
+                       cwd=ROOT, check=True, capture_output=True)
+        rig.names_of(self.directory / "plain/app.elf", self.directory / "plain/names.json")
+
     def build_sender(self):
         self.directory.mkdir(parents=True, exist_ok=True)
         text = (ROOT / "gimbal_mcu/selfupdate/camera_sender.cpp").read_text()
@@ -87,7 +93,7 @@ class Context:
 
 SHARDS = 8
 SCENARIOS = {name: (getattr(scenarios, name), {}) for name in (
-    "sha256_of_every_length updates_from_card updates_over_a_bad_link block_rules wrong_image_is_refused refusals motors_block_updates "
+    "regions_do_not_overlap guard_page_across_stock power_dips_are_not_crashes sha256_of_every_length updates_from_card updates_over_a_bad_link block_rules wrong_image_is_refused refusals motors_block_updates "
     "crash_rolls_back hang_rolls_back sick_image_rolls_back deaf_image_rolls_back hang_with_watchdog_fed "
     "crash_after_confirmation short_power_cycles_reach_the_loader cut_then_update "
     "damaged_journal damaged_images flash_that_refuses handoff_state usb_routes loader_refuses_slot_image "
@@ -114,7 +120,13 @@ CONTROLS = {
     "no_fallback": ("crash_after_confirmation", ["old", "crash"], [
         (STAGE, "if ((failing || !usable) && s.previous_ok", "if ((failing || !usable) && false && s.previous_ok")]),
     "no_motor_gate": ("motors_block_updates", ["old", "new", "motors"], [
-        (RECEIVER, "return Siyi_A8::motor_active() ? Code::MOTORS_ACTIVE : Code::OK;", "return Code::OK;")]),
+        (RECEIVER, "if (Siyi_A8::motor_active()) {", "if (false) {")]),
+    "no_supply_gate": ("refusals", ["old", "new"], [
+        (RECEIVER, "return good ? Code::OK : Code::LOW_SUPPLY;", "return (void)good, Code::OK;")]),
+    "stuck_flash_waits_each_time": ("flash_that_refuses", ["old", "new"], [
+        (STORE, "    if (flash_busy()) {\n        return false;\n    }\n", "    flash_wait();\n")]),
+    "crash_without_evidence": ("power_dips_are_not_crashes", ["old", "new"], [
+        (STAGE, "if (crashed &&", "if ((crashed || warm) &&")]),
     "no_health_gate": ("refusals", ["old", "new"], [
         (RECEIVER, "if (trial || !healthy) {", "if (false) {")]),
     "no_offset_check": ("block_rules", ["old", "new"], [
@@ -152,6 +164,9 @@ EXPECTED = {
     "no_fallback": "(1, False)",
     "no_motor_gate": "'code': 'OK'",
     "no_health_gate": "'healthy': 0",
+    "no_supply_gate": "low supply",
+    "stuck_flash_waits_each_time": "stuck flash",
+    "crash_without_evidence": "fell back after power dips",
     "no_offset_check": "'code': 'OK'",
     "no_frame_crc": "answered a damaged block",
     "rejected_build_accepted": "a failed image was accepted again",
@@ -188,6 +203,8 @@ def prepare(name, variant):
     context = context_of(name)
     if variant is None:
         context.build_sender()
+    elif variant == "plain":
+        context.build_plain()
     else:
         context.build(variant)
 
@@ -198,7 +215,7 @@ def record():
 
 def prepare_all(pool, names):
     pool.submit(prepare, "normal", "old").result()
-    tasks = [("normal", v) for v in [*VARIANTS][1:] + [None]]
+    tasks = [("normal", v) for v in [*VARIANTS][1:] + [None, "plain"]]
     tasks += [(n, v) for n in names if n in CONTROLS for v in CONTROLS[n][1] + [None]]
     if any(n.startswith("release_") for n in names):
         tasks += [("release_", v) for v in RELEASE + [None]]

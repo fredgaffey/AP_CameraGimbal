@@ -2,9 +2,10 @@
 ENTRY(reset_handler)
 MEMORY
 {
-    /* To 0x0807D7FF. Slot builds in selfupdate/ set both symbols. */
+    /* To 0x0807CFFF. 0x0807D000 holds the guard's marks. Slot builds in selfupdate/ set
+       both symbols. */
     FLASH (rx)  : ORIGIN = DEFINED(_slot_origin) ? _slot_origin : 0x08003800,
-                  LENGTH = DEFINED(_slot_length) ? _slot_length : 488K
+                  LENGTH = DEFINED(_slot_length) ? _slot_length : 486K
     RAM (rwx)   : ORIGIN = 0x20000000, LENGTH = 0x10400
     /* Inside the RAM that stock uses (to 0x200107C7) and above the loader's RAM. */
     RETAINED (rw) : ORIGIN = 0x20010400, LENGTH = 0x100
@@ -19,6 +20,8 @@ SECTIONS
     .vectors : { KEEP(*(.vectors)) } > FLASH
     .marker (ORIGIN(FLASH) + 0x200) : { KEEP(*(.marker)) } > FLASH
     .guard : { *(.guard*) } > FLASH
+    /* Identity of this exact image, for the boot guard. */
+    .identity : { _build_id = . + 16; KEEP(*(.note.gnu.build-id)) } > FLASH
     .text : { *(.text*) *(.rodata*) . = ALIGN(8); } > FLASH
     .init_array : { KEEP(*(.preinit_array*)) KEEP(*(.init_array*)) } > FLASH
     .ARM.exidx : { *(.ARM.exidx* .ARM.extab*) } > FLASH
@@ -30,8 +33,13 @@ SECTIONS
     .bss (NOLOAD) : ALIGN(8) { _bss_start = .; *(.bss*) *(COMMON) . = ALIGN(8); _bss_end = .; } > RAM
     .retained (NOLOAD) : { KEEP(*(.retained)) } > RETAINED
     _image_end = LOADADDR(.data) + SIZEOF(.data);
-    /DISCARD/ : { *(.comment) *(.ARM.attributes) *(.note*) }
+    /DISCARD/ : { *(.comment) *(.ARM.attributes) }
 }
 ASSERT(SIZEOF(.vectors) == 0x200, "vector table must fill 0x200 bytes")
 ASSERT(SIZEOF(.marker) == 4, "marker missing")
 ASSERT(SIZEOF(.init_array) == 0, "static constructors are not run")
+ASSERT(SIZEOF(.identity) == 36, "SHA-1 build ID missing")
+/* The loader pops 16 bytes upward from the vector's stack pointer before the jump. If that
+   leaves RAM it faults on every boot and only SWD recovers the unit. Stock proves RAM up to
+   0x200107C7 only. */
+ASSERT(_stack_top + 16 <= 0x200107C8 - 0x400, "initial stack pointer too close to the end of RAM")

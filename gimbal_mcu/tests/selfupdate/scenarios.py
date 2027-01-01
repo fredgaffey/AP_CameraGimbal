@@ -180,6 +180,10 @@ def refusals(ctx):
     need(camera.ask(BEGIN, header[:-1] + bytes([header[-1] ^ 1]))["code"] == "BAD_HEADER")
     need(camera.ask(BEGIN, header[:-1])["code"] == "BAD_REQUEST")
     need(camera.ask(BEGIN, ctx.old.headers[1])["code"] == "ALREADY_RUNNING")
+    m.adc[2, 13] = 700
+    m.advance(1)
+    answer = camera.ask(BEGIN, header)
+    need(answer["code"] == "LOW_SUPPLY", "low supply", answer)
     need(camera.ask(99)["code"] == "BAD_REQUEST")
     need(not any(SLOTS[0] <= entry[1] < STATE for entry in m.log), "a refused request changed a slot")
     # On trial, nothing is accepted.
@@ -197,6 +201,26 @@ def motors_block_updates(ctx):
     answer = camera.ask(BEGIN, ctx.new.headers[1])
     need(answer["code"] == "MOTORS_ACTIVE", answer)
     need(not any(SLOTS[0] <= entry[1] < STATE for entry in m.log), "flash changed with active motors")
+
+
+def regions_do_not_overlap(ctx):
+    """Every byte of flash has one owner, and the code agrees with this table."""
+    import re
+    registers = (rig.ROOT / "gimbal_mcu/boards/siyi_a8/registers.h").read_text() if (
+        rig.ROOT / "gimbal_mcu/boards/siyi_a8/registers.h").exists() else ""
+    guard = 0x0807D000
+    need(f"MARK_PAGE = 0x{guard:08X}" in registers and f"STATE_PAGE = 0x{STATE:08X}" in registers, "pages moved")
+    regions = [("loader", FLASH, 0x3800), ("stage", pack.STAGE, pack.STAGE_SIZE), ("journal", JOURNAL, 2 * PAGE),
+               ("slot A", SLOTS[0], pack.SLOT_SIZE), ("slot B", SLOTS[1], pack.SLOT_SIZE),
+               ("spare", 0x0807C800, PAGE), ("guard", guard, PAGE), ("calibration", 0x0807D800, 4 * PAGE),
+               ("loader state", STATE, PAGE)]
+    for (name, base, size), following in zip(regions, [r[1] for r in regions[1:]] + [0x08080000]):
+        need(base % PAGE == 0 and base + size == following, name, "overlaps or leaves a gap")
+    header = (rig.ROOT / "gimbal_mcu/selfupdate/format.h").read_text()
+    need(re.search(r"SLOT_SIZE = 118 \* PAGE", header) and "WINDOW_END = 0x0807D000" in header, "format.h differs")
+    need(SLOTS[0] + PAGE + pack.IMAGE_MAX == SLOTS[1], "slot size")
+    # The largest image the package tool accepts ends before the spare page.
+    need(SLOTS[1] + PAGE + pack.IMAGE_MAX == 0x0807C800)
 
 
 # --- Trial and rollback ---------------------------------------------------------
@@ -267,6 +291,16 @@ def crash_after_confirmation(ctx):
     need(m.advance(60) == "loader" and len(m.launches) == 8, m.where, len(m.launches))
     need(m.r32(STATE) != READY)
     m.sanity()
+
+
+def power_dips_are_not_crashes(ctx):
+    """Resets that keep RAM but leave no fault or watchdog evidence."""
+    m = Rig(both(ctx))
+    m.start()
+    for dip in range(5):
+        need(m.decide() == OLD, "fell back after power dips", dip)
+        m.start(power_loss=False)
+    need(m.journal()["crashes"] == 0, m.journal())
 
 
 def short_power_cycles_reach_the_loader(ctx):
@@ -423,10 +457,11 @@ def damaged_images(ctx):
 
 def flash_that_refuses(ctx):
     """A trial start that cannot be counted must not happen."""
-    m = Rig(staged(ctx))
-    m.flash_refuses = True
-    m.start()
-    need(m.decide() == OLD, m.launches)
+    for fault in ("flash_refuses", "flash_busy"):
+        m = Rig(staged(ctx))
+        setattr(m, fault, True)
+        m.start()
+        need(m.decide() == OLD and not m.causes, "stuck flash" if fault == "flash_busy" else "", m.launches, m.causes)
 
 
 def handoff_state(ctx):
@@ -486,6 +521,50 @@ def usb_routes(ctx):
     flash = usb_send(waiting, ctx.old.usb())
     unchanged(flash)
     need(decide(flash)[0] == OLD, "stale update state survived a USB install")
+
+
+def guard_page_across_stock(ctx):
+    """The plain build's guard page while stock and then a replacement are installed."""
+    import json
+    import a8_original
+    stock = a8_original.load_image()
+    stock_app = stock[0x3800:0x3800 + 256552]
+    plain = (ctx.directory / "plain/app.bin").read_bytes()
+    names = json.loads((ctx.directory / "plain/names.json").read_text())
+    page = slice(0x7D000, 0x7D800)
+    waiting = bytearray(stock)
+    put(waiting, STATE, b"\0" * 4)
+    need(waiting[page] == b"\xff" * PAGE, "stock uses the guard page")
+
+    flash, starts = usb_send(waiting, plain), 0
+    while True:                         # the plain build returns to the loader by itself
+        m = rig.board_model.Machine(flash, names)
+        if m.boot(loader=True, power_loss=True) == "loader":
+            break
+        m.run(1.5)
+        flash, starts = bytes(m.uc.mem_read(FLASH, 0x80000)), starts + 1
+        need(starts < 20, "the plain build never returned to the loader")
+    used = flash[page]
+    need(used != b"\xff" * PAGE, "no marks were written")
+
+    flash = usb_send(flash, stock_app)
+    need(flash[page] == used, "the stock install changed the guard page")
+    running = a8_original.StockApplication(flash)
+    need(running.start() and running.flash()[page] == used, "stock changed the guard page")
+
+    waiting = bytearray(flash)
+    put(waiting, STATE, b"\0" * 4)
+    # The same plain image again: old marks must not count against it.
+    m = rig.board_model.Machine(usb_send(waiting, plain), names)
+    need(m.boot(loader=True, power_loss=True) == "application")
+    m.run(1.5)
+    need(m.reset_cause is None and m.r32(STATE) == READY, "old marks counted against a new install", m.reset_cause)
+    need(len(m.marks()) > len(used.rstrip(b"\xff")) // 4, "the start was not recorded")
+    # The self-update image: it neither reads nor changes the page.
+    flash = usb_send(waiting, ctx.old.usb())
+    m = boot(flash)
+    Camera(m).until_healthy()
+    need(m.journal()["unfinished"] == 0 and m.image()[page] == used, "the first stage changed the guard page")
 
 
 def second_transfer_before_restart(ctx):

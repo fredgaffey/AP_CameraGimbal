@@ -9,13 +9,20 @@ using namespace Siyi_A8;
 namespace {
 
 constexpr uint32_t SCB_CCR = 0xE000ED14, CCR_IGNORE_BUS_FAULTS = 1U << 8;
+static_assert(WINDOW_END == MARK_PAGE, "slots must end before the guard page");
 constexpr uint32_t RECORDS = PAGE / sizeof(Record), TOTAL = RECORDS * JOURNAL_PAGES;
 uint32_t open_slots;  // the slot that may be written plus one, or zero
 
-// Bounded so that a flash fault cannot hang the caller. Longer than any page erase.
+bool flash_busy()
+{
+    return (reg32(FLASH_STS) & FLASH_BUSY) != 0;
+}
+
+// Bounded: over 1 s at 8 MHz and 70 ms at 144 MHz, both longer than a page erase. No
+// operation starts while flash is busy, so a stuck controller costs one wait.
 void flash_wait()
 {
-    for (uint32_t i = 0; i < 0x200000 && (reg32(FLASH_STS) & FLASH_BUSY) != 0; i++) {
+    for (uint32_t i = 0; i < 0x100000 && flash_busy(); i++) {
     }
 }
 
@@ -30,7 +37,9 @@ bool flash_allowed(uint32_t address, uint32_t length)
 
 void erase_page(uint32_t page)
 {
-    flash_wait();
+    if (flash_busy()) {
+        return;
+    }
     reg32(FLASH_STS) = FLASH_FLAGS;
     reg32(FLASH_CTRL) = FLASH_PAGE_ERASE;
     reg32(FLASH_ADD) = page;
@@ -42,7 +51,9 @@ void erase_page(uint32_t page)
 
 bool program_word(uint32_t address, uint32_t value)
 {
-    flash_wait();
+    if (flash_busy()) {
+        return false;
+    }
     reg32(FLASH_STS) = FLASH_FLAGS;
     reg32(FLASH_CTRL) = FLASH_PROGRAM;
     reg32(address) = value;
