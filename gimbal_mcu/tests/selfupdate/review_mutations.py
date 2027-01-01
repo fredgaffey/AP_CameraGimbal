@@ -12,6 +12,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 STAGE, STORE, RECEIVER, SENDER = (f"selfupdate/{n}.cpp" for n in ("stage", "store", "receiver", "camera_sender"))
 M = {
+    # The same runs without a change. A mutation counts as caught only if these pass.
+    "unmutated_stage": (STAGE, "TRIAL_STARTS = 3", "TRIAL_STARTS = 3"),
+    "unmutated_receiver": (RECEIVER, "TRIAL_TIMEOUT_US = 120000000;", "TRIAL_TIMEOUT_US = 120000000;"),
+    "store_no_crc": (STORE, "record.crc == crc32(&record, offsetof(Record, crc)) &&", ""),
     "stage_trial_starts_4": (STAGE, "TRIAL_STARTS = 3", "TRIAL_STARTS = 4"),
     "stage_fallback_failures_4": (STAGE, "FALLBACK_FAILURES = 3", "FALLBACK_FAILURES = 4"),
     "stage_fallback_unfinished_9": (STAGE, "FALLBACK_UNFINISHED = 8", "FALLBACK_UNFINISHED = 9"),
@@ -117,14 +121,14 @@ def one(out, name):
         print(f"{name}: stopped before the scenarios: {done.stderr.strip().splitlines()[-1][:250]}", flush=True)
         shutil.rmtree(tree)
         return
-    command = ("export SELFUPDATE_PREBUILT=1 A8_MCU_IMAGE=$PWD/controller.bin; tar -xJf build.tar.xz; python3 -m pip install -q --target pylib "
+    command = ("export SELFUPDATE_PREBUILT=1 SELFUPDATE_STOP=1 A8_MCU_IMAGE=$PWD/controller.bin; tar -xJf build.tar.xz; python3 -m pip install -q --target pylib "
                "unicorn==2.1.4 && PYTHONPATH=pylib python3 -B gimbal_mcu/tests/selfupdate/run.py "
                "$(cat cases) | grep -v '^ok' | cut -c1-260")
     import json
     cases = json.loads(subprocess.run([sys.executable, "-B", "-c", "import cluster, run, json; print(json.dumps("
                                        "[n for n in run.SCENARIOS if n not in cluster.NEED_STOCK]))"],
                                       cwd=tree / "gimbal_mcu/tests/selfupdate", capture_output=True, text=True).stdout)
-    (tree / "bundle/cases").write_text(" ".join(cases))
+    (tree / "bundle/cases").write_text(" ".join(reversed(cases)))
     done = subprocess.run(["python3", "-m", "lb.submit", "--push", str(tree / "bundle"), "-n", "gsu-mutant-" + name.replace("_", "-"),
                            "--kind", "gimbal-selfupdate-mutant", "--group", "gsu-review-mutants", "--owner",
                            "AP_CameraGimbal", "--priority", "10", "--cpu", "4000", "--mem", "3000", "--timeout", "1h",

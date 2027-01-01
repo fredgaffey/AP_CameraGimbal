@@ -6,10 +6,11 @@ import struct
 import tempfile
 from pathlib import Path
 
-from unicorn import UC_HOOK_MEM_READ
+from unicorn import UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
+from unicorn.arm_const import UC_ARM_REG_FAULTMASK, UC_ARM_REG_PC
 
 import rig
-from rig import (ACTIVATE, BEGIN, DATA, FINISH, FLASH, JOURNAL, PAGE, QUERY, READY, SLOTS, STATE, Camera, Rig,
+from rig import (ABORT, ACTIVATE, BEGIN, DATA, FINISH, FLASH, JOURNAL, PAGE, QUERY, READY, SLOTS, STATE, Camera, Rig,
                  Sender, installed, pack, put, replay, result, write_card)
 
 OLD, NEW = (0, False), (1, True)        # confirmed slot A, and slot B on trial
@@ -157,7 +158,8 @@ def wrong_image_is_refused(ctx):
     need(m.journal()["candidate"] == pack.NO_SLOT, m.journal())
     # SHA-256 is right, but the image cannot run there.
     good = ctx.new.images[1]
-    for change in ((0, 0x20010800), (0, 0x20000004), (4, SLOTS[0] + PAGE + 0x301), (60, 0), (0x200, 0x732E)):
+    for change in ((0, 0x20010800), (0, 0x20000004), (4, SLOTS[0] + PAGE + 0x301), (60, 0), (0x200, 0x732E),
+                   (0, 0x20010004), (60, SLOTS[1] + PAGE + 0x400), (60, SLOTS[1] + PAGE + len(good) | 1)):
         bad = bytearray(good)
         struct.pack_into("<I", bad, *change)
         header = pack.slot_header(bytes(bad), 1, random.Random(change[1]).randbytes(8), "bad")
@@ -288,6 +290,7 @@ def crash_after_confirmation(ctx):
     Camera(m).until_healthy(20)
     need(m.launches[-1] == OLD and m.launches[:-1] == [(1, False)] * 3, m.launches)
     need(m.journal()["rejected"] == bad.id and m.journal()["result"] == 4, m.journal())
+    need(not any(m.journal()[k] for k in ("previous_ok", "crashes", "failures")), m.journal())
     # Without a previous image the factory loader is the last resort.
     m = boot(installed(bad))
     need(m.advance(60) == "loader" and len(m.launches) == 8, m.where, len(m.launches))
@@ -975,3 +978,336 @@ def long_run_forgives_crashes(ctx):
         need(m.journal()["failures"] == 0 and not m.causes, m.journal())
         need(not any(e[0] == "erase" for e in m.log[writes:]), "erased a page")
 
+
+# --- Gaps that the review's mutations showed ------------------------------------------
+
+def driving_trial(ctx):
+    build = ctx.variant("driving")
+    m = boot(staged(ctx, build))
+    m.advance(5, lambda m: m.where == "B")
+    return m
+
+
+def demand(m):
+    """Ask the test driver to drive, and run long enough for a poll after the control tick."""
+    m.w32(m.symbol("test_demand"), 1)
+    m.advance(0.02)
+    need(m.r32(m.symbol("test_demand")) == 0, "the test driver never saw the demand")
+    return m.motors()
+
+
+def motors_held_during_trial(ctx):
+    m = driving_trial(ctx)
+    camera = Camera(m)
+    m.advance(0.2)
+    for _ in range(3):
+        need(demand(m) == "released", "motors driven during a trial")
+        m.advance(0.15)
+    need(m.where == "B" and camera.ask(QUERY)["trial"], "the trial ended too early for this test")
+    need(camera.trial(), "not confirmed")
+    need(demand(m) == "driven", "the hold never ends")
+
+
+def motors_held_during_transfer(ctx):
+    m, camera = ready(ctx.variant("driving"))
+    need(demand(m) == "driven", "the test driver does not drive")
+    need(camera.ask(BEGIN, ctx.new.headers[1])["code"] == "MOTORS_ACTIVE")
+    m.start()                                       # released again
+    camera.until_healthy()
+    header, image = ctx.new.headers[1], ctx.new.images[1]
+    blocks = camera.blocks(header, image)
+    need(camera.ask(BEGIN, header)["code"] == "OK")
+    for block in blocks[:3]:
+        need(demand(m) == "released", "motors driven during a transfer")
+        need(camera.ask(DATA, block)["code"] == "OK")
+    m.w32(m.symbol("test_stuck"), 1)                # a driver that cannot be switched off
+    writes = len(m.log)
+    need(camera.ask(DATA, blocks[3])["code"] == "MOTORS_ACTIVE" and len(m.log) == writes, "wrote with motors on")
+    m.w32(m.symbol("test_stuck"), 0)
+    for block in blocks[3:]:
+        need(camera.ask(DATA, block)["code"] == "OK")
+    need(camera.finish(header)["code"] == "OK")
+    need(demand(m) == "released", "motors driven before the trial")
+    m.w32(m.symbol("test_stuck"), 1)
+    need(camera.ask(ACTIVATE)["code"] == "MOTORS_ACTIVE" and m.journal()["candidate"] == pack.NO_SLOT, "activated")
+    m.w32(m.symbol("test_stuck"), 0)
+    need(camera.ask(ACTIVATE)["code"] == "OK")
+    m.sanity()
+
+
+def outputs_off_at_restart(ctx):
+    """The heater stays locked in this build, so the test switches its pin on."""
+    m, camera = ready(ctx.old)
+    need(camera.send(ctx.new.headers[1], ctx.new.images[1])["code"] == "OK")
+    need(camera.ask(ACTIVATE)["code"] == "OK")
+    seen = []
+
+    def heater(m):
+        if m.reset_cause is None:
+            config = m.r32(0x40010C00)
+            m.w32(0x40010C00, config & ~(15 << 24) | 3 << 24)
+            m.w32(0x40010C0C, m.r32(0x40010C0C) | 1 << 6)
+            seen.append(m.heater_on())
+        return False
+    need(m.run(0.3, heater) == "software", "no restart")
+    need(seen and min(seen) > 0, "the heater was never on, so this shows nothing")
+    need(not m.heater_on() and m.motors() == "released", "outputs on at the restart", m.heater_on())
+
+
+def abort_ends_a_checked_session(ctx):
+    m, camera = ready(ctx.old)
+    header, image = ctx.new.headers[1], ctx.new.images[1]
+    need(camera.send(header, image)["code"] == "OK")
+    need(camera.ask(ABORT)["session"] == 0 and camera.ask(ACTIVATE)["code"] == "NO_SESSION", "ABORT was ignored")
+    need(camera.send(header, image)["code"] == "OK")
+    need(camera.ask(ACTIVATE)["code"] == "OK")
+    answer = camera.ask(ABORT)
+    need(answer is None or answer["session"] != 0, "ABORT released the motors after the decision")
+
+
+def torn_record_needs_its_crc(ctx):
+    """Power fails while BEGIN's record is written: one state word is torn and the rest is blank.
+
+    Magic, sequence and ranges look right. Only the last two words tell. With the CRC ignored
+    and the inverse written, the record would select the other slot.
+    """
+    flash = both(ctx)
+    for active, inverse, choice in ((1, True, OLD), (0, True, OLD), (1, False, OLD)):
+        record = bytearray(pack.record(3, active=active))
+        record[12:] = b"\xff" * 20
+        if inverse:         # a weak state word that settled after the record was complete
+            record = bytearray(pack.record(3, active=0))
+            record[8] |= active
+            if active == 0:
+                record[9] ^= 0xFE   # candidate 1: a trial nobody asked for
+        put(flash, JOURNAL + 64, record)
+        need(decide(flash)[0] == choice, "a damaged record was believed", active, inverse)
+
+
+def faults_in_single_flash_operations(ctx):
+    header = ctx.new.headers[1]
+
+    def journal(_kind, address):
+        return JOURNAL <= address < SLOTS[0]
+    # BEGIN must retire the previous image in the journal before it erases that image.
+    m, camera = ready(ctx.old)
+    m.refuse = journal
+    need(camera.ask(BEGIN, header)["code"] == "FLASH_FAILED", "began without a record")
+    need(not any(e[0] == "erase" and e[1] >= SLOTS[0] for e in m.log), "erased the previous image")
+    # A page that does not erase.
+    m.refuse = lambda kind, address: kind == "erase" and address == SLOTS[1]
+    put_header = bytes(128)
+    m.uc.mem_write(SLOTS[1], put_header)
+    need(camera.ask(BEGIN, header)["code"] == "FLASH_FAILED", "a failed erase was not noticed")
+    # An erase that works at the second try is enough.
+    tries = []
+    m.refuse = lambda kind, address: kind == "erase" and address == SLOTS[1] and (tries.append(0) or len(tries) == 1)
+    need(camera.ask(BEGIN, header)["code"] == "OK", "one failed erase ended the update")
+    blocks = camera.blocks(header, ctx.new.images[1])
+    need(camera.ask(DATA, blocks[0])["code"] == "OK")
+    # A word that is not blank before it is written.
+    m.w32(SLOTS[1] + PAGE + 128 + 8, 0x12345678)
+    need(camera.ask(DATA, blocks[1])["code"] == "FLASH_FAILED", "wrote over a used word")
+    # With no session open, the running code cannot change a slot.
+    writes = len(m.log)
+    need(m.call("flash_erase", SLOTS[1]) == 0 and len(m.log) == writes, "a closed slot was erased")
+    m.sanity()
+
+
+def confirmation_that_cannot_be_recorded(ctx):
+    m = boot(staged(ctx))
+    m.advance(5, lambda m: m.where == "B")
+    m.refuse = lambda _kind, address: JOURNAL <= address < SLOTS[0]
+    Camera(m).trial(25)
+    need(m.launches[-1] == OLD and m.causes == ["software"], "runs on without a record", m.launches, m.causes)
+
+
+def last_resort_overwrites_the_ready_word(ctx):
+    flash = installed(ctx.old)
+    put(flash, SLOTS[0], b"\0" * PAGE)
+    m = Rig(flash)
+    m.refuse = lambda kind, address: kind == "erase" and address == STATE
+    m.start()
+    need(m.decide() == "loader" and m.r32(STATE) != READY, "the loader cannot be reached")
+    # A new page whose first record cannot be written.
+    full = both(ctx)
+    put(full, JOURNAL, b"".join(pack.record(n + 1, previous_ok=1) for n in range(64)))
+    m = Rig(full)
+    m.refuse = lambda kind, address: kind == "write" and address < JOURNAL + PAGE + 32 and address >= JOURNAL + PAGE
+    m.start()
+    need(m.decide() == OLD and m.journal()["unfinished"] == 1, "one bad word stopped the journal", m.journal())
+    # A confirmed image still starts if nothing can be recorded.
+    m = Rig(both(ctx))
+    m.flash_refuses = True
+    m.start()
+    need(m.decide() == OLD, "a confirmed image needs a working journal")
+
+
+def watchdog_is_fed_around_long_work(ctx):
+    """The stage against the loader's 5 s, the receiver against 0.1 s."""
+    feeds = []
+
+    def fed(_u, _access, _a, _size, value, _):
+        if value == 0xAAAA:
+            feeds.append(m.time)
+    m = Rig(both(ctx, active=1))
+    m.start()
+    m.uc.hook_add(UC_HOOK_MEM_WRITE, fed, begin=0x40003000, end=0x40003003)
+    need(m.decide() == (1, False))
+    need(len(feeds) >= len(ctx.new.images[1]) // PAGE, "the stage feeds only", len(feeds), "times")
+    # The page change in BEGIN takes one erase, and the slot header needs another.
+    m = boot(installed(ctx.old))
+    m.uc.hook_add(UC_HOOK_MEM_WRITE, fed, begin=0x40003000, end=0x40003003)
+    camera, ages = Camera(m), []
+    camera.until_healthy()
+    page = bytes(m.uc.mem_read(JOURNAL, PAGE))
+    used = next(i for i in range(0, PAGE, 32) if page[i:i + 4] == b"\xff" * 4)
+    m.uc.mem_write(JOURNAL + used, bytes(PAGE - used))
+    m.refuse = lambda kind, address: bool(kind == "erase" and address >= SLOTS[0] and ages.append(m.time - feeds[-1]))
+    need(camera.ask(BEGIN, ctx.new.headers[1])["code"] == "OK")
+    need(ages[0] < 21000, "the erases in BEGIN share one feed", ages)
+    ages.clear()
+    for n, block in enumerate(camera.blocks(ctx.new.headers[1], ctx.new.images[1])[:16 * 9 + 1]):
+        m.advance(0.0011 * (n % 7))
+        need(camera.ask(DATA, block)["code"] == "OK")
+    need(len(ages) == 10 and max(ages) < 20500, "a page erase without a feed just before it", ages)
+
+
+def probe_before_healthy_does_not_count(ctx):
+    m = boot(staged(ctx))
+    m.advance(5, lambda m: m.where == "B")
+    camera = Camera(m)
+    probe = pack.slot_header(bytes(0x204), 0, ctx.new.id, "")
+    answer = camera.ask(BEGIN, probe)
+    need(answer["code"] == "ALREADY_RUNNING" and answer["healthy"] == 0, answer)
+    m.advance(2)
+    need(m.journal()["candidate"] == 1 and m.journal()["active"] == 0, "confirmed without a probe while healthy")
+
+
+def counts_follow_the_right_image(ctx):
+    flash = staged(ctx)
+    put(flash, JOURNAL, pack.record(1) + pack.record(2, candidate=1, unfinished=2, crashes=1, failures=1))
+    m = boot(flash)
+    camera = Camera(m)
+    m.advance(5, lambda m: m.where == "B")
+    m.advance(1)
+    need(camera.ask(QUERY)["healthy"] and m.journal()["unfinished"] == 2, "the trial cleared the other image's count")
+    need(camera.trial(), "not confirmed")
+    j = m.journal()
+    need((j["active"], j["previous_ok"], j["crashes"], j["unfinished"], j["failures"]) == (1, 1, 0, 0, 0), j)
+    need(m.r32(SLOTS[1] + 128) ^ m.r32(SLOTS[1] + 132) == 0xFFFFFFFF, "the confirmed slot is not marked")
+    camera.until_healthy()
+    need(camera.ask(BEGIN, ctx.newer.headers[0])["code"] == "OK" and m.journal()["previous_ok"] == 0, m.journal())
+
+
+def missing_handoff_is_a_trial(ctx):
+    m = Rig(staged(ctx))
+    m.start()
+    need(m.decide() == NEW)
+    m.w32(0x200104C0, 0)
+    m.advance(0.3)
+    need(Camera(m).ask(QUERY)["trial"] == 1, "without a handoff the image believes it is confirmed")
+
+
+def no_erase_by_an_application_that_drives(ctx):
+    """Even if the rest of the journal page turns out to be unusable after the start."""
+    m = Rig(installed(ctx.variant("motors"), pack.record(1)))
+    m.start()
+    need(m.decide() == OLD)
+    m.uc.mem_write(JOURNAL + 64, bytes(PAGE - 64))
+    writes = len(m.log)
+    m.advance(1.5)
+    need(m.where == "A" and not any(e[0] == "erase" for e in m.log[writes:]), "erased a page with motors active")
+
+
+def stale_supply_reading(ctx):
+    m, camera = ready(ctx.old)
+    m.adc_hang = True
+    m.advance(0.4)
+    need(camera.ask(BEGIN, ctx.new.headers[1])["code"] == "LOW_SUPPLY", "believed an old supply reading")
+
+
+def one_fault_is_counted_once(ctx):
+    m = Rig(both(ctx))
+    m.start()
+    need(m.decide() == OLD)
+    m.w32(0x20010408, 0x0FA17ED5)           # the application's fault handler ended this run
+    for _ in range(4):
+        m.start(power_loss=False)
+        need(m.decide() == OLD, "one fault led to a fallback")
+    need(m.journal()["crashes"] == 1, m.journal())
+    need(m.r32(0x200104C0 + 12) == 1, "RAM was kept")
+    m.start(power_loss=True)
+    need(m.decide() == OLD and m.r32(0x200104C0 + 12) == 0, "RAM was not kept")
+
+
+def flash_reads_tolerate_bus_faults(ctx):
+    """A half-written word may raise a bus fault, so each read of slots and journal must ignore one."""
+    m, bad, reads = Rig(both(ctx)), set(), []
+
+    def read(u, _access, a, _size, _value, _):
+        pc = u.reg_read(UC_ARM_REG_PC)
+        if pack.STAGE <= pc < JOURNAL:
+            reads.append(a)
+            if not m.r32(0xE000ED14) & 0x100 or not u.reg_read(UC_ARM_REG_FAULTMASK) & 1:
+                bad.add(hex(a))
+    m.start()
+    m.uc.hook_add(UC_HOOK_MEM_READ, read, begin=JOURNAL, end=SLOTS[0] + 3 * PAGE)
+    need(m.decide() == OLD and len(reads) > 1000)
+    bad -= {hex(SLOTS[0] + PAGE), hex(SLOTS[0] + PAGE + 4)}     # the launch, after the check
+    need(not bad, "unprotected reads", sorted(bad)[:5])
+
+
+def late_status_is_not_believed(ctx):
+    """An old answer that arrives after the restart must not end the wait for the trial."""
+    m, _ = ready(ctx.old)
+    with tempfile.TemporaryDirectory() as card:
+        write_card(card, ctx.new)
+        sender = Sender(m, ctx.library)
+        kept = {}
+
+        def late(data):
+            found = rig.replies(data)
+            if found and found[0]["type"] == QUERY:
+                kept.setdefault("old", data)
+            if ACTIVATE in sender.sent and sender.sent[-1] == QUERY and "used" not in kept:
+                kept["used"] = True
+                return kept["old"]
+            return data
+        sender.to_camera = late
+        need(sender.run(card) == "INSTALLED" and "used" in kept, result(card))
+
+
+def card_that_loses_writes(ctx):
+    m, _ = ready(ctx.old)
+    with tempfile.TemporaryDirectory() as card:
+        write_card(card, ctx.new)
+        sender = Sender(m, ctx.library)
+        flag = ctypes.c_int.in_dll(sender.library, "test_card_loses_data")
+        flag.value = 1
+        try:
+            outcome = sender.run(card)
+        finally:
+            flag.value = 0
+        need(outcome == "CARD_NOT_WRITABLE" and BEGIN not in sender.sent, "sent without a kept record", outcome)
+
+
+def package_of_two_builds(ctx):
+    m, _ = ready(ctx.old)
+    a, b = ctx.new, ctx.newer
+    data = pack.with_crc(struct.pack("<III", 0x31504741, pack.BOARD, 2)) + (
+        a.headers[0] + a.images[0] + b.headers[1] + b.images[1])
+    with tempfile.TemporaryDirectory() as card:
+        write_card(card, a, package=data)
+        sender = Sender(m, ctx.library)
+        need(sender.run(card) == "REJECTED" and BEGIN not in sender.sent, result(card))
+
+
+def arming_during_a_transfer_ends_it_at_once(ctx):
+    m, camera = ready(ctx.old)
+    with tempfile.TemporaryDirectory() as card:
+        write_card(card, ctx.new)
+        sender = Sender(m, ctx.library)
+        sender.disarmed = lambda: sender.sent.count(DATA) < 5
+        need(sender.run(card) == "INTERRUPTED", result(card))
+    need(camera.ask(QUERY)["session"] == 0, "the gimbal waits for its own timeout")

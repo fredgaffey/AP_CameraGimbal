@@ -42,6 +42,14 @@ VARIANTS = {
                    "            for (;;) {\n            }\n        }\n")],
     "eager_broken": [(MAIN, "    clock_init();\n", "    boot_guard_mark_healthy(false);\n    clock_init();\n"),
                      (RECEIVER, "    if (!header_ok(header, spare_slot())) {", "    if (true) {")],
+    # A motor driver that starts when a test asks, and one that also cannot be switched off.
+    "driving": [("boards/siyi_a8/motor.cpp", "void motor_off()\n{\n    constexpr uint8_t PORT_A_PINS[] = {1, 2, 3, 9}, PORT_B",
+                 "extern \"C\" {\nvolatile uint32_t test_demand, test_stuck;\n}\nstatic volatile bool driven;\n\n"
+                 "void motor_off()\n{\n    driven = false;\n    constexpr uint8_t PORT_A_PINS[] = {1, 2, 3, 9}, PORT_B"),
+                ("boards/siyi_a8/motor.cpp", "{\n    return false;\n}", "{\n    return driven || test_stuck != 0;\n}"),
+                ("boards/siyi_a8/motor.cpp", "void motor_tick(const Sensor_Frame &, bool)\n{\n}",
+                 "void motor_tick(const Sensor_Frame &, bool)\n{\n    if (test_demand != 0) {\n        test_demand = 0;\n"
+                 "        driven = true;\n        pin_mode(GPIOA, 1, 0xB);\n    }\n}")],
     "motors": [("boards/siyi_a8/motor.cpp", "{\n    return false;\n}", "{\n    return true;\n}")],
 }
 
@@ -78,7 +86,8 @@ class Context:
             assert text.count(old) == 1, old
             text = text.replace(old, new)
         source = self.directory / "camera_sender.cpp"
-        source.write_text(text)
+        source.write_text('#include <stdio.h>\nextern "C" int test_rename(const char *, const char *);\n'
+                          + text.replace(" rename(", " test_rename("))
         update = ROOT / "gimbal_mcu/selfupdate"
         subprocess.run(["g++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-fPIC", "-shared", f"-I{update}", source,
                         update / "sha256.cpp", ROOT / "gimbal_mcu/tests/selfupdate/sender_abi.cpp", "-o",
@@ -112,7 +121,14 @@ SCENARIOS = {name: (getattr(scenarios, name), {}) for name in (
     "last_attempt_result_is_true camera_cut_inside_a_block crash_with_worn_journal_reaches_usb "
     "lost_journal_keeps_the_confirmed_image package_copied_again_is_installed "
     "card_moved_to_a_second_gimbal_installs two_senders one_misread_of_the_journal "
-    "fallback_after_eight_unfinished_starts checked_image_waits_for_the_request long_run_forgives_crashes ").split()}
+    "fallback_after_eight_unfinished_starts checked_image_waits_for_the_request long_run_forgives_crashes "
+    "motors_held_during_trial motors_held_during_transfer outputs_off_at_restart "
+    "abort_ends_a_checked_session torn_record_needs_its_crc faults_in_single_flash_operations "
+    "confirmation_that_cannot_be_recorded last_resort_overwrites_the_ready_word "
+    "watchdog_is_fed_around_long_work probe_before_healthy_does_not_count counts_follow_the_right_image "
+    "missing_handoff_is_a_trial no_erase_by_an_application_that_drives stale_supply_reading "
+    "one_fault_is_counted_once flash_reads_tolerate_bus_faults late_status_is_not_believed "
+    "card_that_loses_writes package_of_two_builds arming_during_a_transfer_ends_it_at_once ").split()}
 SCENARIOS |= {f"cuts_while_deciding_{n}": (scenarios.cuts_while_deciding, dict(used=n)) for n in (1, 64, 128)}
 SCENARIOS |= {f"power_cuts_{n}": (scenarios.power_cuts, dict(share=n, shares=SHARDS)) for n in range(SHARDS)}
 
@@ -124,7 +140,7 @@ CONTROLS = {
         (RECEIVER, "!same_bytes(digest, incoming.sha256, sizeof(digest)) ||", "")]),
     "no_vector_check": ("wrong_image_is_refused", ["old", "new"], [
         (RECEIVER, "!slot_vectors_ok(spare_slot(), incoming.image_size) ||", "")]),
-    "no_journal_crc": ("damaged_journal", ["old", "new"], [
+    "no_journal_crc": ("torn_record_needs_its_crc", ["old", "new"], [
         (STORE, "record.crc == crc32(&record, offsetof(Record, crc)) &&", "")]),
     "journal_erases_newest_page": ("cuts_while_deciding_128", ["old", "new"], [
         (STORE, "const uint32_t other = 1 - home;", "const uint32_t other = home;")]),
@@ -297,6 +313,9 @@ def main(names):
                 good = error is None
                 print(f"{'ok  ' if good else 'FAIL'} {name} ({seconds:.0f} s){'' if good else ': ' + error}", flush=True)
             failures += not good
+            if failures and "SELFUPDATE_STOP" in os.environ:    # one failure is enough for a mutation
+                pool.shutdown(wait=False, cancel_futures=True)
+                break
     print(f"{len(names) - failures} of {len(names)} passed in {time.time() - start:.0f} s")
     return 1 if failures else 0
 

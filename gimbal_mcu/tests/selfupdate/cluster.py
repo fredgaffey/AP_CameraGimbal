@@ -49,7 +49,7 @@ def bundle(directory, names):
                 shutil.copy(build / slot / "app.bin", target / build.name / slot)
                 found = rig.board_model.symbols(build / slot / "app.elf")
                 (target / build.name / slot / "names.json").write_text(json.dumps(
-                    {key: found[key] for key in ("delay_us", "main_loop") if key in found}))
+                    {key: found[key] for key in ("delay_us", "main_loop", "flash_erase", "test_demand", "test_stuck") if key in found}))
     # The variants are nearly the same, so xz makes them small enough to push.
     subprocess.run(["tar", "-cJf", "build.tar.xz", "build"], cwd=directory, check=True)
     shutil.rmtree(directory / "build")

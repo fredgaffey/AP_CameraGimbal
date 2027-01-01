@@ -155,6 +155,14 @@ class Rig(board_model.Machine):
         elif pc in self.hooks_at:
             self.hooks_at[pc](self)
 
+    def refuse(self, _kind, _address):
+        """Tests replace this to make single flash operations fail."""
+        return False
+
+    def symbol(self, name):
+        """Address in the image that runs."""
+        return self.slot_names["AB".index(self.where)][name]
+
     unit = 1                # stands for the processor's unique ID
 
     def reset(self, power_loss=False, watchdog_s=5.0):
@@ -214,7 +222,7 @@ class Rig(board_model.Machine):
         mode = self._operation("program")
         new = old & value
         self.log.append(("write", a, value))
-        if mode == "before" or self.flash_refuses:
+        if mode == "before" or self.flash_refuses or self.refuse("write", a):
             new = old
         elif mode == "torn":
             new |= old & self.random.getrandbits(32)
@@ -231,7 +239,7 @@ class Rig(board_model.Machine):
         self.time += 20000
         mode = self._operation("erase")
         self.log.append(("erase", page))
-        if mode != "before" and not self.flash_refuses:
+        if mode != "before" and not self.flash_refuses and not self.refuse("erase", page):
             old = self.uc.mem_read(page, PAGE)
             self.uc.mem_write(page, torn_erase(old, self.random) if mode == "torn" else b"\xff" * PAGE)
         if mode:
