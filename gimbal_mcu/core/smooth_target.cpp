@@ -25,7 +25,9 @@ float stopping_speed(float distance)
 void Smooth_Target::change(float wanted_rads, float wanted_radss, float dt_s)
 {
     constexpr float QUICK_PER_S = 30.0f;
-    const float wanted = clamp(wanted_radss + QUICK_PER_S * (wanted_rads - speed_), ACCEL_MAX);
+    // The most acceleration that the jerk limit can still take off before the speed is reached.
+    const float left = wanted_rads - speed_, most = sqrtf(1.6f * JERK_MAX * fabsf(left));
+    const float wanted = clamp(wanted_radss + clamp(QUICK_PER_S * left, most), ACCEL_MAX);
     accel_ += clamp(wanted - accel_, JERK_MAX * dt_s);
     speed_ += accel_ * dt_s;
 }
