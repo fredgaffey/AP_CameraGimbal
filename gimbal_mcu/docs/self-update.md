@@ -98,7 +98,8 @@ code that the loader jumps to.
 
 **Receiver in the application**
 
-* Listens on UART5. Refuses unless the running image is confirmed and healthy and the motors are inactive. The supply must be above 10 V.
+* Listens on UART5. Refuses unless the running image is confirmed and healthy, the motors are inactive
+  and the supply is above 10 V.
 * Accepts one 128-byte block at a time, each with a CRC-32, in order. A repeated block is acknowledged
   and not written again.
 * Writes the slot header only after the whole image in flash matches its SHA-256.
