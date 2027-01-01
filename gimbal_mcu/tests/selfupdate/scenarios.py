@@ -180,11 +180,11 @@ def refusals(ctx):
     need(camera.ask(BEGIN, header[:-1] + bytes([header[-1] ^ 1]))["code"] == "BAD_HEADER")
     need(camera.ask(BEGIN, header[:-1])["code"] == "BAD_REQUEST")
     need(camera.ask(BEGIN, ctx.old.headers[1])["code"] == "ALREADY_RUNNING")
+    need(camera.ask(99)["code"] == "BAD_REQUEST")
     m.adc[2, 13] = 700
     m.advance(1)
     answer = camera.ask(BEGIN, header)
     need(answer["code"] == "LOW_SUPPLY", "low supply", answer)
-    need(camera.ask(99)["code"] == "BAD_REQUEST")
     need(not any(SLOTS[0] <= entry[1] < STATE for entry in m.log), "a refused request changed a slot")
     # On trial, nothing is accepted.
     m = boot(staged(ctx))
@@ -534,7 +534,8 @@ def guard_page_across_stock(ctx):
     page = slice(0x7D000, 0x7D800)
     waiting = bytearray(stock)
     put(waiting, STATE, b"\0" * 4)
-    need(waiting[page] == b"\xff" * PAGE, "stock uses the guard page")
+    # The captured unit holds zeros here, not erased flash, so the guard must erase it first.
+    need(waiting[page] in (b"\0" * PAGE, b"\xff" * PAGE), "stock keeps data in the guard page")
 
     flash, starts = usb_send(waiting, plain), 0
     while True:                         # the plain build returns to the loader by itself
@@ -545,7 +546,7 @@ def guard_page_across_stock(ctx):
         flash, starts = bytes(m.uc.mem_read(FLASH, 0x80000)), starts + 1
         need(starts < 20, "the plain build never returned to the loader")
     used = flash[page]
-    need(used != b"\xff" * PAGE, "no marks were written")
+    need(used not in (b"\0" * PAGE, b"\xff" * PAGE), "no marks were written")
 
     flash = usb_send(flash, stock_app)
     need(flash[page] == used, "the stock install changed the guard page")

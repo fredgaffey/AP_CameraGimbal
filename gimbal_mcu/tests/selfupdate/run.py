@@ -27,8 +27,8 @@ VARIANTS = {
     "old": [],
     "new": [(RECEIVER, DELAY, "RESET_DELAY_US = 50001;")],
     "newer": [(RECEIVER, DELAY, "RESET_DELAY_US = 50002;")],
-    "crash": [(STARTUP, "    watchdog_start();\n    if", '    watchdog_start();\n    __asm volatile("udf #0");\n    if')],
-    "hang": [(STARTUP, "    watchdog_start();\n    if", "    watchdog_start();\n    for (;;) {\n    }\n    if")],
+    "crash": [(STARTUP, "    watchdog_start();\n", '    watchdog_start();\n    __asm volatile("udf #0");\n')],
+    "hang": [(STARTUP, "    watchdog_start();\n", "    watchdog_start();\n    for (;;) {\n    }\n")],
     "fed": [(MAIN, "    for (;;) {\n        main_passes", "    for (;;) {\n        watchdog_feed();\n"
              "        main_passes = main_passes + 1;\n        continue;\n        main_passes")],
     "sick": [(MAIN, "HEALTHY_US = 300000;", "HEALTHY_US = 4000000000;")],
