@@ -296,7 +296,7 @@ bool Axis_Monitor::mismatched(uint64_t sample_us, float angle_rad, float rate_ra
     const float dt_s = seconds_from_us(static_cast<uint32_t>(sample_us - previous_us_));
     // One speed says little about what the joint did during a pause.
     constexpr float GAP_S = 0.005f;
-    constexpr uint64_t SETTLE_US = 3000;
+    constexpr uint64_t SETTLE_US = 50000;  // the speed comes through a 10 ms filter
     if (dt_s > GAP_S) {
         gap_us_ = sample_us;
     } else if (sample_us - gap_us_ > SETTLE_US) {

@@ -79,6 +79,7 @@ bool Controller::clear_fault()
     fault_time_us_ = 0;
     drive_fault_time_us_ = 0;
     lost_us_ = pause_left_us_ = 0;
+    pause_end_us_ = 0;
     has_sample_ = false;  // the sensor clock may have restarted
     state_ = State::CHECKS;
     return true;
@@ -154,6 +155,7 @@ uint32_t Controller::check_time(uint64_t now_us)
     }
     if (step_us > FLIGHT_LATE_MAX_US) {
         pause_left_us_ = FLIGHT_GOOD_US;
+        pause_end_us_ = now_us;
         for (Axis_State &axis : axis_) {
             axis.monitor.interrupt();
         }
@@ -163,12 +165,21 @@ uint32_t Controller::check_time(uint64_t now_us)
     return 0;
 }
 
+// The last voltage stays on during a pause and can throw a light joint. Catching it is better than
+// letting it coast into its stop.
+bool Controller::thrown(uint64_t now_us, uint8_t i) const
+{
+    constexpr uint64_t CATCH_US = 250000;
+    return pause_end_us_ && now_us - pause_end_us_ < CATCH_US && axis_[i].monitor.known();
+}
+
 // In flight the vehicle can carry a joint a little past its travel, for instance when it banks
 // further than the joint reaches. That is no runaway while our drive pushes back in.
 bool Controller::carried(uint64_t now_us, uint8_t i, bool above, float outside_rad, float rate_rads)
 {
     constexpr float FAR = 3.0f;  // times the margin
-    if (profile_.timing != Timing_Rule::FLIGHT || state_ != State::ACTIVE || outside_rad > FAR * profile_.axis[i].travel_margin_rad) {
+    if (profile_.timing != Timing_Rule::FLIGHT || state_ != State::ACTIVE ||
+        (outside_rad > FAR * profile_.axis[i].travel_margin_rad && !thrown(now_us, i))) {
         return false;
     }
     const float side = above ? 1.0f : -1.0f;
@@ -187,7 +198,8 @@ bool Controller::braking(uint64_t now_us, uint8_t i, float rate_rads)
 {
     constexpr float FAR = 1.5f;
     const float limit = profile_.axis[i].overspeed_rads;
-    if (profile_.timing != Timing_Rule::FLIGHT || state_ != State::ACTIVE || rate_rads > FAR * limit || rate_rads < -FAR * limit) {
+    if (profile_.timing != Timing_Rule::FLIGHT || state_ != State::ACTIVE ||
+        ((rate_rads > FAR * limit || rate_rads < -FAR * limit) && !thrown(now_us, i))) {
         return false;
     }
     if (!fast_since_us_[i]) {
@@ -197,6 +209,11 @@ bool Controller::braking(uint64_t now_us, uint8_t i, float rate_rads)
     constexpr uint64_t CARRIED_US = 250000;
     const float weak = DRIVING * axis_[i].monitor.demand_limit();
     const float along = axis_[i].monitor.demand() * (rate_rads > 0.0f ? 1.0f : -1.0f);
+    // Right after a pause the demand on record is the one that threw the joint.
+    constexpr uint64_t STALE_US = 5000;
+    if (thrown(now_us, i) && now_us - pause_end_us_ < STALE_US) {
+        return true;
+    }
     return along < weak && now_us - fast_since_us_[i] < (along > -weak ? CARRIED_US : BRAKE_US);
 }
 

@@ -78,6 +78,7 @@ public:
     void join_probe(uint64_t now_us, float angle_rad, float rate_rads);
 
     bool proven() const { return proven_; }
+    bool known() const { return known_; }
     Degraded degraded() const { return degraded_; }
     const Axis_Protection &limits() const { return limits_; }
 

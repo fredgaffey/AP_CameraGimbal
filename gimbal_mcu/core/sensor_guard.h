@@ -50,7 +50,7 @@ public:
     static constexpr uint16_t MISMATCH_MS = 1000;
     static constexpr uint16_t FLIGHT_MISMATCH_MS = 10000;
     static constexpr uint16_t PROBE_MS = 1000;
-    static constexpr uint16_t GAP_COUNTS_PER_MS = 3;  // 264 deg/s over a pause
+    static constexpr uint16_t GAP_COUNTS_PER_MS = 10;  // 880 deg/s over a pause, which its last voltage can cause
 
     // In flight, evidence that healthy sensors can also give is checked further before it is a fault.
     void configure(uint32_t tick_hz, bool flight = false);

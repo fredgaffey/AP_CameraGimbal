@@ -63,6 +63,7 @@ private:
     static constexpr uint64_t BRAKE_US = 50000;
     static constexpr float DRIVING = 0.25f;  // less of the demand limit does not make a joint run away
     bool carried(uint64_t now_us, uint8_t i, bool above, float outside_rad, float rate_rads);
+    bool thrown(uint64_t now_us, uint8_t i) const;
     bool braking(uint64_t now_us, uint8_t i, float rate_rads);
     uint32_t check_sample(uint64_t now_us, const Sample &sample);
     void latch(uint32_t faults, uint64_t now_us);
@@ -88,6 +89,7 @@ private:
     Fault primary_fault_{Fault::NONE};
     Stop_Reason stop_reason_{Stop_Reason::NONE};
     uint32_t lost_us_{};     // flight rule: time lost to pauses, drained slowly
+    uint64_t pause_end_us_{};
     uint32_t pause_left_us_{};  // flight rule: good time still needed before driving again
     uint64_t driven_out_us_[AXIS_COUNT]{}, fast_since_us_[AXIS_COUNT]{};
     uint8_t inside_axes_{};  // have been within their travel since arming
