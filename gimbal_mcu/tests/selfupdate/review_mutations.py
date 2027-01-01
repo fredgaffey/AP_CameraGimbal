@@ -117,7 +117,7 @@ def one(out, name):
         print(f"{name}: stopped before the scenarios: {done.stderr.strip().splitlines()[-1][:250]}", flush=True)
         shutil.rmtree(tree)
         return
-    command = ("export SELFUPDATE_PREBUILT=1 A8_MCU_IMAGE=$PWD/controller.bin; python3 -m pip install -q --target pylib "
+    command = ("export SELFUPDATE_PREBUILT=1 A8_MCU_IMAGE=$PWD/controller.bin; tar -xJf build.tar.xz; python3 -m pip install -q --target pylib "
                "unicorn==2.1.4 && PYTHONPATH=pylib python3 -B gimbal_mcu/tests/selfupdate/run.py "
                "$(cat cases) | grep -v '^ok' | cut -c1-260")
     import json

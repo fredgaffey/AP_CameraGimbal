@@ -21,7 +21,7 @@ from rig import ROOT
 CLIENT = Path.home() / "random_stuff/load_balancer"
 NEED_STOCK = {"usb_routes", "guard_page_across_stock", "second_transfer_before_restart", "loader_refuses_slot_image",
               "slot_image_has_loader_marker"}
-COMMAND = ("python3 -m pip install -q --target pylib unicorn==2.1.4 && "
+COMMAND = ("tar -xJf build.tar.xz && python3 -m pip install -q --target pylib unicorn==2.1.4 && "
            "PYTHONPATH=pylib python3 -B gimbal_mcu/tests/selfupdate/run.py ")
 
 
@@ -50,6 +50,9 @@ def bundle(directory, names):
                 found = rig.board_model.symbols(build / slot / "app.elf")
                 (target / build.name / slot / "names.json").write_text(json.dumps(
                     {key: found[key] for key in ("delay_us", "main_loop") if key in found}))
+    # The variants are nearly the same, so xz makes them small enough to push.
+    subprocess.run(["tar", "-cJf", "build.tar.xz", "build"], cwd=directory, check=True)
+    shutil.rmtree(directory / "build")
     stock = bool(NEED_STOCK & set(names))
     data = Path(os.environ["A8_MCU_IMAGE"]).read_bytes()
     (directory / "controller.bin").write_bytes(data if stock else data[:0x3800])

@@ -141,7 +141,7 @@ CONTROLS = {
     "stuck_flash_waits_each_time": ("flash_that_refuses", ["old", "new"], [
         (STORE, "    if (flash_busy()) {\n        return false;\n    }\n", "    flash_wait();\n")]),
     "crash_without_evidence": ("power_dips_are_not_crashes", ["old", "new"], [
-        (STAGE, "if (crashed && s.candidate", "if (warm && s.candidate")]),
+        (STAGE, "if (crashed && s.candidate", "if ((crashed || warm) && s.candidate")]),
     "no_health_gate": ("refusals", ["old", "new"], [
         (RECEIVER, "if (trial || !healthy) {", "if (false) {")]),
     "no_offset_check": ("block_rules", ["old", "new"], [
