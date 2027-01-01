@@ -348,7 +348,8 @@ private:
     size_t next_{0};
     Vec mount_{}, mount_speed_{}, origin_{}, last_{}, slow_{}, smooth_{};
     std::array<float, 3> last_q_{};
-    double volts2_{}, hiss2_{}, peak_v_{}, ready_s_{-1}, outside_s_{}, trail2_{};
+    double volts2_{}, hiss2_{}, peak_v_{}, ready_s_{-1}, outside_s_{}, trail2_{}, sustained2_{};
+    Vec load2_{};
     std::vector<Vec> error_, rate_, camera_;  // degrees, degrees per second, at 1 kHz
 };
 
@@ -385,6 +386,8 @@ inline void Run::measure(const float q_v[3], bool stabilising)
     trail2_ += std::pow(plant.joint_rad()[2] / DEG, 2);
     for (size_t i = 0; i < 3; i++) {
         volts2_ += q_v[i] * q_v[i];
+        load2_[i] += (q_v[i] * q_v[i] - load2_[i]) / HZ;  // what warms one winding over a second
+        sustained2_ = std::max(sustained2_, load2_[i]);
         hiss2_ += (q_v[i] - last_q_[i]) * (q_v[i] - last_q_[i]);
         peak_v_ = std::max(peak_v_, std::fabs(static_cast<double>(q_v[i])));
         last_q_[i] = q_v[i];
@@ -461,10 +464,10 @@ inline std::string Run::result() const
     std::snprintf(text, sizeof text,
                   "\"kind\": \"%s\", \"rms_deg\": %.5f, \"peak_deg\": %.5f, \"blur_degs\": %.4f, \"overshoot_deg\": %.4f, "
                   "\"settle_s\": %.3f, \"lag_s\": %.3f, \"ready_s\": %.3f, \"volts_rms\": %.4f, \"heat_v2\": %.5f, "
-                  "\"hiss_v\": %.5f, \"peak_v\": %.3f, \"outside_s\": %.4f, \"jerk_degsss\": %.0f, \"trail_deg\": %.3f}",
+                  "\"hiss_v\": %.5f, \"peak_v\": %.3f, \"outside_s\": %.4f, \"jerk_degsss\": %.0f, \"trail_deg\": %.3f, \"sustained_v\": %.4f}",
                   flight.kind.c_str(), std::sqrt(sum / static_cast<double>(count)), peak, std::sqrt(blur / static_cast<double>(blurred)),
                   overshoot, settle, lag, ready_s_ < 0 ? END_S : ready_s_, std::sqrt(volts2_ / ticks_), volts2_ / ticks_,
-                  std::sqrt(hiss2_ / ticks_), peak_v_, outside_s_, jerk, std::sqrt(trail2_ / ticks_));
+                  std::sqrt(hiss2_ / ticks_), peak_v_, outside_s_, jerk, std::sqrt(trail2_ / ticks_), std::sqrt(sustained2_));
     return text;
 }
 

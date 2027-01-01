@@ -46,6 +46,9 @@ public:
 
     void bound_integral(float limit) { integral_ = clamp(integral_, limit); }
 
+    // Start from the drive that something else gave until now, without a step.
+    void preload(float drive) { integral_ = clamp(drive, gains_.integral_limit); }
+
     float error() const { return error_; }
     float integral() const { return integral_; }
     float output() const { return output_; }

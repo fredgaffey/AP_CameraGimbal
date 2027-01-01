@@ -13,7 +13,7 @@ EVERY = HOLD + ("fast_pan", "slow_pan", "step", "track")
 MEASURES = {
     "rms_deg": HOLD, "peak_deg": HOLD, "blur_degs": EVERY, "jerk_degsss": EVERY, "trail_deg": FOLLOW,
     "overshoot_deg": ("fast_pan", "step"), "settle_s": ("fast_pan", "step"), "lag_s": ("track",), "volts_rms": EVERY,
-    "heat_v2": EVERY, "hiss_v": EVERY, "ready_s": ("start",),
+    "heat_v2": EVERY, "sustained_v": EVERY, "hiss_v": EVERY, "ready_s": ("start",),
 }
 
 

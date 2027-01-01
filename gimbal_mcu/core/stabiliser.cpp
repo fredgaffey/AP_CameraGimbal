@@ -78,10 +78,20 @@ bool Stabiliser::init(const Stabiliser_Config &config)
                 config.rate_max_rads[i] > 0.0f && config.rate_max_rads[i] <= RATE_MAX_RADS &&
                 config.joint_min_rad[i] > -PI_F && config.joint_max_rad[i] < PI_F;
     }
+    for (const Axis_Loop &l : config.loop) {
+        valid = valid && l.kp >= 0.0f && l.kp <= 20.0f && l.ki >= 0.0f && l.ki <= 1.0f && l.kd >= 0.0f && l.kd <= 40.0f &&
+                l.angle >= 0.0f && l.angle <= 100.0f && l.gyro_hz >= 50.0f && l.gyro_hz <= 0.25f * static_cast<float>(hz) &&
+                l.notch_hz >= 0.0f && l.notch_hz <= 0.25f * static_cast<float>(hz);
+    }
     if (!valid || !imu_.configure(config.imu, static_cast<float>(hz))) {
         return false;
     }
     config_ = config;
+    if (has(TUNED_LOOPS)) {
+        // The joints' gyro axes: roll turns about camera Y, pitch about X, yaw mostly about Z.
+        const float cutoff[3] = {config.loop[PITCH].gyro_hz, config.loop[ROLL].gyro_hz, config.loop[YAW].gyro_hz};
+        imu_.set_gyro_cutoff(cutoff, static_cast<float>(hz));
+    }
     ticks_per_ms_ = static_cast<uint16_t>(hz / 1000U);
     ticks_per_angle_ = static_cast<uint16_t>(2U * ticks_per_ms_);
     restart();
@@ -95,6 +105,8 @@ void Stabiliser::restart()
     estimator_.reset();
     estimator_.set_stock(config_.stock_heading);
     vehicle_.reset();
+    sync_.reset();
+    foresight_.reset();
     guard_.configure(config_.tick_hz, config_.timing == Timing_Rule::FLIGHT);
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         centre_lp_[i] = q_v_[i] = 0.0f;
@@ -125,6 +137,13 @@ void Stabiliser::enter(Stabiliser_State state)
         case Stabiliser_State::STABILISE:
             angle_[i].configure(STABILISE_ANGLE, ANGLE_HZ, ANGLE_HZ);
             rate_[i].configure(STABILISE_RATE[i], STOCK_TICK_HZ, static_cast<float>(config_.tick_hz));
+            if (has(TUNED_LOOPS)) {
+                const Axis_Loop &l = config_.loop[i];
+                angle_[i].configure({l.angle, 1.0e-4f, 0.0f, 100.0f, 45.0f}, ANGLE_HZ, ANGLE_HZ);
+                rate_[i].configure({l.kp, l.ki, l.kd, 4.5f, 5.0f}, STOCK_TICK_HZ, static_cast<float>(config_.tick_hz));
+                rate_[i].preload(i == ROLL ? q_v_[i] : -q_v_[i]);
+                notch_[i].configure(static_cast<float>(config_.tick_hz), l.notch_hz);
+            }
             break;
         case Stabiliser_State::LEVEL:
             angle_[i].configure(LEVEL_ANGLE, ANGLE_HZ, ANGLE_HZ);
@@ -141,6 +160,9 @@ void Stabiliser::enter(Stabiliser_State state)
         }
     }
     centre_start_ = true;
+    for (Smooth_Target &motion : motion_) {
+        motion.reset();
+    }
     yaw_turned_ = 0.0f;
     state_ticks_ = centre_ticks_ = stall_ticks_ = stop_ticks_ = overload_ticks_ = 0;
     overload_ = false;
@@ -155,6 +177,8 @@ bool Stabiliser::command_angle(float pitch_rad, float yaw_rad)
     goal_pitch_ = within(pitch_rad, PITCH_MIN_RAD, PITCH_MAX_RAD);
     goal_yaw_ = clamp(yaw_rad, YAW_MAX_RAD);
     goal_roll_ = target_roll_;
+    stream_[PITCH].command(goal_pitch_, last_us_);
+    stream_[YAW].command(goal_yaw_, last_us_);
     pointed_ = heading_goal_ = returning_ = false;
     angle_active_ = true;
     estimator_.boost();
@@ -180,6 +204,7 @@ bool Stabiliser::point(const Pointing_Goal &goal)
     }
     goal_roll_ = roll;
     goal_pitch_ = pitch;
+    stream_[PITCH].command(goal_pitch_, last_us_);
     if (!(goal.axes & axis_bit(YAW))) {
         if (!heading_goal_ && !returning_) {
             goal_yaw_ = target_yaw_;
@@ -191,6 +216,7 @@ bool Stabiliser::point(const Pointing_Goal &goal)
     } else {
         heading_goal_ = returning_ = false;
         goal_yaw_ = within(goal.yaw_rad, config_.joint_min_rad[YAW], config_.joint_max_rad[YAW]);
+        stream_[YAW].command(goal_yaw_, last_us_);
     }
     stick_pitch_ = stick_yaw_ = 0.0f;
     pointed_ = angle_active_ = true;
@@ -292,6 +318,11 @@ void Stabiliser::step(const Stabiliser_Input &input, Stabiliser_Output &output)
 void Stabiliser::control(const Stabiliser_Input &input)
 {
     update_limits(input);
+    intent_ = input.yaw_intent;
+    for (uint8_t i = 0; i < AXIS_COUNT; i++) {
+        probe_v_[i] = clamp(input.probe_v[i], PROBE_MAX_V);
+    }
+    intent_.rads *= mount_ == Mount::INVERTED ? -1.0f : 1.0f;
     if ((tick_ - 1U) % ticks_per_ms_ == 0) {
         const float sign = mount_ == Mount::INVERTED ? -1.0f : 1.0f;
         constexpr float STICK_PER_RADS = STICK_FULL / RATE_MAX_RADS;
@@ -300,8 +331,9 @@ void Stabiliser::control(const Stabiliser_Input &input)
         } else {
             const float pitch = sign * clamp(input.rate_rads[PITCH], config_.rate_max_rads[PITCH]) * STICK_PER_RADS;
             const float yaw = sign * clamp(input.rate_rads[YAW], config_.rate_max_rads[YAW]) * STICK_PER_RADS;
-            stick_pitch_ += 0.01f * (pitch - stick_pitch_);
-            stick_yaw_ += 0.01f * (yaw - stick_yaw_);
+            const float filter = has(SMOOTH_MOTION) ? 1.0f : 0.01f;
+            stick_pitch_ += filter * (pitch - stick_pitch_);
+            stick_yaw_ += filter * (yaw - stick_yaw_);
         }
         half_rate_ = !half_rate_;
         if (!half_rate_) {
@@ -371,15 +403,15 @@ void Stabiliser::shape_targets(const Stabiliser_Input &input)
 {
     const Yaw_Mode mode = input.yaw_mode;
     if (!angle_active_) {
-        move_at_rate(target_pitch_, stick_pitch_, PITCH_MIN_RAD, PITCH_MAX_RAD);
+        move_at_rate(PITCH, target_pitch_, stick_pitch_, PITCH_MIN_RAD, PITCH_MAX_RAD);
         if (mode == Yaw_Mode::LOCK && state_ == Stabiliser_State::STABILISE) {
             // The limits belong to the joint, which turns under a locked heading.
             const float turn = target_yaw_ - yaw_feedback_, joint = joint_rad_[YAW];
-            move_at_rate(target_yaw_, stick_yaw_, target_yaw_ - (joint + turn - config_.joint_min_rad[YAW]),
+            move_at_rate(YAW, target_yaw_, stick_yaw_, target_yaw_ - (joint + turn - config_.joint_min_rad[YAW]),
                          target_yaw_ + (config_.joint_max_rad[YAW] - joint - turn));
             turn_back();
         } else {
-            move_at_rate(target_yaw_, stick_yaw_, -YAW_MAX_RAD, YAW_MAX_RAD);
+            move_at_rate(YAW, target_yaw_, stick_yaw_, -YAW_MAX_RAD, YAW_MAX_RAD);
             target_yaw_ = clamp(target_yaw_, YAW_MAX_RAD);
         }
         target_roll_ = within(target_roll_ + clamp(input.rate_rads[ROLL], config_.rate_max_rads[ROLL]) * SHAPE_S,
@@ -391,6 +423,29 @@ void Stabiliser::shape_targets(const Stabiliser_Input &input)
     }
     target_trig_ = {sinf(target_pitch_), cosf(target_pitch_), sinf(target_roll_), cosf(target_roll_)};
     angle_started_ = angle_active_;
+}
+
+// Stock's two ways to move a target, or the smooth ones.
+void Stabiliser::move_at_rate(uint8_t axis, float &target, float stick, float low, float high)
+{
+    if (has(SMOOTH_MOTION)) {
+        target = motion_[axis].at_rate(target, stick * (RATE_MAX_RADS / STICK_FULL), low, high, SHAPE_S);
+    } else {
+        Gimbal::move_at_rate(target, stick, low, high);
+    }
+}
+
+void Stabiliser::move_to_goal(uint8_t axis, float &target, float goal, float &speed)
+{
+    if (has(SMOOTH_MOTION)) {
+        // Only a goal that came as an angle can move by itself.
+        const bool streamed = axis != ROLL && angle_active_ && !(axis == YAW && heading_goal_);
+        const float rads = streamed ? stream_[axis].speed_rads(last_us_) : 0.0f;
+        const float ahead = streamed ? stream_[axis].goal(last_us_) : goal;
+        target = motion_[axis].to_goal(target, rads != 0.0f ? ahead : goal, rads, config_.rate_max_rads[axis], SHAPE_S);
+    } else {
+        Gimbal::move_to_goal(target, goal, speed, config_.rate_max_rads[axis]);
+    }
 }
 
 void Stabiliser::slew_angles(Yaw_Mode mode)
@@ -405,9 +460,9 @@ void Stabiliser::slew_angles(Yaw_Mode mode)
         angle_active_ = false;
         return;
     }
-    move_to_goal(target_pitch_, goal_pitch_, slew_pitch_, config_.rate_max_rads[PITCH]);
+    move_to_goal(PITCH, target_pitch_, goal_pitch_, slew_pitch_);
     target_pitch_ = within(target_pitch_, PITCH_MIN_RAD, PITCH_MAX_RAD);
-    move_to_goal(target_yaw_, goal_yaw_, slew_yaw_, config_.rate_max_rads[YAW]);
+    move_to_goal(YAW, target_yaw_, goal_yaw_, slew_yaw_);
     target_yaw_ = clamp(target_yaw_, YAW_MAX_RAD);
 }
 
@@ -454,7 +509,7 @@ float Stabiliser::heading_goal() const
 void Stabiliser::turn_back()
 {
     if (returning_ && fabsf(stick_yaw_) <= STICK_DEAD) {
-        move_to_goal(target_yaw_, goal_yaw_, slew_yaw_, config_.rate_max_rads[YAW]);
+        move_to_goal(YAW, target_yaw_, goal_yaw_, slew_yaw_);
         returning_ = target_yaw_ != goal_yaw_;
     } else {
         returning_ = false;
@@ -474,9 +529,9 @@ void Stabiliser::slew_to_point(Yaw_Mode mode)
             goal_yaw_ = heading_goal();
         }
     }
-    move_to_goal(target_roll_, goal_roll_, slew_roll_, config_.rate_max_rads[ROLL]);
-    move_to_goal(target_pitch_, goal_pitch_, slew_pitch_, config_.rate_max_rads[PITCH]);
-    move_to_goal(target_yaw_, goal_yaw_, slew_yaw_, config_.rate_max_rads[YAW]);
+    move_to_goal(ROLL, target_roll_, goal_roll_, slew_roll_);
+    move_to_goal(PITCH, target_pitch_, goal_pitch_, slew_pitch_);
+    move_to_goal(YAW, target_yaw_, goal_yaw_, slew_yaw_);
     if (target_roll_ == goal_roll_ && target_pitch_ == goal_pitch_ && target_yaw_ == goal_yaw_) {
         slew_roll_ = slew_pitch_ = slew_yaw_ = 0.0f;
         angle_active_ = false;
@@ -565,7 +620,14 @@ void Stabiliser::yaw_reference(Yaw_Mode mode, float &feedback)
     constexpr float FOLLOW_MAX_RADS = 2.617994f;  // or a joint far from its target is thrown
     const float follow = gain * follow_lp_ * fabsf(follow_lp_);
     const float pull = config_.stock_heading ? follow : clamp(follow, FOLLOW_MAX_RADS);
-    yaw_reference_ += yaw_turned_ + (pull + (guard_.probe_yaw() ? PROBE_RADS : 0.0f)) * SHAPE_S;
+    follow_rads_ = -pull;
+    if (has(LOOK_AHEAD)) {
+        float measured[AXIS_COUNT];
+        joint_rates(trig_, imu_.gyro_rads(), measured);
+        const float ahead = foresight_.step(last_us_, intent_, measured[YAW] - joint_rads_[YAW], SHAPE_S);
+        follow_rads_ += mode == Yaw_Mode::FOLLOW ? ahead : 0.0f;
+    }
+    yaw_reference_ += yaw_turned_ + ((guard_.probe_yaw() ? PROBE_RADS : 0.0f) - follow_rads_) * SHAPE_S;
     yaw_turned_ = 0.0f;
     feedback = yaw_reference_;
 
@@ -663,7 +725,13 @@ void Stabiliser::rate_loops(const Camera_Trig &trig, uint8_t held_axes)
 {
     // Its encoder may have failed while something held it. The gyro can still stop it.
     const float yaw = guard_.yaw_adrift() ? 0.0f : angle_[YAW].output();
-    const Vector3 wanted = camera_rates(trig, angle_[ROLL].output(), angle_[PITCH].output(), yaw);
+    Vector3 wanted = camera_rates(trig, angle_[ROLL].output(), angle_[PITCH].output(), yaw);
+    if (has(SMOOTH_MOTION) && state_ == Stabiliser_State::STABILISE) {
+        const auto moving = [this](uint8_t axis) { return limited_axes_ & axis_bit(axis) ? 0.0f : motion_[axis].speed_rads(); };
+        const float turn = guard_.yaw_adrift() || (limited_axes_ & axis_bit(YAW)) ? 0.0f : moving(YAW) + follow_rads_;
+        const Vector3 fed = camera_rates(trig, moving(ROLL), moving(PITCH), turn);
+        wanted = {wanted.x + fed.x, wanted.y + fed.y, wanted.z + fed.z};
+    }
     float setpoint[AXIS_COUNT], measured[AXIS_COUNT];
     joint_rates(trig_, wanted, setpoint);
     roll_guarded_ = !joint_rates(trig_, imu_.gyro_rads(), measured);
@@ -672,12 +740,15 @@ void Stabiliser::rate_loops(const Camera_Trig &trig, uint8_t held_axes)
         // Blended in, since a step here would shake a joint that waits at its limit.
         const float needed = excess > 0.0f ? fminf(slower - setpoint[i], 0.0f) : fmaxf(slower - setpoint[i], 0.0f);
         const float wanted_rads = setpoint[i] + fminf(2.0f * fabsf(excess), 1.0f) * needed;
-        const float u = rate_[i].step(wanted_rads, measured[i], limit_v_[i]);
+        float u = rate_[i].step(wanted_rads, measured[i], limit_v_[i]);
+        if (has(TUNED_LOOPS) && state_ == Stabiliser_State::STABILISE) {
+            u = notch_[i].apply(u);
+        }
         // Nor does any loop drive a joint on that is already this fast.
         constexpr float FULL_RADS = 5.3f, NONE_RADS = 6.0f;
         const bool along = u * joint_rads_[i] > 0.0f && !config_.stock_heading;
         const float allowed = along ? within((NONE_RADS - fabsf(joint_rads_[i])) / (NONE_RADS - FULL_RADS), 0.0f, 1.0f) : 1.0f;
-        q_v_[i] = allowed * (i == ROLL ? u : -u);
+        q_v_[i] = allowed * (i == ROLL ? u : -u) + probe_v_[i];
         if (held_axes & axis_bit(i)) {
             rate_[i].bound_integral(HELD_INTEGRAL_V);  // or the axis is thrown when it is let go
         }
@@ -845,14 +916,18 @@ void Stabiliser::estimate(const Stabiliser_Input &input)
         heading_goal_ = false;  // keep the present heading on the gyro
         goal_yaw_ = target_yaw_;
     }
-    const bool current = config_.stock_heading || vehicle_.current(input.time_us);
+    const bool current = config_.stock_heading || has(SYNC_VEHICLE) || vehicle_.current(input.time_us);
     for (float left = dt_s; left > 0.01f; left -= 0.01f) {  // a pause in flight
         estimator_.update(imu_.accel_g(), imu_.gyro_rads(), 0.01f, nullptr);
         dt_s -= 0.01f;
     }
     estimator_.update(imu_.accel_g(), imu_.gyro_rads(), dt_s, aided_ && current ? &vehicle_.gravity() : nullptr);
     level_accel_g_ = imu_.accel_g();
-    vehicle_.project(trig_, mount_ == Mount::INVERTED);
+    if (has(SYNC_VEHICLE)) {
+        sync_.step(vehicle_, estimator_.attitude(), joint_rad_, mount_ == Mount::INVERTED);
+    } else {
+        vehicle_.project(trig_, mount_ == Mount::INVERTED);
+    }
     vehicle_.update_yaw(aided_, current, estimator_.attitude().yaw_rad, dt_s);
     imu_.refresh_offset();
 }

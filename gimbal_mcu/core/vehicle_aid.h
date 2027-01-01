@@ -28,6 +28,9 @@ public:
     // gimbal hangs upside down relative to normal mounting on the vehicle.
     void project(const Joint_Trig &joints, bool inverted);
     const Vector3 &gravity() const { return gravity_; }
+    float vehicle_yaw_rad() const { return vehicle_yaw_; }  // camera heading implied by project()
+    void place(const Vector3 &gravity, float yaw_rad) { gravity_ = gravity, vehicle_yaw_ = yaw_rad; }  // by Vehicle_Sync
+    uint32_t messages() const { return received_; }
 
     // Heading filter at 1 kHz: gyro yaw with a slow limited correction to the vehicle.
     void update_yaw(bool aided, bool current, float camera_yaw_rad, float dt_s);
@@ -41,6 +44,7 @@ private:
     Vector3 gravity_{0.0f, 0.0f, 1.0f};
     float vehicle_yaw_{}, previous_camera_yaw_{};
     float yaw_{}, yaw_out_{}, correction_{}, integral_{};
+    uint32_t received_{};
     uint16_t messages_{}, settle_{};
     bool enough_{}, resync_{}, has_message_{};
 };
