@@ -43,7 +43,7 @@ def late_hang():
 
 def eager_broken():
     """Marks itself healthy at once, and its update path is broken."""
-    return image("eager_broken", (MAIN, "    tick_start();\n", "    tick_start();\n    boot_guard_mark_healthy(false);\n"),
+    return image("eager_broken", (MAIN, "    clock_init();\n", "    boot_guard_mark_healthy(false);\n    clock_init();\n"),
                  (RECEIVER, "    if (!header_ok(header, spare_slot())) {", "    if (true) {"))
 
 
@@ -221,6 +221,28 @@ def lost_journal_keeps_the_confirmed_image():
     put(flash, JOURNAL, b"\0" * 2 * PAGE)
     choice, _, _ = s.decide(flash)
     NEED(choice == (1, False), "chose the rejected image in slot A, not as a trial:", choice)
+
+
+def package_copied_again_is_installed():
+    """A card pulled during the copy has a short package. Copying it again must work."""
+    m, _ = s.ready(CTX.old)
+    good = CTX.new.package()
+    with tempfile.TemporaryDirectory() as card:
+        write_card(card, CTX.new, package=good[:20000], manifest=pack.manifest(good))
+        first = Sender(m, CTX.library).run(card)
+        write_card(card, CTX.new)
+        second = Sender(m, CTX.library).run(card)
+        NEED(second == "INSTALLED", "short copy:", first, "- complete copy:", second, result(card))
+
+
+def card_moved_to_a_second_gimbal_installs():
+    with tempfile.TemporaryDirectory() as card:
+        write_card(card, CTX.new)
+        outcomes = []
+        for _ in range(2):
+            m, _ = s.ready(CTX.old)
+            outcomes.append(Sender(m, CTX.library).run(card))
+        NEED(outcomes == ["INSTALLED"] * 2, outcomes, "second gimbal still runs", m.where)
 
 
 def two_senders():
