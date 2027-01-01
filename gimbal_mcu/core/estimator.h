@@ -80,6 +80,7 @@ private:
     Euler attitude_{};
     Window window_[3]{};
     Vector3 mean_accel_{};
+    float over_lp_{}, over_spread_{};  // what vibration leaves of the force, seen while level
     Vector3 residual_lp_{}, residual_slow_{};
     float mean_norm_{}, linear_norm_{}, norm_error_lp_{}, gyro_norm_lp_{};
     float noise_{};

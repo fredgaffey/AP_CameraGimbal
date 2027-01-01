@@ -80,6 +80,7 @@ void Attitude_Estimator::reacquire()
     coast_ms_ = 0;
     unsure_ms_ = converging_ms_ = 0;
     residual_slow_ = {};
+    over_lp_ = over_spread_ = 0.0f;
     doubt_ = belief_ = speed_[0] = speed_[1] = 0.0f;
     reject_ = unsure_ = tilted_ = implausible_ = false;
     status_ = Attitude_Status::CONVERGING;
@@ -332,13 +333,17 @@ void Attitude_Estimator::weigh(uint32_t elapsed_ms, bool aided)
     }
 
     // The accelerometer's own error has to stay below the evidence.
-    const float error = 0.012f - 0.008f * static_cast<float>(learned_ms_) * (1.0f / 40000.0f);
+    over_lp_ += fminf(dt_s, 1.0f) * (over - over_lp_);
+    if (steep <= 0.0f) {
+        over_spread_ += 0.25f * dt_s * (fabsf(over - over_lp_) - over_spread_);
+    }
+    const float error = 0.012f - 0.008f * static_cast<float>(learned_ms_) * (1.0f / 40000.0f) + 1.5f * over_spread_;
     const float share = 4.0f / fmaxf(side * side, 1.0e-4f);
     const float turning = within((over - error - fmaxf(under, 0.0f)) * share, 0.0f, 1.0f);
     const float shaken = within((fabsf(over) - 0.03f) * 33.3f, 0.0f, 1.0f);
     const float wanted = implausible_ || unsure_ ? 0.0f : steep * fmaxf(turning, shaken);
     doubt_ += fminf(dt_s * (wanted > doubt_ ? 20.0f : 3.3f), 1.0f) * (wanted - doubt_);
-    const float wrong = steep * within((under - error - fabsf(over)) * share, 0.0f, 1.0f);
+    const float wrong = steep * within((under - error - fmaxf(over, 0.0f)) * share, 0.0f, 1.0f);
     belief_ += dt_s * (wrong - belief_);
 }
 
