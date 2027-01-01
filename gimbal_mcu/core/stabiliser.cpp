@@ -538,17 +538,18 @@ void Stabiliser::read_joints()
 }
 
 // The gyro loops do not see how fast a joint nears its limit, or that a steep camera on a banked
-// vehicle can ask for any yaw speed. Slow the joint by what it has too much.
+// vehicle can ask for any yaw speed. Slow the joint by what it has too much. AT_LIMIT_RADS keeps
+// the steps of the encoder out of the drive.
 void Stabiliser::soften_limits()
 {
-    constexpr float SPEED_MAX_RADS = 5.4f, SPEED_PER_RAD = 12.0f, FILTER = 0.1f;
+    constexpr float SPEED_MAX_RADS = 5.4f, SPEED_PER_RAD = 12.0f, FILTER = 0.1f, AT_LIMIT_RADS = 0.5f;
     constexpr float STEP_MAX_RAD = 0.03f;  // more is a pause, or the turn of a count past zero
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         const float moved = joint_rad_[i] - last_joint_rad_[i];
         last_joint_rad_[i] = joint_rad_[i];
         joint_rads_[i] += FILTER * (fabsf(moved) < STEP_MAX_RAD ? moved * 1000.0f - joint_rads_[i] : 0.0f);
-        const float up = fminf(SPEED_PER_RAD * (config_.joint_max_rad[i] - joint_rad_[i]), SPEED_MAX_RADS);
-        const float down = fmaxf(SPEED_PER_RAD * (config_.joint_min_rad[i] - joint_rad_[i]), -SPEED_MAX_RADS);
+        const float up = fminf(SPEED_PER_RAD * (config_.joint_max_rad[i] - joint_rad_[i]) + AT_LIMIT_RADS, SPEED_MAX_RADS);
+        const float down = fmaxf(SPEED_PER_RAD * (config_.joint_min_rad[i] - joint_rad_[i]) - AT_LIMIT_RADS, -SPEED_MAX_RADS);
         excess_rads_[i] = config_.stock_heading ? 0.0f : fmaxf(joint_rads_[i] - up, 0.0f) + fminf(joint_rads_[i] - down, 0.0f);
     }
 }
@@ -667,7 +668,9 @@ void Stabiliser::rate_loops(const Camera_Trig &trig, uint8_t held_axes)
     roll_guarded_ = !joint_rates(trig_, imu_.gyro_rads(), measured);
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         const float excess = excess_rads_[i], slower = measured[i] - excess;
-        const float wanted_rads = excess > 0.0f ? fminf(setpoint[i], slower) : excess < 0.0f ? fmaxf(setpoint[i], slower) : setpoint[i];
+        // Blended in, since a step here would shake a joint that waits at its limit.
+        const float needed = excess > 0.0f ? fminf(slower - setpoint[i], 0.0f) : fmaxf(slower - setpoint[i], 0.0f);
+        const float wanted_rads = setpoint[i] + fminf(2.0f * fabsf(excess), 1.0f) * needed;
         const float u = rate_[i].step(wanted_rads, measured[i], limit_v_[i]);
         // Nor does any loop drive a joint on that is already this fast.
         constexpr float FULL_RADS = 5.3f, NONE_RADS = 6.0f;
@@ -873,6 +876,9 @@ uint32_t Stabiliser::supervise(const Stabiliser_Input &input)
     }
     if (fabsf(joint_counts_[YAW]) >= 1890.0f - NEAR) {
         motion.near_stop_axes |= axis_bit(YAW);
+    }
+    if (config_.timing == Timing_Rule::FLIGHT) {
+        motion.near_stop_axes |= limited_axes_;  // one that waits at its limit turns with the vehicle
     }
     motion.stabilising = state_ == Stabiliser_State::STABILISE || state_ == Stabiliser_State::LEVEL;
     motion.centring = state_ == Stabiliser_State::CENTRE;
