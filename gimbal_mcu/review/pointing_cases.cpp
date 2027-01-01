@@ -24,5 +24,9 @@ int main(int argc, char **argv) {
         { Rig r(inv, Timing_Rule::BENCH); r.fly(4); r.pause(3); r.fly(.1); check("bench rule: a 3 ms pause is a fault", r.out.fault_bits != 0 && r.out.enabled_axes == 0, r.out.fault_bits); } }
     { Rig r; r.fly(20); double w = 0; r.vehicle = [](double) { return Own::Vehicle{{0, 0, 0}, {.9, 0, 0}}; }; r.fly(20, order(Mode::KEEP_ALIVE, 0, 0, 0, 0, 0), [&] { w = std::fmax(w, fabs(r.plant.elevation())); }); check("20 s of 0.9 g forward, camera pitch error deg", w < 3 * D, w / D); }
     for (bool aid : {false, true}) { Rig r; r.aided = aid; r.fly(20); double w = 0; r.vehicle = [](double t) { return Own::Vehicle{{0, 0, 0}, {.3 * std::fmin(1., std::fmax(0., t - 21)), 0, 0}}; }; r.fly(12, order(Mode::KEEP_ALIVE, 0, 0, 0, 0, 0), [&] { w = std::fmax(w, fabs(r.plant.elevation())); }); check(aid ? "10 s of 0.3 g forward with the vehicle's attitude, camera pitch error deg" : "10 s of 0.3 g forward without it, camera pitch error deg", w < 1 * D, w / D); }
+    { // A strong push during the pause: the drive comes back gently, then with all it has.
+        Rig r; r.fly(14); r.plant.outside[PITCH] = 310; r.fly(.2); r.pause(20); const double t0 = r.t(); double early = 0, later = 0;
+        r.fly(.3, order(Mode::KEEP_ALIVE, 0, 0, 0, 0, 0), [&] { (r.t() - t0 < .015 ? early : later) = std::fmax(r.t() - t0 < .015 ? early : later, fabs(r.volts[PITCH])); });
+        check("under load, at most 2 V for 15 ms after a pause", early < 2.01, early); check("and more after that", later > 2.05 && r.out.state == State::ACTIVE, later); }
     return failures != 0;
 }

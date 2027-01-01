@@ -96,7 +96,11 @@ lost to pauses. Lost time is forgiven at 1 % of real time.
 * a joint above the overspeed limit, by up to half, has 50 ms to slow down, or 250 ms if the drive is weak;
 * gravity that disagrees with the vehicle's attitude is reported, and faults after 10 s only if its size is wrong too;
 * a yaw count that stands still while the camera turns is tried by a slow turn of 1 s before it is called stuck;
-* a motor that followed its demand since arming must turn the wrong way twice within 2 s.
+* a motor that followed its demand since arming must fail four trials in a row, each within 2 s of the last;
+* after a pause, such a motor has 250 ms to catch a joint that its last voltage threw.
+
+A board must let the voltages fade when the control loop stops. The last voltage otherwise stays on
+during a pause, and can throw a light joint faster than the motor can catch it.
 
 A camera whose attitude was lost stays where it is, and eases back to its target when the attitude returns.
 

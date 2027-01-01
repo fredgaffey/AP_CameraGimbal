@@ -37,7 +37,7 @@
 //  16. A knock that outruns the motor ends in the controller's OVERSPEED fault with the motors
 //      off. Stock drives on and recentres, possibly facing the other way.
 //  17. hold() gives up what a joint limit kept from being reached, so a stopped camera does
-//      not move when the vehicle turns away from that limit.
+//      not move when the vehicle turns away from that limit. The end of a yaw rate holds yaw only.
 //  18. Without the vehicle's attitude, gravity counts less the more the force looks like an
 //      acceleration: too strong, or to one side of estimated down. It never stops counting, and a
 //      side force that would add up to more than 80 m/s is a wrong horizon after all. Stock takes

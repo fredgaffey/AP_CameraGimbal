@@ -863,8 +863,10 @@ void speeds()
         f.tamper = [](Flight &x) { x.input.imu.gyro[1] = static_cast<int16_t>(32700 + (x.tick & 31)); };
         peak(f, 0.05);
         f.tamper = nullptr;
+        const double lost_at = f.joint_deg(YAW);
         peak(f, 7.0);
-        below("the target is forgotten, yaw deg", fabs(f.joint_deg(YAW)), 1.0);
+        between("the move had not ended, yaw deg", fabs(lost_at), 30, 1.5 / DEG - 20);
+        below("the camera stays where it was lost, yaw deg", fabs(f.joint_deg(YAW) - lost_at), 3.0);
         f.healthy();
 
         test = std::string("at the joint limits") + side(inverted);
