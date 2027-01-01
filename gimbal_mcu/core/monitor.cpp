@@ -44,12 +44,12 @@ void Axis_Monitor::start(uint64_t now_us, uint64_t sample_us, float angle_rad)
     static_assert(sizeof(Axis_Monitor_State) == 192, "clear the added member here");
     demand_ = probe_demand_ = opposed_entry_rads_ = opposed_from_rad_ = opposed_speed_rads_ = farthest_rad_ = probe_speed_rads_ = 0.0f;
     limit_test_rad_ = mismatch_rad_ = prove_from_rad_ = 0.0f;
-    probe_since_us_ = recover_since_us_ = limit_test_us_ = wrong_once_us_ = held_us_ = sustained_us_ = gap_us_ = 0;
+    probe_since_us_ = recover_since_us_ = limit_test_us_ = wrong_us_ = held_us_ = sustained_us_ = gap_us_ = 0;
     opposed_direction_ = prove_direction_ = 0;
     moved_rad_ = 0.0f;
     moved_from_rad_ = angle_rad;
     started_us_ = now_us;
-    pushes_ = 0;
+    pushes_ = wrong_ = 0;
     degraded_ = Degraded::NONE;
     probing_ = probe_settled_ = fast_ = gentle_ = limit_tested_ = pressed_ = full_probe_ = known_ = false;
     checked_us_ = stall_since_us_ = tracking_since_us_ = hold_since_us_ = pressed_since_us_ = now_us;
@@ -133,7 +133,7 @@ bool Axis_Monitor::opposed(uint64_t now_us, float angle_rad, float rate_rads)
     constexpr float FAST_RADS = 3.0f, GAINED = 1.5f;
     const bool gained = speed >= GAINED * opposed_entry_rads_;
     const bool at_limit = !continuous_ && (direction > 0 ? angle_rad <= low_rad_ : angle_rad >= high_rad_);
-    if (known_ && (at_limit || (speed > FAST_RADS && !gained && !wrong_once_us_))) {
+    if (known_ && (at_limit || (speed > FAST_RADS && !gained && !wrong_))) {
         return false;
     }
     // Once something is known to push this joint, interrupt the fight against it less often.
@@ -185,9 +185,11 @@ bool Axis_Monitor::probe(uint64_t now_us, float angle_rad, float speed_rads)
         if (back <= 0.0f && speed_rads - probe_speed_rads_ >= limits_.probe_speed_rads) {
             // Proof of an outside force. Fight it, another turned demand would only help it.
             end_probe();
+            wrong_ = 0;
             pushes_ = PUSHES_MAX;
         } else if (elapsed_us >= limits_.probe_us) {
             end_probe();
+            wrong_ = 0;
         }
     }
     return false;
@@ -334,13 +336,14 @@ uint32_t Axis_Monitor::check(uint64_t now_us, uint64_t sample_us, float angle_ra
     if (has_rate_ && effort()) {
         bool wrong_way = opposed(now_us, angle_rad, rate_rads) || wrong_way_at_limit(now_us, angle_rad);
         // A vehicle that jerks can look like a reversed motor once. A motor known to be right
-        // must do so twice.
+        // must do so several times in a row. Should it run away, its speed and travel stop it.
+        constexpr uint8_t WRONG_MAX = 4;
         constexpr uint64_t CONFIRM_US = 2000000;
-        if (wrong_once_us_ && now_us - wrong_once_us_ > CONFIRM_US) {
-            wrong_once_us_ = 0;
+        if (wrong_ && now_us - wrong_us_ > CONFIRM_US) {
+            wrong_ = 0;
         }
-        if (wrong_way && known_ && !wrong_once_us_) {
-            wrong_once_us_ = now_us;
+        if (wrong_way && known_ && ++wrong_ < WRONG_MAX) {
+            wrong_us_ = now_us;
             end_probe();
             limit_test_us_ = 0;
             limit_tested_ = wrong_way = false;

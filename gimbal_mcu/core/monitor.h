@@ -29,7 +29,7 @@ struct Axis_Monitor_State {
     uint64_t recover_since_us_{};
     uint64_t limit_test_us_{};
     uint64_t pressed_since_us_{};
-    uint64_t wrong_once_us_{};  // a known motor was seen to turn the wrong way, 0 if not
+    uint64_t wrong_us_{};     // when the last of them ended
     uint64_t mismatch_since_us_{};
     uint64_t previous_us_{};
     uint64_t gap_us_{};      // when a pause ended, 0 once its readings have settled
@@ -45,6 +45,7 @@ struct Axis_Monitor_State {
     bool fast_{};
     bool gentle_{};
     bool limit_tested_{};
+    uint8_t wrong_{};  // trials in a row that a known motor failed
     bool pressed_{};
     bool full_probe_{};  // the joint gains speed and may run away: stop it with all there is
     bool proven_{true};

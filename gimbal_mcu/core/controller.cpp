@@ -171,14 +171,14 @@ bool Controller::carried(uint64_t now_us, uint8_t i, bool above, float outside_r
     if (profile_.timing != Timing_Rule::FLIGHT || state_ != State::ACTIVE || outside_rad > FAR * profile_.axis[i].travel_margin_rad) {
         return false;
     }
-    if (!outside_since_us_[i]) {
-        outside_since_us_[i] = now_us;
-    }
-    const uint64_t lasted_us = now_us - outside_since_us_[i];
     const float side = above ? 1.0f : -1.0f;
     const float outward = side * axis_[i].monitor.demand();
     const bool driven_out = outward > DRIVING * axis_[i].monitor.demand_limit() && side * rate_rads > 0.0f;
-    return !driven_out || lasted_us < BRAKE_US;
+    if (!driven_out || !driven_out_us_[i]) {
+        driven_out_us_[i] = driven_out ? now_us : 0;
+        return true;
+    }
+    return now_us - driven_out_us_[i] < BRAKE_US;
 }
 
 // In flight a knock or a pause can leave a joint too fast for a moment. That is no runaway
@@ -239,7 +239,7 @@ uint32_t Controller::check_sample(uint64_t now_us, const Sample &sample)
                 faults |= fault_bit(Fault::OUT_OF_TRAVEL);
             }
         } else {
-            outside_since_us_[i] = 0;
+            driven_out_us_[i] = 0;
             if (state_ == State::ACTIVE) {
                 inside_axes_ |= axis_bit(i);
             }
@@ -296,7 +296,7 @@ void Controller::activate(uint64_t now_us, const Sample &sample)
     stopped_ = false;
     inside_axes_ = 0;
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
-        outside_since_us_[i] = fast_since_us_[i] = 0;
+        driven_out_us_[i] = fast_since_us_[i] = 0;
     }
     last_receipt_us_ = now_us;  // refuses anything received before this arm
 }

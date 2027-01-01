@@ -89,7 +89,7 @@ private:
     Stop_Reason stop_reason_{Stop_Reason::NONE};
     uint32_t lost_us_{};     // flight rule: time lost to pauses, drained slowly
     uint32_t pause_left_us_{};  // flight rule: good time still needed before driving again
-    uint64_t outside_since_us_[AXIS_COUNT]{}, fast_since_us_[AXIS_COUNT]{};
+    uint64_t driven_out_us_[AXIS_COUNT]{}, fast_since_us_[AXIS_COUNT]{};
     uint8_t inside_axes_{};  // have been within their travel since arming
     Source lease_source_{Source::NONE};
     Source arm_source_{Source::NONE};
