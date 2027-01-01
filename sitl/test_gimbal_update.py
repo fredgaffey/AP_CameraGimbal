@@ -201,6 +201,7 @@ def test_refusals(bench):
     bench.fly("armed")
     bench.refused("armed", bench.camera.push, GOOD)
     bench.refused("armed", bench.camera.push, GOOD, unknown=True)
+    bench.refused("armed", bench.camera.push, GOOD * 1000)  # the answer must survive a large upload
     bench.refused("armed", bench.camera.back)
     bench.vehicle = None
     time.sleep(6)
@@ -270,7 +271,8 @@ def test_cut_upload(bench):
         wait_for((bench.store / "upload.tmp").exists, "upload did not begin")
         link.close()
         wait_for(lambda: bench.left() == set(), f"files were left after {sent} bytes: {bench.left()}")
-    assert bench.ask()["phase"] == "idle" and bench.erases() == 0
+    status = bench.ask()
+    assert status["phase"] == "idle" and not status["job"] and bench.erases() == 0, status
     link = open_upload(bench, GOOD)
     link.sendall(GOOD[:5000])
     wait_for((bench.store / "upload.tmp").exists, "upload did not begin")
@@ -366,6 +368,16 @@ def test_gimbal_link_loss(bench):
         assert status["outcome"] == "uncertain" or known[status["outcome"]] == build, (answered, status)
         assert status["outcome"] != "uncertain" or "no answer" in status["message"], (answered, status)
     assert bench.good(GOOD)
+
+
+def test_silent_after_restart(bench):
+    """The gimbal stops answering while it tests the image, and the camera restarts."""
+    bench.camera.push(GOOD)
+    bench.wait_phase("trial")
+    bench.control(state="ready", update_silent_after=0)
+    bench.cut("camera")
+    status = bench.camera.wait(60)
+    assert status["outcome"] == "uncertain" and "no answer" in status["message"], status
 
 
 def test_power_cuts(bench):

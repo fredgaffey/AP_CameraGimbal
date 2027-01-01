@@ -1,7 +1,8 @@
 # Updating the gimbal MCU from the microSD card
 
 Design and simulation only. Nothing here has run on a gimbal. The feature is off by default, and the
-first image flashed to a unit should not depend on it.
+first image flashed to a unit should not depend on it. The same updater also takes packages over the
+network: [network-update.md](network-update.md).
 
 ## Limits that shape the design
 
@@ -164,11 +165,12 @@ code that the loader jumps to.
 
 ## Results
 
+Counts for the joined image are in [self-update-results.md](self-update-results.md).
 All cases and controls pass in Unicorn. Every start goes through the original loader 0.2.1.
 
 | Check | Result |
 | --- | --- |
-| Power cut before, during and after each of the 5,400 flash operations in one update, including all 12 erases | 16,732 cuts. Each start ran one of the two intact images. None ended in the loader |
+| Power cut before, during and after each of the 5,400 flash operations in one update, including all 12 erases | 16,732 cuts, with the smaller image before the integration. Each start ran one of the two intact images. None ended in the loader |
 | Cuts inside the first stage's own journal writes, with 11 journal fill levels | The trial always ended within its three starts |
 | Images that crash, hang, never become healthy or never hear the camera | Rolled back after three starts, and not installed again |
 | Damaged, short, repeated and early blocks, and a link that loses or damages about one message in ten | Nothing wrong was written. The update completed |
@@ -180,9 +182,9 @@ Most cases use a build with shorter waits. An update from a card was also run wi
 
 | Size | Bytes |
 | --- | ---: |
-| First stage | 4,072 of 8,192 |
+| First stage | 4,080 of 8,192 |
 | Added to the application | about 4,000 |
-| USB image now | about 45,000 |
+| USB image now | 116,688 |
 
 The default build is unchanged except for its 20-byte build ID. The test takes about 10 minutes with four
 processes.
@@ -214,7 +216,7 @@ Motors stay off during a trial, so the trial says nothing about motor control.
 * The UART5 link to the camera at speed, and whether the camera keeps power while the gimbal restarts.
 * Erase time, which must stay well below the application's 0.1 second watchdog.
 * The time the first stage adds to each start. Instruction counts give at least 0.3 s for the present
-  21 KB image and 3 s for a full slot.
+  21 KB image of that time and 3 s for a full slot, so 1 to 2 s for the joined image of 102 KB.
 * The USB transfer itself, and the replacement application.
 
 ## Recommendation

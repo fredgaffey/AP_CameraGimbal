@@ -14,10 +14,10 @@ MUTANTS = {
     # name: file, text, replacement, case that must fail
     "upload_lock": (WEB, "if (lock.get() < 0 || flock(lock.get(), LOCK_EX | LOCK_NB) < 0) {", "if (lock.get() < 0) {", "two_browsers"),
     "csrf": (WEB, "if (!valid_csrf_header(request)) {", "if (false) {", "login_and_csrf"),
-    "space": (WEB, "2 * (uint64_t)request->content_length + 1024U * 1024U", "0", "full_disk"),
+    "space": (WEB, "2 * (uint64_t)request->content_length + 1024U * 1024U", "1", "full_disk"),
     "cut_upload_kept": (WEB, "        (void)unlink(partial);\n        (void)unlink(complete);\n", "", "cut_upload"),
     "cut_upload_used": (WEB, "result = errno == ENOSPC ? -ENOSPC : -EBADMSG;", "result = 0;", "cut_upload"),
-    "camera_upgrade": (WEB, "return update_exchange(packet) == -EALREADY;", "return false;", "two_browsers"),
+    "camera_upgrade": (WEB, "return update_exchange(packet) == -EALREADY;", "return update_exchange(packet) == 1;", "two_browsers"),
     "default_password": (WEB, 'check_password("admin", 5, "ardupilot", 9) == 1', "false", "login_and_csrf"),
     "armed": (CAMERA, "else if (view.vehicle == APCAM_VEHICLE_ARMED) packet.result = -EPERM;", "", "refusals"),
     "unknown": (CAMERA, "view.vehicle == APCAM_VEHICLE_UNKNOWN && !request.unknown_ok", "false", "refusals"),
@@ -40,7 +40,7 @@ MUTANTS = {
     "job_files_kept": (CAMERA, "remove_file(file);\n    sync_directory", ";\n    sync_directory", "install_and_back"),
     "no_count": (CAMERA, "            count_update();\n", "", "install_and_back"),
     "no_previous": (CAMERA, "    std::string previous = before;", "    std::string previous;", "install_and_back"),
-    "claims_to_know": (CAMERA, '!now.empty() && now == job["from"] ? APCAM_UPDATE_UNCHANGED : APCAM_UPDATE_UNCERTAIN', "APCAM_UPDATE_UNCHANGED", "gimbal_link_loss"),
+    "claims_to_know": (CAMERA, '!now.empty() && now == job["from"] ? APCAM_UPDATE_UNCHANGED : APCAM_UPDATE_UNCERTAIN', "APCAM_UPDATE_UNCHANGED", "silent_after_restart"),
     "joint_in_memory": (CAMERA, 'if (in_memory) return "a file', 'if (false) return "a file', "no_card"),
     "motors_in_trial": ("sitl/gimbal_update_sim.py", 'state == "active" and (self.flash["trial"] or self.session)', "False", "motors_stay_off"),
 }
@@ -54,9 +54,14 @@ def run(copy, name):
         return f"FAIL {name}: the text occurs {original.count(text)} times"
     target.write_text(original.replace(text, change))
     try:
-        build = subprocess.run(["make", "-f", "tools/dev.mk", "gimbal-update-sitl"], cwd=copy, capture_output=True, text=True, check=False)
-        if build.returncode:
-            return f"FAIL {name}: does not build\n{build.stderr[-1500:]}"
+        # The same as gimbal-update-sitl, without its checks of Git submodules.
+        out = copy / "build/a8-sitl-update"
+        for part, options in (("camera_app", ["SITL_OBJDIR=build/a8-sitl-update", f"SITL_TARGET={out}/camera-app"]),
+                              ("web", [f"SITL_TARGET={out}/a8-web", f"SITL_ROOT={out}/runtime", f"SITL_BIN_ROOT={out}", "SITL_WEB_BINARY=a8-web"])):
+            build = subprocess.run(["make", "-C", part, "sitl", "CAMERA_BACKEND=a8", "GIMBAL_UPDATE=1", *options],
+                                   cwd=copy, capture_output=True, text=True, check=False)
+            if build.returncode:
+                return f"FAIL {name}: does not build\n{build.stderr[-600:]}"
         test = subprocess.run([sys.executable, "-B", "sitl/test_gimbal_update.py", "--build", "build/a8-sitl-update", case],
                               cwd=copy, capture_output=True, text=True, check=False)
         output = test.stdout + test.stderr
@@ -69,7 +74,7 @@ def run(copy, name):
 def main():
     copy = pathlib.Path(sys.argv[1]).resolve()
     copy.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["rsync", "-a", "--exclude=.git", "--exclude=/build/*selfupdate*", "--exclude=/build/gimbal-update-mutants", f"{HERE.parent}/", f"{copy}/"], check=True)
+    subprocess.run(["rsync", "-a", "--exclude=/.git", "--exclude=/build/*selfupdate*", "--exclude=/build/gimbal-update-mutants", f"{HERE.parent}/", f"{copy}/"], check=True)
     results = []
     for name in sys.argv[2:] or MUTANTS:
         results.append(run(copy, name))

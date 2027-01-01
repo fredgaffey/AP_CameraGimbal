@@ -8510,7 +8510,11 @@ static void handle_request(int fd, const char *peer)
         } else if (strcmp(request.method, "GET") == 0 &&
                    (strcmp(request.path, "/upgrade-status") == 0 || strcmp(request.path, "/upgrade-result") == 0 ||
                     strcmp(request.path, "/network-capture-status") == 0 || strcmp(request.path, "/vpn-status") == 0 ||
-                    strcmp(request.path, "/upload-status") == 0 || strcmp(request.path, "/gimbal/update.json") == 0)) {
+                    strcmp(request.path, "/upload-status") == 0
+#if APCAM_GIMBAL_UPDATE
+                    || strcmp(request.path, "/gimbal/update.json") == 0
+#endif
+                    )) {
             /* Reboot polling must reach its onload handler when the cookie
              * expires. A Basic challenge can instead block on a browser auth
              * dialog. No status/token is disclosed to this unauthenticated request. */

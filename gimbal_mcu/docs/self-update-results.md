@@ -32,13 +32,31 @@ Each runs the mutation set, 70 scenarios, without a change.
 
 ## Mutations
 
-Not finished. 78 mutations of 49e7c94 are being submitted in group `gsu-mutants-quick`. Each first runs 46 quick
-cases. What survives also needs the 24 slow ones. Results of the earlier group do not count, because its own control failed.
+Not finished. 78 mutations of 49e7c94 go to the cluster one by one, group `gsu-mutants-quick`. Each first runs 46
+quick cases. Of the 24 finished so far, 17 were caught and 7 survived. The survivors still need the 24 slow cases, so
+they are not yet counted as gaps. Results of the earlier group do not count, because its own control failed.
+
+## Updates over the network
+
+Run on deb against the gimbal model in `sitl/gimbal_update_sim.py`, with the real web server and camera app.
+
+| Part | Passed | Failed | Not run |
+| --- | ---: | ---: | ---: |
+| Cases, `gimbal-update-test` | 22 | 0 | 0 |
+| Rules taken out, `gimbal-update-mutants`: caught by the named case | 28 | 0 | 0 |
+
+* After the full run, one redundant piece of the upload code was removed. The cases that touch it (`refusals`, `cut_upload`,
+  `full_disk`) were run again and passed.
+* Three rules were first missed or did not build. Their tests were made stricter and run again alone.
+* The page was also driven in a browser by hand-written script: install, go back, and a refusal while armed. That script is not in
+  the repository.
+* `gimbal_push.py dev` built the real package in 4 s. Its push was only tested with small artificial images.
 
 ## Open
 
-* The mutations.
-* A full run at 49e7c94 or later, and with a newer gimbal-mcu-integration.
+* The rest of the mutations, and the slow cases for the survivors.
+* A full run of the card suite at a commit that includes gimbal-mcu-integration dc343b6, which is now merged.
+* The flash damage review (`review_flash.py`) with the present slot layout.
 * The start delay. The first stage checks the whole image, now 102 KB, at every start. That adds an estimated 1 to 2 s, also
   after a reset in flight. It has not been measured.
-* Everything in self-update.md under "Only hardware can confirm".
+* What network-update.md lists under "Not done", and self-update.md under "Only hardware can confirm".
