@@ -152,7 +152,10 @@ void Attitude_Estimator::update(const Vector3 &accel_g, const Vector3 &gyro_rads
     const Vector3 predicted = gravity_of(q_);
     float gravity[3] = {predicted.x, predicted.y, predicted.z};
     const bool usable = length > 1.0e-6f;
-    const Vector3 unit = usable ? Vector3{measured.x / length, measured.y / length, measured.z / length} : predicted;
+    // Stock makes each sample 1 g long. Under vibration, the mean of those points the wrong way.
+    const bool starting = !valid() && converging_ms_ < 1000;  // the mean is not full yet
+    const float size = stock_ || starting || mean_norm_ < 0.5f ? length : mean_norm_;
+    const Vector3 unit = usable ? Vector3{measured.x / size, measured.y / size, measured.z / size} : predicted;
     if (!reject_ && usable) {
         correct(unit, gravity);
     }
@@ -203,7 +206,10 @@ void Attitude_Estimator::schedule_noise(const Vector3 &measured, const Vector3 &
     const Vector3 down = gravity_of(q_);
     const Vector3 error = {down.x - measured.x, down.y - measured.y, down.z - measured.z};
     const float residual = fminf(norm(error), 0.25f);
-    const float excess = fabsf(norm(measured) - 1.0f);
+    // A sample that vibration makes long must weigh as much as the short one that follows, or their
+    // mean leans. So only stock looks at the length of a single sample.
+    const float length = stock_ || unsure_ || !valid() ? norm(measured) : mean_norm_ / reference_g_;
+    const float excess = fabsf(length - 1.0f);
 
     const float blend = static_cast<float>(disagreement_) * 0.001f;
     const float distance = (1.0f - blend) * residual + blend * excess;
@@ -279,7 +285,7 @@ void Attitude_Estimator::weigh(uint32_t elapsed_ms, bool aided)
 {
     const bool usable = status_ == Attitude_Status::VALID || status_ == Attitude_Status::COASTING;
     if (stock_ || !usable) {
-        doubt_ = belief_ = speed_[0] = speed_[1] = 0.0f;
+        doubt_ = belief_ = side_ = speed_[0] = speed_[1] = 0.0f;
         tilted_ = implausible_ = false;
         still_ms_ = 0;
         return;
@@ -292,6 +298,7 @@ void Attitude_Estimator::weigh(uint32_t elapsed_ms, bool aided)
     const float over = total - 1.0f, under = 1.0f - along;
     const float steep = within((side - 0.04f) * 33.3f, 0.0f, 1.0f);  // from 2.3 to 4 degrees
     tilted_ = steep > 0.5f && !aided;
+    side_ = side;
 
     // What the accelerometer reads at rest. Sudden rest cannot be told from a steady force in the
     // first seconds, so a start that read something else than 1 g waits until no vehicle could
@@ -384,7 +391,7 @@ void Attitude_Estimator::judge(const Vector3 &unit, const float gravity[3], floa
     const bool coasting = reject_ || unsure_ || tilted_ || doubt_ > 0.5f;
     coast_ms_ = coasting ? coast_ms_ + elapsed_ms : 0U;
     // About 20 degrees, although the correction had time: the gyro cannot be right.
-    const bool contradicts = disagreement > 0.35f && belief_ > 0.5f;
+    const bool contradicts = side_ > 0.35f && belief_ > 0.5f;
     contradict_ms_ = contradicts ? static_cast<uint16_t>(contradict_ms_ + elapsed_ms) : uint16_t{0};
     if (!stock_ && contradict_ms_ >= CONTRADICT_MS) {
         reacquire();
