@@ -41,9 +41,10 @@ __attribute__((section(".vectors"), used)) const Vector_Table vectors = {
      F16, F16, F16, F16, F16, F16}};                    // IRQ 16 to 111
 
 // Device family marker checked by the loader [loader.image_marker]. Bench and test
-// builds carry a wrong marker, so the loader refuses to install them.
+// builds carry a wrong marker, so the loader refuses to install them. So do slot images,
+// which are not linked at the loader's address.
 __attribute__((section(".marker"), used)) const uint8_t marker[4] = {
-#if SIYI_A8_MOTOR_UNLOCK || SIYI_A8_TEST_UPDATE_ENTRY
+#if SIYI_A8_MOTOR_UNLOCK || SIYI_A8_TEST_UPDATE_ENTRY || SIYI_A8_SELF_UPDATE
     0, 0, 0, 0
 #else
     0x2E, 0x73, 0, 0

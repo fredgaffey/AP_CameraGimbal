@@ -2,12 +2,15 @@
 ENTRY(reset_handler)
 MEMORY
 {
-    FLASH (rx)  : ORIGIN = 0x08003800, LENGTH = 488K   /* to 0x0807D7FF */
+    /* To 0x0807D7FF. Slot builds in selfupdate/ set both symbols. */
+    FLASH (rx)  : ORIGIN = DEFINED(_slot_origin) ? _slot_origin : 0x08003800,
+                  LENGTH = DEFINED(_slot_length) ? _slot_length : 488K
     RAM (rwx)   : ORIGIN = 0x20000000, LENGTH = 0x10400
     /* Inside the RAM that stock uses (to 0x200107C7) and above the loader's RAM. */
     RETAINED (rw) : ORIGIN = 0x20010400, LENGTH = 0x100
     FAULT_STACK (rw) : ORIGIN = 0x20010500, LENGTH = 0x200
 }
+_app_base = ORIGIN(FLASH);
 _stack_size = 0x2000;
 _fault_stack_top = ORIGIN(FAULT_STACK) + LENGTH(FAULT_STACK);
 

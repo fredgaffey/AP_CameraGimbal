@@ -1,0 +1,406 @@
+#include "receiver.h"
+
+#include "../boards/siyi_a8/board.h"
+#include "../boards/siyi_a8/boot_guard.h"
+#include "../boards/siyi_a8/registers.h"
+#include "../boards/siyi_a8/retained.h"
+#include "store.h"
+
+extern "C" const uint32_t _app_base[];
+
+namespace Self_Update {
+
+namespace {
+
+constexpr uint64_t TRIAL_HEALTHY_US = 10000000;   // after the supervisor reports healthy
+constexpr uint64_t TRIAL_TIMEOUT_US = 120000000;
+constexpr uint64_t SESSION_TIMEOUT_US = 10000000;
+constexpr uint64_t RESET_DELAY_US = 50000;        // lets the last reply leave
+
+static_assert(sizeof(Siyi_A8::Retained) <= HANDOFF_ADDRESS - 0x20010400, "handoff overlaps");
+
+enum class Phase : uint8_t { IDLE, RECEIVING, CHECKING, READY };
+
+Phase phase;
+bool healthy, heard_while_healthy;
+uint64_t healthy_since, last_frame, reset_at;
+Slot_Header incoming;
+uint32_t next_offset, checked, failed_session;
+Sha256 sha;
+uint8_t frame[FRAME_MAX];
+size_t held;
+
+uint8_t own_slot()
+{
+    return reinterpret_cast<uint32_t>(_app_base) == slot_image(0) ? 0 : 1;
+}
+
+uint8_t spare_slot()
+{
+    return 1 - own_slot();
+}
+
+// The stage says so. Without a valid handoff the journal decides, and doubt means a trial,
+// which blocks updates and motors.
+bool on_trial()
+{
+    const Handoff &h = handoff();
+    if (h.magic == HANDOFF_MAGIC && h.check == handoff_check(h)) {
+        return h.trial != 0;
+    }
+    State s;
+    return !journal_read(s) || s.active != own_slot();
+}
+bool trial;
+
+void stop_session()
+{
+    phase = Phase::IDLE;
+    incoming.crc = 0;
+    next_offset = 0;
+    flash_open(NO_SLOT);
+}
+
+Code may_update()
+{
+    if (trial || !healthy) {
+        return Code::NOT_READY;
+    }
+    return Siyi_A8::motor_active() ? Code::MOTORS_ACTIVE : Code::OK;
+}
+
+uint32_t word_at(const uint8_t *p)
+{
+    return static_cast<uint32_t>(p[0]) | static_cast<uint32_t>(p[1]) << 8 |
+           static_cast<uint32_t>(p[2]) << 16 | static_cast<uint32_t>(p[3]) << 24;
+}
+
+Code begin(const uint8_t *payload, size_t length)
+{
+    Slot_Header header;
+    if (length != sizeof(header)) {
+        return Code::BAD_REQUEST;
+    }
+    __builtin_memcpy(&header, payload, sizeof(header));
+    if (!header_ok(header, spare_slot())) {
+        return Code::BAD_HEADER;
+    }
+    if (phase != Phase::IDLE && same_bytes(&header, &incoming, sizeof(header))) {
+        return Code::OK;  // repeated request, or a camera that restarted: carry on
+    }
+    Slot_Header own;
+    if (slot_header(own_slot(), own) && same_bytes(own.build, header.build, BUILD_ID)) {
+        return Code::ALREADY_RUNNING;
+    }
+    State s;
+    if (!journal_read(s)) {
+        return Code::FLASH_FAILED;
+    }
+    if (same_bytes(s.rejected, header.build, BUILD_ID)) {
+        return Code::REJECTED_BEFORE;
+    }
+    // The spare image stops counting as a fallback before any of it is erased.
+    s.previous_ok = 0;
+    s.candidate = NO_SLOT;
+    s.starts = 0;
+    s.result = Result::NONE;
+    stop_session();
+    if (!journal_write(s)) {
+        return Code::FLASH_FAILED;
+    }
+    flash_open(spare_slot());
+    if (!flash_erase(slot_base(spare_slot()))) {
+        stop_session();
+        return Code::FLASH_FAILED;
+    }
+    incoming = header;
+    phase = Phase::RECEIVING;
+    return Code::OK;
+}
+
+Code store_block(const uint8_t *payload, size_t length)
+{
+    if (length < 8) {
+        return Code::BAD_REQUEST;
+    }
+    if (phase != Phase::RECEIVING || word_at(payload) != incoming.crc) {
+        return Code::NO_SESSION;
+    }
+    if (word_at(payload + 4) != next_offset) {
+        return Code::WRONG_OFFSET;
+    }
+    const uint32_t left = incoming.image_size - next_offset;
+    const uint32_t count = length - 8;
+    if (left == 0 || count != (left < BLOCK ? left : BLOCK)) {
+        return Code::BAD_REQUEST;
+    }
+    const uint32_t address = slot_image(spare_slot()) + next_offset;
+    if ((address % PAGE == 0 && !flash_erase(address)) || !flash_write(address, payload + 8, count)) {
+        stop_session();
+        return Code::FLASH_FAILED;
+    }
+    next_offset += count;
+    return Code::OK;
+}
+
+Code finish(const uint8_t *payload, size_t length)
+{
+    if (length != 4) {
+        return Code::BAD_REQUEST;
+    }
+    if (phase == Phase::IDLE || word_at(payload) != incoming.crc) {
+        return word_at(payload) == failed_session ? Code::CHECK_FAILED : Code::NO_SESSION;
+    }
+    if (phase == Phase::READY) {
+        return Code::OK;
+    }
+    if (next_offset != incoming.image_size) {
+        return Code::INCOMPLETE;
+    }
+    if (phase == Phase::RECEIVING) {
+        sha.init();
+        checked = 0;
+        phase = Phase::CHECKING;
+    }
+    return Code::BUSY;
+}
+
+// One page per pass, so the main loop keeps its timing. Returns false if the image fails.
+bool check_step()
+{
+    const uint32_t left = incoming.image_size - checked;
+    const uint32_t count = left < PAGE ? left : PAGE;
+    {
+        Quiet_Reads quiet;
+        sha.update(reinterpret_cast<const void *>(slot_image(spare_slot()) + checked), count);
+    }
+    checked += count;
+    if (checked < incoming.image_size) {
+        return true;
+    }
+    uint8_t digest[32];
+    sha.finish(digest);
+    State s;
+    if (!same_bytes(digest, incoming.sha256, sizeof(digest)) ||
+        !slot_vectors_ok(spare_slot(), incoming.image_size) ||
+        !flash_write(slot_base(spare_slot()), &incoming, sizeof(incoming)) || !journal_read(s)) {
+        return false;
+    }
+    s.candidate = spare_slot();
+    s.starts = 0;
+    phase = Phase::READY;
+    return journal_write(s);
+}
+
+Code answer(uint8_t type, const uint8_t *payload, size_t length, uint64_t now)
+{
+    if (type == QUERY) {
+        heard_while_healthy = heard_while_healthy || healthy;
+        return Code::OK;
+    }
+    if (type == ABORT) {
+        if (phase != Phase::READY) {
+            stop_session();
+        }
+        return Code::OK;
+    }
+    const Code allowed = may_update();
+    if (allowed != Code::OK) {
+        return allowed;
+    }
+    switch (type) {
+    case BEGIN:
+        return begin(payload, length);
+    case DATA:
+        return store_block(payload, length);
+    case FINISH:
+        return finish(payload, length);
+    case ACTIVATE:
+        if (phase != Phase::READY) {
+            return Code::NO_SESSION;
+        }
+        if (reset_at == 0) {
+            reset_at = now + RESET_DELAY_US;
+        }
+        return Code::OK;
+    default:
+        return Code::BAD_REQUEST;
+    }
+}
+
+void reply(uint8_t type, uint8_t sequence, Code code)
+{
+    uint8_t out[FRAME_HEAD + sizeof(Status) + 4] = {SYNC_0, SYNC_1, static_cast<uint8_t>(type | REPLY),
+                                                    sequence, sizeof(Status), 0};
+    Status status{};
+    status.code = static_cast<uint8_t>(code);
+    status.slot = own_slot();
+    status.trial = trial;
+    status.healthy = healthy;
+    status.session = phase == Phase::IDLE ? 0 : incoming.crc;
+    status.next_offset = next_offset;
+    status.stage_interface = STAGE_INTERFACE;
+    Slot_Header own;
+    if (slot_header(own_slot(), own)) {
+        __builtin_memcpy(status.build, own.build, BUILD_ID);
+        __builtin_memcpy(status.version, own.version, sizeof(status.version));
+    }
+    State s;
+    if (journal_read(s)) {
+        __builtin_memcpy(status.rejected, s.rejected, BUILD_ID);
+        status.result = static_cast<uint8_t>(s.result);
+    }
+    __builtin_memcpy(out + FRAME_HEAD, &status, sizeof(status));
+    const uint32_t crc = crc32(out + 2, FRAME_HEAD - 2 + sizeof(status));
+    __builtin_memcpy(out + FRAME_HEAD + sizeof(status), &crc, 4);
+    Siyi_A8::uart_write(Siyi_A8::PORT_CAMERA, out, sizeof(out));
+}
+
+void drop(size_t count)
+{
+    held -= count;
+    for (size_t i = 0; i < held; i++) {
+        frame[i] = frame[i + count];
+    }
+}
+
+// Takes every complete frame out of the buffer. Other traffic is skipped byte by byte.
+void parse(uint64_t now)
+{
+    for (;;) {
+        size_t skip = 0;
+        while (skip < held && (frame[skip] != SYNC_0 || (skip + 1 < held && frame[skip + 1] != SYNC_1))) {
+            skip++;
+        }
+        if (skip != 0) {
+            drop(skip);
+        }
+        if (held < FRAME_HEAD) {
+            return;
+        }
+        const size_t length = static_cast<size_t>(frame[4] | frame[5] << 8);
+        if (length > PAYLOAD_MAX) {
+            drop(1);
+            continue;
+        }
+        const size_t total = FRAME_HEAD + length + 4;
+        if (held < total) {
+            return;
+        }
+        if (word_at(frame + FRAME_HEAD + length) != crc32(frame + 2, FRAME_HEAD - 2 + length)) {
+            drop(1);
+            continue;
+        }
+        last_frame = now;
+        const uint8_t type = frame[2], sequence = frame[3];
+        reply(type, sequence, answer(type, frame + FRAME_HEAD, length, now));
+        drop(total);
+    }
+}
+
+[[noreturn]] void restart()
+{
+    Siyi_A8::motor_off();
+    Siyi_A8::heater_output_kill();
+    __asm volatile("cpsid i\n dsb");
+    Siyi_A8::reg32(Siyi_A8::SCB_AIRCR) = Siyi_A8::AIRCR_RESET;
+    __asm volatile("dsb");
+    for (;;) {  // reset is already requested
+    }
+}
+
+void confirm()
+{
+    State s;
+    if (!journal_read(s) || s.candidate != own_slot()) {
+        return;
+    }
+    s.active = own_slot();
+    s.candidate = NO_SLOT;
+    s.previous_ok = 1;
+    s.starts = s.crashes = s.unfinished = 0;
+    s.result = Result::CONFIRMED;
+    if (!journal_write(s)) {
+        restart();  // trying again on every pass would wear the flash
+    }
+    trial = false;
+}
+
+}  // namespace
+
+bool update_holds_motors()
+{
+    return trial || phase != Phase::IDLE;
+}
+
+void update_poll(uint64_t now, const uint8_t *data, size_t length)
+{
+    static bool started;
+    if (!started) {
+        started = true;
+        trial = on_trial();
+    }
+    while (length != 0) {
+        const size_t room = sizeof(frame) - held;
+        const size_t count = length < room ? length : room;
+        __builtin_memcpy(frame + held, data, count);
+        held += count;
+        data += count;
+        length -= count;
+        parse(now);
+    }
+    if (phase == Phase::CHECKING && !check_step()) {
+        failed_session = incoming.crc;
+        stop_session();
+    }
+    if (phase == Phase::RECEIVING && now - last_frame > SESSION_TIMEOUT_US) {
+        stop_session();
+    }
+    if (trial) {
+        if (healthy && heard_while_healthy && now - healthy_since >= TRIAL_HEALTHY_US) {
+            confirm();
+        } else if (now >= TRIAL_TIMEOUT_US) {
+            restart();
+        }
+    }
+    if (update_holds_motors()) {
+        Siyi_A8::motor_off();
+    }
+    if (reset_at != 0 && now >= reset_at) {
+        restart();
+    }
+}
+
+}  // namespace Self_Update
+
+// Replaces boot_guard.cpp in slot builds. The first stage has already counted this start.
+namespace Siyi_A8 {
+
+extern "C" __attribute__((section(".guard"))) void boot_guard()
+{
+    using namespace Self_Update;
+    reg32(SCB_VTOR) = reinterpret_cast<uint32_t>(_app_base);
+    const Handoff &h = handoff();
+    retained.warm_boot = h.magic == HANDOFF_MAGIC && h.check == handoff_check(h) && h.warm != 0;
+    retained.guard_status = static_cast<uint32_t>(Guard_Status::RECORDED);
+}
+
+bool boot_guard_mark_healthy(bool)
+{
+    using namespace Self_Update;
+    healthy = true;
+    healthy_since = time_us();
+    State s;
+    if (!journal_read(s) || s.active != own_slot() || s.unfinished == 0) {
+        return true;
+    }
+    s.crashes = s.unfinished = 0;
+    return journal_write(s);
+}
+
+void enter_loader()
+{
+    Self_Update::factory_loader();
+}
+
+}  // namespace Siyi_A8

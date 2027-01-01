@@ -4,6 +4,10 @@
 #include "boot_guard.h"
 #include "registers.h"
 
+#if SIYI_A8_SELF_UPDATE
+#include "../../selfupdate/receiver.h"
+#endif
+
 #if __has_include("core/controller.h")
 #define HAVE_CONTROLLER 1
 #include "core/controller.h"
@@ -121,6 +125,22 @@ void integration_poll(uint64_t)
     }
 }
 
+bool integration_can_enter_loader()
+{
+    return true;
+}
+
+#elif SIYI_A8_SELF_UPDATE
+
+// The update receiver owns UART5 until a camera protocol is linked.
+void integration_poll(uint64_t now_us)
+{
+    uint8_t data[64];
+    uart_read(PORT_EXTERNAL, data, sizeof(data));
+    Self_Update::update_poll(now_us, data, uart_read(PORT_CAMERA, data, sizeof(data)));
+}
+
+// The first stage reaches the loader without help from this image.
 bool integration_can_enter_loader()
 {
     return true;

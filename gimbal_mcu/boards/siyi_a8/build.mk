@@ -16,6 +16,10 @@ LINK = -nostartfiles -Wl,--gc-sections -Wl,--fatal-warnings -T $(SRC)/boards/siy
 
 SOURCES = $(wildcard $(SRC)/boards/siyi_a8/*.cpp $(SRC)/drivers/*.cpp)
 SOURCES += $(filter-out %/servo_min.cpp,$(wildcard $(CORE)/core/*.cpp $(CORE)/hal/*.cpp))
+# Slot builds: selfupdate/build.mk sets this. The first stage replaces the boot guard.
+ifeq ($(SELF_UPDATE),1)
+SOURCES := $(filter-out %/boot_guard.cpp,$(SOURCES)) $(addprefix $(SRC)/selfupdate/,receiver.cpp store.cpp sha256.cpp)
+endif
 C_SOURCES = $(if $(wildcard $(CORE)/core/controller.h),$(CORE)/axis_pid.c)
 OBJECTS = $(addprefix $(OUT)/,$(addsuffix .o,$(notdir $(SOURCES) $(C_SOURCES))))
 VPATH = $(sort $(dir $(SOURCES) $(C_SOURCES)))

@@ -18,6 +18,11 @@
 #define SIYI_A8_TEST_UPDATE_ENTRY 0
 #endif
 
+// Slot image for updates from the microSD card, behind the first stage in selfupdate/.
+#ifndef SIYI_A8_SELF_UPDATE
+#define SIYI_A8_SELF_UPDATE 0
+#endif
+
 namespace Siyi_A8 {
 
 // Clock and time
