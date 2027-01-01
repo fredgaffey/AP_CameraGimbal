@@ -22,6 +22,21 @@ CLIENT = Path.home() / "random_stuff/load_balancer"
 NEED_STOCK = {"usb_routes", "guard_page_across_stock", "second_transfer_before_restart", "loader_refuses_slot_image",
               "slot_image_has_loader_marker"}
 LONG = {f"power_cuts_{n}" for n in range(1, 8)}      # left out of the mutation runs and their controls
+# Mutation runs take the quick cases first. What survives them also gets these, with CASES=slow.
+SLOW = set("""guard_page_across_stock updates_leave_saved_pages_alone two_senders block_rules checked_image_waits_for_the_request
+    confirmed_image_can_be_updated sick_image_rolls_back late_status_is_not_believed abort_ends_a_checked_session
+    deaf_image_rolls_back silent_gimbal power_cuts_0 last_attempt_result_is_true cuts_while_deciding_64 camera_restarts
+    cuts_while_deciding_1 updates_from_card card_moved_to_a_second_gimbal_installs late_hang_is_not_confirmed_then_kept
+    late_hang_falls_back cut_then_update updates_over_a_bad_link camera_cut_inside_a_block wrong_image_is_refused
+    arming_after_finish_releases_the_gimbal""".split())
+
+
+def mutation_cases(names):
+    wanted = {"quick": lambda n: n not in SLOW, "slow": lambda n: n in SLOW, "all": lambda _: True}[
+        os.environ.get("CASES", "all")]
+    return [n for n in names if n not in NEED_STOCK and n not in LONG and wanted(n)]
+
+
 COMMAND = ("tar -xJf build.tar.xz && python3 -m pip install -q --target pylib unicorn==2.1.4 && "
            "PYTHONPATH=pylib python3 -B gimbal_mcu/tests/selfupdate/run.py ")
 

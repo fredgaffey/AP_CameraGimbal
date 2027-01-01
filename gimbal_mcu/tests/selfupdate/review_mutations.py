@@ -1,7 +1,7 @@
 """Mutate one rule at a time and run every scenario that needs no stock code on the cluster.
 
 review_mutations.py OUT_DIR [list | NAME ...]     submits group $GROUP, or gsu-mutants
-A job that passes means no test notices the mutation.
+CASES=quick or slow takes only those cases. A job that passes means no test notices the mutation.
 """
 import os
 import shutil
@@ -103,6 +103,7 @@ def one(out, name):
     tree = Path(out).resolve() / name
     shutil.rmtree(tree, ignore_errors=True)
     shutil.copytree(ROOT / "gimbal_mcu", tree / "gimbal_mcu", ignore=shutil.ignore_patterns("__pycache__", "docs", "sim"))
+    shutil.copytree(ROOT / "include", tree / "include")
     path = tree / "gimbal_mcu" / file
     text = path.read_text()
     assert text.count(old) == 1, f"{name}: found {text.count(old)} times"
@@ -118,7 +119,7 @@ def one(out, name):
                 shutil.copy(tree / "stage/stage.bin", target)
         prepare = "run.Context().build_sender()\nrun.Context().record()\n"
     program = ("import cluster, run, sys\nfrom pathlib import Path\nfrom concurrent.futures import ProcessPoolExecutor\n"
-               "names = [n for n in run.SCENARIOS if n not in cluster.NEED_STOCK and n not in cluster.LONG]\n" + prepare +
+               "names = cluster.mutation_cases(run.SCENARIOS)\n" + prepare +
                f"cluster.bundle(Path({str(tree / 'bundle')!r}), names)\n")
     done = subprocess.run([sys.executable, "-B", "-c", program], cwd=tree / "gimbal_mcu/tests/selfupdate", text=True,
                           capture_output=True)
@@ -131,7 +132,7 @@ def one(out, name):
                "$(cat cases) | grep -v '^ok' | cut -c1-260")
     import json
     cases = json.loads(subprocess.run([sys.executable, "-B", "-c", "import cluster, run, json; print(json.dumps("
-                                       "[n for n in run.SCENARIOS if n not in cluster.NEED_STOCK and n not in cluster.LONG]))"],
+                                       "cluster.mutation_cases(run.SCENARIOS)))"],
                                       cwd=tree / "gimbal_mcu/tests/selfupdate", capture_output=True, text=True).stdout)
     (tree / "bundle/cases").write_text(" ".join(reversed(cases)))
     done = subprocess.run(["python3", "-m", "lb.submit", "--push", str(tree / "bundle"), "-n", "gsu-mutant-" + name.replace("_", "-"),

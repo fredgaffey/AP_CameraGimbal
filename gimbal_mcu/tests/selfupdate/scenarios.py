@@ -931,6 +931,9 @@ def camera_cut_inside_a_block(ctx):
     blocks = camera.blocks(header, data)
     camera.ask(DATA, blocks[0])
     camera.raw(rig.frame(DATA, blocks[1], 9)[:40], 0.05)
+    m.advance(0.1)
+    need(camera.ask(QUERY), "the first request after the cut was swallowed")
+    camera.raw(rig.frame(DATA, blocks[1], 9)[:40], 0.05)
     m.advance(20)
     with tempfile.TemporaryDirectory() as card:
         write_card(card, ctx.new)

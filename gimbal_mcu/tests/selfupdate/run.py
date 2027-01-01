@@ -229,7 +229,7 @@ EXPECTED = {
     "healthy_at_once": "not in the loader",
     "uncounted_crashes_lost": "the crash count is never kept",
     "marks_ignored": "chose the rejected image",
-    "partial_frame_kept": "20 s later",
+    "partial_frame_kept": "was swallowed",
     "sender_does_not_abort": "session still open",
     "card_result_ignored": "installed again",
     "card_attempts_unlimited": "'attempts': '4'",
