@@ -315,7 +315,8 @@ def main(names):
             failures += not good
             if failures and "SELFUPDATE_STOP" in os.environ:    # one failure is enough for a mutation
                 pool.shutdown(wait=False, cancel_futures=True)
-                break
+                print("stopped at the first failure")
+                return 1
     print(f"{len(names) - failures} of {len(names)} passed in {time.time() - start:.0f} s")
     return 1 if failures else 0
 
