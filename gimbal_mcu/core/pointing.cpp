@@ -115,6 +115,7 @@ void Pointing::apply(const Command &command)
         break;
     }
     moving_ = command.mode != Mode::HOLD;
+    moving_axes_ = command.axes;
 }
 
 void Pointing::end_rates()
@@ -175,7 +176,7 @@ void Pointing::supervise(uint64_t now_us, Output &output)
     if (moving_ && (!active || now_us >= controller_.motion_expiry_us())) {
         moving_ = false;
         end_rates();
-        stabiliser_.hold();
+        stabiliser_.hold(moving_axes_);  // the horizon of the others is still wanted
     }
     if (stabilised_.state == Stabiliser_State::CENTRE) {
         end_rates();  // the attitude was lost, which cancels the motion

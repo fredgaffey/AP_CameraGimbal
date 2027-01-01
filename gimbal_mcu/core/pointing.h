@@ -93,6 +93,7 @@ private:
     uint32_t tick_{}, ticks_per_ms_{1};
     uint64_t drive_fault_time_us_{};
     uint8_t drive_fault_axes_{}, uncalibrated_axes_{};  // seen since the controller last ran
+    uint8_t moving_axes_{};  // of the last command
     bool has_pending_{}, has_stop_{}, moving_{};
 };
 

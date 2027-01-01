@@ -156,7 +156,7 @@ public:
     // Forget any target motion still to come, including the smoothing of a rate.
     void stop();
     // stop(), and a target that waits beyond a joint limit becomes the pose reached there.
-    void hold();
+    void hold(uint8_t axes = ALL_AXES);  // only these give up a target that is out of reach
     bool pointed() const { return pointed_; }
     bool recentre() { return command_angle(0.0f, 0.0f); }
 

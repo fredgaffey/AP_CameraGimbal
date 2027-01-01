@@ -411,21 +411,22 @@ void Stabiliser::slew_angles(Yaw_Mode mode)
     target_yaw_ = clamp(target_yaw_, YAW_MAX_RAD);
 }
 
-void Stabiliser::hold()
+void Stabiliser::hold(uint8_t axes)
 {
     stop();
     if (state_ != Stabiliser_State::STABILISE && state_ != Stabiliser_State::LEVEL) {
         return;
     }
-    if (limited_axes_ & axis_bit(ROLL)) {
+    const uint8_t limited = limited_axes_ & axes;
+    if (limited & axis_bit(ROLL)) {
         target_roll_ = reachable(ROLL, target_roll_, attitude_.roll_rad);
     }
-    if (limited_axes_ & axis_bit(PITCH)) {
+    if (limited & axis_bit(PITCH)) {
         target_pitch_ = within(reachable(PITCH, target_pitch_, attitude_.pitch_rad), PITCH_MIN_RAD, PITCH_MAX_RAD);
     }
-    if ((limited_axes_ & axis_bit(YAW)) && state_ == Stabiliser_State::LEVEL) {
+    if ((limited & axis_bit(YAW)) && state_ == Stabiliser_State::LEVEL) {
         returning_ = false;  // LEVEL holds the joint
-    } else if (limited_axes_ & axis_bit(YAW)) {
+    } else if (limited & axis_bit(YAW)) {
         target_yaw_ = reachable(YAW, target_yaw_, yaw_feedback_);
         returning_ = false;
     }
