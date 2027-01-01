@@ -75,6 +75,7 @@ private:
     void apply(const Command &command);
     void end_rates();
     void queue(const Command &command);
+    bool entitled(const Command &command) const;
     void supervise(uint64_t now_us, Output &output);
     void measure(uint64_t now_us);
     void report(const Output &output);

@@ -162,9 +162,14 @@ void Pointing::supervise(uint64_t now_us, Output &output)
     const Command *command = has_stop_ ? &stop_ : has_pending_ ? &pending_ : nullptr;
     (has_stop_ ? has_stop_ : has_pending_) = false;
     demand.frame_result = command ? frame_result(*command) : Command_Result::NONE;
+    const Source owner = held_.lease_source;
     controller_.step(now_us, sample, command, output, &demand);
     if (output.command_result == Command_Result::ACCEPTED) {
         apply(*command);
+    } else if (command && output.state == State::ACTIVE && output.lease_source != owner) {
+        end_rates();  // the vehicle took control with a target that was refused
+        stabiliser_.hold();
+        moving_ = false;
     }
     const bool active = output.state == State::ACTIVE;
     if (moving_ && (!active || now_us >= controller_.motion_expiry_us())) {
@@ -181,7 +186,7 @@ void Pointing::supervise(uint64_t now_us, Output &output)
     input_.enable = active;
     input_.held_axes = output.degraded_axes;
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
-        input_.voltage_limit_v[i] = active && !controller_.pausing() ? controller_.demand_limit(i) : 0.0f;
+        input_.voltage_limit_v[i] = active ? controller_.demand_limit(i) : 0.0f;
     }
 }
 
@@ -211,6 +216,12 @@ void Pointing::report(const Output &output)
 
 // The controller takes one command each millisecond. The owner's stop has a place of its own
 // and goes first. Another sender's stop is not replaced by what follows it either.
+// The controller refuses anything else, which must not cost the owner its command.
+bool Pointing::entitled(const Command &command) const
+{
+    return command.source == held_.lease_source || (command.takeover && command.mode != Mode::KEEP_ALIVE);
+}
+
 void Pointing::queue(const Command &command)
 {
     if (command.mode == Mode::HOLD && command.source == held_.lease_source) {
@@ -219,7 +230,8 @@ void Pointing::queue(const Command &command)
         if (has_pending_ && pending_.source == command.source) {
             has_pending_ = false;  // the stop is newer
         }
-    } else if (!has_pending_ || pending_.mode != Mode::HOLD || command.mode == Mode::HOLD) {
+    } else if (!has_pending_ || entitled(command) > entitled(pending_) ||
+               (entitled(command) == entitled(pending_) && (pending_.mode != Mode::HOLD || command.mode == Mode::HOLD))) {
         pending_ = command;
         has_pending_ = true;
     }
