@@ -194,8 +194,9 @@ void estimator()
         coast += e.status() == Attitude_Status::COASTING;
         if (e.status() == Attitude_Status::LOST) lost = k;
     }
-    between("lost after coasting for, ms", lost, 59900, 60300);
-    yes("coasting reported meanwhile", coast > 59000);
+    equal("a long coast loses nothing", lost, 0);
+    yes("but is reported", e.degraded());
+    yes("coasting reported meanwhile", coast > 69000);
 
     e.reset();
     double largest = 0;

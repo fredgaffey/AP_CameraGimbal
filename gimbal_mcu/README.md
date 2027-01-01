@@ -76,7 +76,7 @@ What the stabiliser promises without the vehicle's attitude, and what it cannot 
 
 | Run | Camera here | Stock |
 | --- | --- | --- |
-| 120 s turn at 17 degrees of bank | 0.9 degrees off, degraded after 2 s | 19 degrees off, reported good |
+| 120 s turn at 17 degrees of bank | 0.2 degrees off, degraded after 2 s | 19 degrees off, reported good |
 | 90 s turn at 45 degrees of bank, 0.3 deg/s gyro bias | 27 degrees off, degraded, right 3 s later | 27 degrees off, 3.6 degrees 3 s later |
 | 10 s at 0.3 g along a line | 0.16 degrees off, 0.02 with the vehicle's attitude | 9.5 degrees off |
 | Power-up during 0.3 g | 17 degrees off, degraded until the force is 1 g | 17 degrees off, reported good |
@@ -86,9 +86,19 @@ accelerometer alone cannot tell acceleration from tilt. Send the vehicle's attit
 A degraded horizon sets health `DEGRADED` in `6B/60` and `MAV_STATE_CRITICAL` in the heartbeat.
 
 `Profile::timing` decides what a late tick means, and a board's watchdogs should follow it.
-`BENCH`, the default, makes each one a fault. `FLIGHT` counts up to 5 ms, turns the drives off after
+`BENCH`, the default, makes each one a fault. `FLIGHT` counts up to 5 ms, lowers the drives after
 a longer pause until ticks were good for 20 ms, and faults beyond 50 ms or when more than 100 ms were
 lost to pauses. Lost time is forgiven at 1 % of real time.
+
+`FLIGHT` also stops the motors only for what can do harm. These are faults in `BENCH`, while in flight:
+
+* a joint carried past its travel by up to three margins is pushed back, unless our own drive pushes it out;
+* a joint above the overspeed limit, by up to half, has 50 ms to slow down, or 250 ms if the drive is weak;
+* gravity that disagrees with the vehicle's attitude is reported, and faults after 10 s only if its size is wrong too;
+* a yaw count that stands still while the camera turns is tried by a slow turn of 1 s before it is called stuck;
+* a motor that followed its demand since arming must turn the wrong way twice within 2 s.
+
+A camera whose attitude was lost stays where it is, and eases back to its target when the attitude returns.
 
 Know the limits. The bounds in [test_protection.py](tests/test_protection.py) hold for the
 synthetic loads and gains, and count motion before inhibit only. A free joint coasts on.

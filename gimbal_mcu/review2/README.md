@@ -1,6 +1,6 @@
 # Second independent review of the control core
 
-Base 7de1e82. Simulation only. `run.sh` builds and runs every case. Each `FAIL` line shows a finding. Programs are built into
+Base 7de1e82. The findings are fixed since, and every case passes. Simulation only. `run.sh` builds and runs every case. It fails if a case does. Programs are built into
 `build/review2` and run from there. The plant is `review/own_plant.h`. Stock means the stock comparison switch
 (`stock_heading`), which is this core with stock's estimator and heading law, not stock's binary.
 
