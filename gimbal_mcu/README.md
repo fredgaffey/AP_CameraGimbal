@@ -9,6 +9,9 @@ repository root. They need a host C and C++ compiler, Python 3, Make and, for th
 and profile tests, the GNU Arm toolchain. Set `GIMBAL_ARM_PREFIX` if it is not in
 `/opt/gcc-arm-none-eabi-10-2020-q4-major/bin/arm-none-eabi-`.
 
+[docs/tuning-rig.md](docs/tuning-rig.md) is the plan for tuning a real gimbal in front of a printed board, with
+its simulation in `rig/`: `python3 -m unittest gimbal_mcu.rig.test_rig`.
+
 ```sh
 make -f tools/dev.mk gimbal-mcu-test              # six baseline tests
 make -f tools/dev.mk gimbal-mcu-core-test         # controller rules, mutants, Cortex-M4F compile

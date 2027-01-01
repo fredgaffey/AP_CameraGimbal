@@ -27,9 +27,14 @@ def lens_file(folder):
                         saved["readout_s"], saved["rms_px"])
 
 
+def save_lens(folder, lens):
+    runner.Store.write(folder / "lens.json", dict(size=lens.size, matrix=lens.matrix.tolist(), distortion=list(lens.distortion),
+                                                  readout_s=lens.readout_s, rms_px=lens.rms_px))
+
+
 def main(argv=None):
     top = argparse.ArgumentParser(prog="rig", description=__doc__)
-    top.add_argument("command", choices=("board", "calibrate", "run", "identify", "tune", "approve", "clear", "revert", "list"))
+    top.add_argument("command", choices=("board", "calibrate", "shutter", "run", "identify", "tune", "approve", "clear", "revert", "list"))
     top.add_argument("name", nargs="?", help="board: file. run: motion. calibrate: image folder. approve: build ID")
     top.add_argument("--folder", type=Path, default=Path("rig-data"), help="results. Not for publishing")
     top.add_argument("--real-hardware", default="", metavar="WORDS", help=f'"{hardware.ALLOW}". Without it all is simulated')
@@ -48,8 +53,7 @@ def main(argv=None):
     elif a.command == "calibrate":
         images = [cv2.imread(str(p), cv2.IMREAD_GRAYSCALE) for p in sorted(Path(a.name).glob("*.png"))]
         lens = measure.calibrate([measure.find_corners(i) for i in images], images[0].shape[::-1])
-        store.write(a.folder / "lens.json", dict(size=lens.size, matrix=lens.matrix.tolist(),
-                                                 distortion=list(lens.distortion), readout_s=lens.readout_s, rms_px=lens.rms_px))
+        save_lens(a.folder, lens)
         print(f"{lens.rms_px:.2f} px, focal length {lens.matrix[0, 0]:.1f} px")
     elif a.command == "approve":
         for command in TESTS:
@@ -74,7 +78,12 @@ def main(argv=None):
         gains = store.best() or STOCK
         if a.command == "run":
             result = session.run(experiments.ALL[a.name], gains)
-            print({k: v for k, v in result.items() if k not in ("fused", "record", "sines")})
+            print({k: v for k, v in result.items() if k not in runner.ARRAYS})
+        elif a.command == "shutter":
+            path, _ = runner.run(gimbal, experiments.ALL["pan_fast"], gains, session.limits, lens, store, **session.options)
+            lens.readout_s = runner.find_readout(lens, *store.load(path)[1:], gimbal.neutral)
+            save_lens(a.folder, lens)
+            print(f"{lens.readout_s * 1e3:.1f} ms from the first to the last row")
         elif a.command == "identify":
             session.identify(gains)
         else:

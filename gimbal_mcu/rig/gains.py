@@ -15,7 +15,7 @@ import numpy as np
 MCU = Path(__file__).resolve().parents[1]
 ORDER = ("roll", "pitch", "yaw")
 FIELDS = ("kp", "ki", "kd", "angle", "gyro_hz", "notch_hz")
-LIMITS = dict(kp=(0.3, 16), ki=(0, 0.8), kd=(0, 32), angle=(15, 90), gyro_hz=(150, 400), notch_hz=(0, 700))
+LIMITS = dict(kp=(0.3, 16), ki=(0, 0.8), kd=(0, 32), angle=(15, 90), gyro_hz=(150, 700), notch_hz=(0, 700))
 ROOM = 0.3      # least_margin() of tune_axis.h: distance from -1, also at 30 % less and 40 % more gain
 
 
@@ -92,7 +92,7 @@ class Model:
     def choose(self, stock):
         loop = (ct.c_float * 6)(*stock)
         self._call("rig_choose", loop)
-        return tuple(loop)
+        return tuple(float(f"{x:.6g}") for x in loop)      # undo the trip through 32 bits
 
 
 def plain_axis(response, delay_s, damping=3.0):

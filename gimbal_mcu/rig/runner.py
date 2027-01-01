@@ -13,6 +13,7 @@ from .gains import Gains, refusal
 from .sim import Drive
 
 STEP_MS = 20
+ARRAYS = ("fused", "record", "sines", "timing")      # parts of a result that are not written down
 UNATTENDED_AFTER = 20               # clean attended runs with this firmware
 
 
@@ -150,7 +151,7 @@ def run(gimbal, motion, gains, limits, lens, store, *, models=None, conditions=N
     if stop is None:
         try:
             result = analyse(motion, lens, b"".join(raw), frame_t, corners, gimbal.neutral)
-            info["result"] = {k: v for k, v in result.items() if k not in ("fused", "record", "sines")}
+            info["result"] = {k: v for k, v in result.items() if k not in ARRAYS}
         except ValueError as error:
             info["unusable"] = str(error)
     path = store.save(info, b"".join(raw), frame_t, corners)
@@ -185,4 +186,16 @@ def analyse(motion, lens, raw, frame_t, corners, neutral):
                 offset_s=timing.offset_s, offset_sigma_s=timing.offset_sigma_s, jitter_s=timing.jitter_s,
                 frames=fused.frames, seen=len(keep) / len(corners), current=float(current.mean()),
                 temperature_c=float(headers["temperature_raw"][-1] / 132.48 + 25), control_us=int(headers["control_us"].max()),
-                fused=fused, record=record, sines=np.array(reader.sines, float))
+                fused=fused, record=record, sines=np.array(reader.sines, float),
+                timing=timing)
+
+
+def find_readout(lens, raw, frame_t, corners, neutral):
+    """Time from the first to the last row of the picture, from a run with fast turns."""
+    result = analyse(experiments.ALL["pan_fast"], lens, raw, frame_t, corners, neutral)
+    fused, timing = result["fused"], result["timing"]
+    rate = measure.gyro_rads(result["record"]) - timing.bias
+    when = timing.gimbal_time(np.asarray(frame_t))
+    speed = np.stack([np.interp(when, fused.t, rate[:, k]) for k in range(3)], 1)
+    fast = [i for i, c in enumerate(corners) if c and np.linalg.norm(speed[i]) > 0.3]
+    return measure.fit_readout([corners[i] for i in fast], lens, [timing.mount.T @ speed[i] for i in fast])
