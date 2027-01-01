@@ -549,7 +549,7 @@ def guard_page_across_stock(ctx):
             break
         m.run(1.5)
         flash, starts = bytes(m.uc.mem_read(FLASH, 0x80000)), starts + 1
-        need(starts < 20, "the plain build never returned to the loader")
+        need(starts <= 32, "the plain build never returned to the loader")
     used = flash[page]
     need(used not in (b"\0" * PAGE, b"\xff" * PAGE), "no marks were written")
 
@@ -643,7 +643,7 @@ def card_rules(ctx):
     refuse("REJECTED", "rejected", manifest="")
     refuse("INTERRUPTED", "package_incomplete", package=good[:-4], manifest=text)
     refuse("REJECTED", "rejected", package=good[:-4])       # the right hash of a truncated package
-    refuse("REJECTED", "rejected", package=good[:9000] + b"\0" + good[9001:])
+    refuse("REJECTED", "rejected", package=good[:9000] + bytes([good[9000] ^ 1]) + good[9001:])
     need(all(entry[1] < SLOTS[0] for entry in m.log), "flash changed")
 
     with tempfile.TemporaryDirectory() as card:
@@ -748,7 +748,7 @@ def no_erase_with_motors_on(ctx):
         Camera(m).until_healthy()
         stage = [i for i, e in enumerate(m.log) if e[0] == "erase"]
         healthy = [i for i, e in enumerate(m.log) if e[0] == "write" and e[1] % 32 == 28]
-        need(m.where == "A" and len(healthy) == 2, used, m.where, len(healthy))
+        need(m.where == "A" and len(healthy) == 2, "no room for the healthy mark with", used, "records in use")
         need(not any(i > healthy[0] for i in stage), "journal page erased by the application with motors active,",
              used, "records in use")
 

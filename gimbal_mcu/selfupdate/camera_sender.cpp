@@ -326,7 +326,8 @@ Outcome update_from_card(const char *card_directory, const Link &link)
         snprintf(gimbal, sizeof(gimbal), "%08x", static_cast<unsigned>(status.unit));
     }
 
-    // A result counts for one package on one gimbal. One that cannot be read counts as used up. Deleting the file starts again.
+    // A result counts for one package on one gimbal. One that cannot be read
+    // counts as used up. Deleting the file starts again.
     int attempts = 0;
     const std::string result_path = card + "/" + RESULT;
     if (access(result_path.c_str(), F_OK) == 0) {

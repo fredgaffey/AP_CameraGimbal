@@ -222,7 +222,7 @@ EXPECTED = {
     "confirmed_without_health": "sick was not rolled back",
     "slot_image_has_loader_marker": "the loader accepted a slot image",
     "fallback_one_start_later": "False",
-    "no_reserve_in_journal": "motors active",
+    "no_reserve_in_journal": "no room for the healthy mark",
     "image_read_once": "one wrong read",
     "late_crashes_forgotten": "still on the bad image",
     "healthy_at_once": "not in the loader",
