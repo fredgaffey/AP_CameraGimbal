@@ -38,6 +38,29 @@ float Low_Pass::apply(float input)
     return output;
 }
 
+void Notch::configure(float sample_hz, float notch_hz)
+{
+    *this = Notch{};
+    if (notch_hz > 0.0f) {
+        const float k = tanf(PI_F * notch_hz / sample_hz);
+        const float scale = 1.0f / (1.0f + 2.0f * WIDTH * k + k * k);
+        b0_ = (1.0f + 2.0f * DEPTH * k + k * k) * scale;
+        b1_ = 2.0f * (k * k - 1.0f) * scale;
+        b2_ = (1.0f - 2.0f * DEPTH * k + k * k) * scale;
+        a2_ = (1.0f - 2.0f * WIDTH * k + k * k) * scale;
+    }
+}
+
+float Notch::apply(float input)
+{
+    const float output = b0_ * input + b1_ * (x1_ - y1_) + b2_ * x2_ - a2_ * y2_;
+    x2_ = x1_;
+    x1_ = input;
+    y2_ = y1_;
+    y1_ = output;
+    return output;
+}
+
 // A jump is believed only when two samples in a row agree on it.
 float Imu_Filter::Spike_Reject::apply(float value)
 {
@@ -74,6 +97,13 @@ bool Imu_Filter::configure(const Imu_Calibration &calibration, float sample_hz)
     temperature_gain_ = 0.001f * 4000.0f / sample_hz;
     reset();
     return true;
+}
+
+void Imu_Filter::set_gyro_cutoff(const float cutoff_hz[3], float sample_hz)
+{
+    for (uint8_t i = 0; i < 3; i++) {
+        gyro_lp_[i].configure(sample_hz, cutoff_hz[i]);
+    }
 }
 
 void Imu_Filter::reset()

@@ -37,6 +37,19 @@ private:
     float x1_{}, x2_{}, y1_{}, y2_{};
 };
 
+// Takes a narrow band out, for an arm resonance. Passes everything while not configured.
+class Notch {
+public:
+    static constexpr float DEPTH = 0.1f, WIDTH = 0.7f;
+    void configure(float sample_hz, float notch_hz);  // 0 Hz turns it off
+    void reset() { x1_ = x2_ = y1_ = y2_ = 0.0f; }
+    float apply(float input);
+
+private:
+    float b0_{1.0f}, b1_{}, b2_{}, a2_{};  // a1 equals b1
+    float x1_{}, x2_{}, y1_{}, y2_{};
+};
+
 class Imu_Filter {
 public:
     static constexpr float ACCEL_COUNTS_PER_G = 4096.0f;
@@ -44,6 +57,7 @@ public:
 
     bool configure(const Imu_Calibration &calibration, float sample_hz);
     void reset();
+    void set_gyro_cutoff(const float cutoff_hz[3], float sample_hz);  // camera axes
     void update(const Imu_Raw &raw);
     void refresh_offset();  // pick the gyro offset for the present temperature
 

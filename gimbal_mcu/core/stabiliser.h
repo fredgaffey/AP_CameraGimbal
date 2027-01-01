@@ -61,11 +61,13 @@
 #pragma once
 
 #include "estimator.h"
+#include "foresight.h"
 #include "imu.h"
 #include "profile.h"
 #include "sensor_guard.h"
+#include "smooth_target.h"
 #include "stock_pid.h"
-#include "vehicle_aid.h"
+#include "vehicle_sync.h"
 
 namespace Gimbal {
 
@@ -81,6 +83,25 @@ enum class Yaw_Mode : uint8_t { LOCK = 0, FOLLOW = 1 };
 
 enum class Mount : uint8_t { UNKNOWN = 0, UPRIGHT = 1, INVERTED = 2 };
 
+// What goes beyond stock. Each can be switched off alone. Zero is stock's law.
+enum Improvement : uint8_t {
+    TUNED_LOOPS = 1,  // the loops in Stabiliser_Config::loop, chosen on the bench by tools/tune_axis.h
+    SMOOTH_MOTION = 2,  // targets with limited jerk and their speed fed forward, commands joined into one motion
+    SYNC_VEHICLE = 4,   // vehicle attitude compared with the past it belongs to
+    LOOK_AHEAD = 8,     // following turns with the vehicle instead of after it
+    ALL_IMPROVEMENTS = 15,
+};
+
+// Holding one axis while stabilising, in the units of stock's gains (stock_pid.h).
+struct Axis_Loop {
+    float kp, ki, kd;  // V per rad/s, per 4 kHz sample
+    float angle;       // rad/s per rad
+    float gyro_hz;     // low pass of the gyro
+    float notch_hz;    // arm resonance, 0 for none
+};
+constexpr Axis_Loop STOCK_LOOP[AXIS_COUNT] = {
+    {4.0f, 0.1f, 1.0f, 55.0f, 300.0f, 0.0f}, {2.0f, 0.1f, 2.8f, 55.0f, 300.0f, 0.0f}, {4.0f, 0.1f, 1.0f, 55.0f, 300.0f, 0.0f}};
+
 struct Stabiliser_Config {
     uint32_t tick_hz;                     // 1000, 2000, 4000 (stock) or 8000
     uint16_t neutral_count[AXIS_COUNT];   // encoder count at each joint's neutral
@@ -94,6 +115,8 @@ struct Stabiliser_Config {
     float joint_max_rad[AXIS_COUNT] = {0.4141748f, 0.7286410f, 2.8685445f};
     // Fastest a target may move, commanded or slewed. At most the stock speed, the default.
     float rate_max_rads[AXIS_COUNT] = {1.3089969f, 1.3089969f, 1.3089969f};
+    uint8_t improvements = 0;
+    Axis_Loop loop[AXIS_COUNT] = {STOCK_LOOP[ROLL], STOCK_LOOP[PITCH], STOCK_LOOP[YAW]};  // used with TUNED_LOOPS
 };
 
 // A complete target. Roll and pitch are relative to the horizon.
@@ -111,10 +134,12 @@ struct Stabiliser_Input {
     bool imu_valid;
     Encoder_Raw encoder;
     Attitude aircraft;
+    Yaw_Intent yaw_intent;
     bool enable;
     Yaw_Mode yaw_mode;
     float rate_rads[AXIS_COUNT];        // commanded. Zero when expired. Yaw is left positive
     float voltage_limit_v[AXIS_COUNT];  // from the controller, never raises stock limits
+    float probe_v[AXIS_COUNT];          // bench only: added to the drive, at most PROBE_MAX_V
     uint8_t held_axes;                  // degraded by the controller. Their encoders may stand still
 };
 
@@ -143,6 +168,7 @@ public:
     static constexpr float PITCH_MAX_RAD = 0.43633232f;
     static constexpr float YAW_MAX_RAD = 2.3561945f;
     static constexpr float RATE_MAX_RADS = 1.3089969f;
+    static constexpr float PROBE_MAX_V = 1.2f;
 
     bool init(const Stabiliser_Config &config);
 
@@ -171,6 +197,7 @@ public:
     const Imu_Filter &imu() const { return imu_; }
 
 private:
+    bool has(Improvement i) const { return config_.improvements & i; }
     void restart();
     void enter(Stabiliser_State state);
     void control(const Stabiliser_Input &input);
@@ -178,6 +205,8 @@ private:
     uint32_t supervise(const Stabiliser_Input &input);
 
     void shape_targets(const Stabiliser_Input &input);
+    void move_at_rate(uint8_t axis, float &target, float stick, float low, float high);
+    void move_to_goal(uint8_t axis, float &target, float goal, float &speed);
     void slew_angles(Yaw_Mode mode);
     void slew_to_point(Yaw_Mode mode);
     float heading_goal() const;
@@ -210,9 +239,16 @@ private:
     Imu_Filter imu_{};
     Attitude_Estimator estimator_{};
     Vehicle_Aid vehicle_{};
+    Vehicle_Sync sync_{};
+    Foresight foresight_{};
+    Yaw_Intent intent_{};
+    Smooth_Target motion_[AXIS_COUNT]{};
+    Goal_Stream stream_[AXIS_COUNT]{};
+    float follow_rads_{};  // turn rate that following gives the camera
     Sensor_Guard guard_{};
     Stock_Pid angle_[AXIS_COUNT]{};
     Stock_Pid rate_[AXIS_COUNT]{};
+    Notch notch_[AXIS_COUNT]{};
 
     Stabiliser_State state_{Stabiliser_State::OFF};
     Mount mount_{Mount::UNKNOWN};
@@ -222,7 +258,7 @@ private:
     uint16_t count_[AXIS_COUNT]{};
     float joint_counts_[AXIS_COUNT]{};  // signed encoder difference from neutral
     float joint_rad_[AXIS_COUNT]{};
-    float q_v_[AXIS_COUNT]{};
+    float q_v_[AXIS_COUNT]{}, probe_v_[AXIS_COUNT]{};
     float limit_v_[AXIS_COUNT]{};
 
     float target_pitch_{}, target_yaw_{};

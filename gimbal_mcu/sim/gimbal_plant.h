@@ -35,6 +35,15 @@ struct Plant_Config {
     double accel_noise_g{0.003};
     Vec gyro_bias_degs{0.1, -0.1, 0.05};
     Vec motor_sign{1.0, 1.0, 1.0};
+    // Flaws that are off by default. tests/bench_control.h draws them at random.
+    Vec stiction{1.0, 1.0, 1.0};         // breakaway over sliding friction
+    Vec cogging_nm{};                    // pull towards the poles, against joint angle
+    Vec ripple{};                        // share of torque that varies with joint angle
+    double cogs_per_turn{84}, ripples_per_turn{42};
+    Vec encoder_error_rad{};             // once per turn, from a magnet off centre
+    double encoder_noise_counts{};
+    double arm_hz{}, arm_damping{0.05};  // elastic arm between motor and camera, 0 is rigid
+    double supply{1.0}, sag_per_v{};     // drive gain, and the share each volt of demand takes off it
     double stop_rad[3][2]{{-0.7, 0.7}, {-2.4, 0.9}, {-2.9, 2.9}};
     unsigned tick_hz{4000};
     unsigned substeps{4};
@@ -56,7 +65,7 @@ public:
     void step(const float q_v[3], const Base_Motion &base);
 
     Gimbal::Imu_Raw imu();  // reads with the calibration of calibration()
-    Gimbal::Encoder_Raw encoder() const;
+    Gimbal::Encoder_Raw encoder();
     static Gimbal::Stabiliser_Config controller_config(unsigned tick_hz);
 
     Gimbal::Euler camera() const;       // true camera attitude in the level frame
@@ -74,6 +83,7 @@ private:
 
     Plant_Config config_;
     Vec joint_{}, speed_{}, torque_v_{}, outside_{};
+    Vec arm_v_{}, arm_vs_{};  // motor voltage as it reaches the camera, and its rate
     Mat base_{};
     Vec base_w_{}, base_dw_{}, accel_{};
     std::array<std::array<double, 3>, 16> demands_{};

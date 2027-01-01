@@ -23,6 +23,7 @@ void Vehicle_Aid::receive(uint64_t now_us, const Attitude &aircraft)
     }
     last_us_ = aircraft.time_us;
     has_message_ = true;
+    received_++;
     if (messages_ < UINT16_MAX) {
         messages_++;
     }
