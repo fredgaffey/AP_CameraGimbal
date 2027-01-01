@@ -167,11 +167,11 @@ Most cases use a build with shorter waits. An update from a card was also run wi
 
 | Size | Bytes |
 | --- | ---: |
-| First stage | 3,264 of 8,192 |
-| Added to the application | about 3,600 |
-| USB image now | about 36,000 |
+| First stage | 4,072 of 8,192 |
+| Added to the application | about 4,000 |
+| USB image now | about 45,000 |
 
-The default build is unchanged except for its 20-byte build ID. The test takes about 5 minutes with four
+The default build is unchanged except for its 20-byte build ID. The test takes about 10 minutes with four
 processes.
 
 ## What still needs USB or SWD

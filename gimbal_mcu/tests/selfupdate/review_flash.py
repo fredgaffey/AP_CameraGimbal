@@ -24,6 +24,7 @@ from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_SP
 
 FLASH, PAGE, STAGE, JOURNAL, STATE = 0x08000000, 2048, 0x08003800, 0x08005800, 0x0807F800
 SLOTS = (0x08006800, 0x08041800)
+MARKS_FAILED = (SLOTS[0] + 136, SLOTS[1] + 136)     # set by the stage after a fallback
 READY, NO_SLOT = 0x55AA55AA, 0xFF
 F_STS, F_CTRL, F_ADD = 0x4002200C, 0x40022010, 0x40022014
 
@@ -154,7 +155,7 @@ class Stage:
         value &= 0xFFFFFFFF
         if size != 4 or not struct.unpack("<I", u.mem_read(F_CTRL, 4))[0] & 1:
             return self._stop("bad store")
-        if not (JOURNAL <= a < SLOTS[0] or STATE <= a < STATE + PAGE):
+        if not (JOURNAL <= a < SLOTS[0] or STATE <= a < STATE + PAGE or a in MARKS_FAILED):
             return self._stop("stage wrote a slot")
         try:
             self.flash.program(a, value)
