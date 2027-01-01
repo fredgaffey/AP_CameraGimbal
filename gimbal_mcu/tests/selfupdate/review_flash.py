@@ -33,6 +33,7 @@ class Cut(Exception):
     pass
 
 
+# The marks at 128 to 139 in a slot may stay weak. They count only if the whole journal is lost.
 class Flash:
     """Words with weak bits. weak[address] = [mask, style, reads left, intended]."""
 
@@ -313,7 +314,8 @@ def chain(stage, prefix, entry, rng, images, tally):
         base = SLOTS[slot]
         size = struct.unpack_from("<I", flash.data, base + 12 - FLASH)[0]
         body = bytes(flash.data[base + PAGE - FLASH:base + PAGE - FLASH + size])
-        if hashlib.sha256(body).digest() not in images or any(base <= a < base + PAGE * 118 for a in flash.weak):
+        if hashlib.sha256(body).digest() not in images or any(
+                base <= a < base + PAGE * 118 and not base + 128 <= a < base + 140 for a in flash.weak):
             return history, "started a slot with damaged or weak flash"
         if confirmed is not None and choice != confirmed:
             return history, f"left the confirmed image {confirmed} without a failure"

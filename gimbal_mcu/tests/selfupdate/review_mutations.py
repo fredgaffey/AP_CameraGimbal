@@ -71,7 +71,7 @@ M = {
     "receiver_abort_ignored_when_ready": (RECEIVER, "        if (reset_at == 0) {\n            stop_session();", "        if (phase != Phase::READY) {\n            stop_session();"),
     "receiver_abort_after_activate": (RECEIVER, "        if (reset_at == 0) {\n            stop_session();", "        if (true) {\n            stop_session();"),
     "receiver_forgives_at_once": (RECEIVER, "now - healthy_since >= STABLE_US", "true"),
-    "receiver_erase_allowed_ignored": (RECEIVER, "journal_write(s, 0, erase_allowed)", "journal_write(s, 0, true)"),
+    "receiver_erase_allowed_ignored": (RECEIVER, "journal_write(s, 0, erase_allowed)", "journal_write(s, 0, erase_allowed || true)"),
     "receiver_mark_early": (RECEIVER, "if (time_us() < HEALTHY_EARLIEST_US) {", "if (false) {"),
     "receiver_slot_not_marked": (RECEIVER, "    slot_mark_confirmed(own_slot());\n", ""),
     "receiver_heard_before_healthy": (RECEIVER, "updatable = updatable || healthy;", "updatable = true;"),
