@@ -138,7 +138,27 @@ code that the loader jumps to.
 
 ## Results
 
-RESULTS
+All cases and controls pass in Unicorn. Every start goes through the original loader 0.2.1.
+
+| Check | Result |
+| --- | --- |
+| Power cut before, during and after each of the 5,400 flash operations in one update, including all 12 erases | 16,732 cuts. Each start ran one of the two intact images. None ended in the loader |
+| Cuts inside the first stage's own journal writes, with 11 journal fill levels | The trial always ended within its three starts |
+| Images that crash, hang, never become healthy or never hear the camera | Rolled back after three starts, and not installed again |
+| Damaged, short, repeated and early blocks, and a link that loses or damages about one message in ten | Nothing wrong was written. The update completed |
+| Stock installed over USB on top of an update, then the replacement again | Worked. Loader and saved pages unchanged |
+| Controls with one safety rule removed | Each made its test fail for the expected reason |
+
+Most cases use a build with shorter waits. An update from a card was also run with the real times.
+
+| Size | Bytes |
+| --- | ---: |
+| First stage | 3,264 of 8,192 |
+| Added to the application | about 3,600 |
+| USB image now | about 36,000 |
+
+The default build is unchanged except for its 20-byte build ID. The test takes about 5 minutes with four
+processes.
 
 ## What still needs USB or SWD
 
