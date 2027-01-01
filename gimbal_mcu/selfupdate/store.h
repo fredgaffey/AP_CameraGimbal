@@ -47,7 +47,8 @@ inline Handoff &handoff() { return *reinterpret_cast<Handoff *>(HANDOFF_ADDRESS)
 inline uint32_t handoff_check(const Handoff &h) { return h.magic ^ h.slot ^ h.trial ^ h.warm; }
 
 // While one exists, a data bus fault from a half-written flash word is ignored and the
-// load returns junk, which the CRC or SHA-256 then rejects. Interrupts are held off.
+// load returns junk, which the CRC or SHA-256 then rejects. Interrupts are held off, so
+// keep it well below the 250 us sensor tick.
 class Quiet_Reads {
 public:
     Quiet_Reads();
@@ -68,6 +69,7 @@ bool journal_write(const State &state);   // verified
 // Reads everything that decides whether a slot may run. progress() runs between parts.
 bool slot_header(uint32_t slot, Slot_Header &header);
 bool slot_vectors_ok(uint32_t slot, uint32_t image_size);
+void hash_flash(Sha256 &sha, uint32_t address, uint32_t length);  // whole words
 bool slot_valid(uint32_t slot, void (*progress)());
 
 // Erases the ready word and resets into the factory loader. Returns only on flash failure.

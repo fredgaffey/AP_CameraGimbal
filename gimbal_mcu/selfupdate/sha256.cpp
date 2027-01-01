@@ -74,13 +74,13 @@ void Sha256::update(const void *data, size_t length)
 void Sha256::finish(uint8_t digest[32])
 {
     const uint32_t bits = length_ * 8;
-    static const uint8_t PAD[2] = {0x80, 0};
-    update(PAD, 1);
-    while ((length_ & 63) != 60) {  // the high length word is zero
-        update(PAD + 1, 1);
+    const uint8_t mark = 0x80, zero = 0;
+    update(&mark, 1);
+    while ((length_ & 63) != 56) {
+        update(&zero, 1);
     }
-    for (int shift = 24; shift >= 0; shift -= 8) {
-        const uint8_t byte = static_cast<uint8_t>(bits >> shift);
+    for (int i = 0; i < 8; i++) {  // 64-bit length, of which the high half is zero
+        const uint8_t byte = i < 4 ? 0 : static_cast<uint8_t>(bits >> (56 - 8 * i));
         update(&byte, 1);
     }
     for (int i = 0; i < 32; i++) {

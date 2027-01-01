@@ -202,6 +202,7 @@ class Transfer:
         self.image, self._exchange = bytes(image), exchange
         self.blocks = (len(image) + BLOCK - 1) // BLOCK
         self.next_block = 0
+        self.finished = False
 
     def _ask(self, frame, cmd, accepted):
         for attempt in range(self.ATTEMPTS):
@@ -214,6 +215,10 @@ class Transfer:
         raise TransferError(f"no reply to command 0x{cmd:02x} after {self.ATTEMPTS} attempts")
 
     def begin(self):
+        # The loader keeps the ready word it set at the finish. Losing power while the
+        # finished image is overwritten would leave a unit that only SWD recovers.
+        if self.finished:
+            raise TransferError("restart the gimbal before sending again")
         self._ask(begin_frame(len(self.image)), CMD_BEGIN, (ST_OK,))
         self.next_block = 0
 
@@ -229,6 +234,7 @@ class Transfer:
     def finish(self):
         if self.next_block != self.blocks:
             raise TransferError("refusing to finish an incomplete image")
+        self.finished = True  # even if the reply is lost
         self._ask(finish_frame(len(self.image), byte_sum(self.image)), CMD_FINISH, (ST_OK,))
 
     def run(self):

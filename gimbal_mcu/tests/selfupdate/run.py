@@ -1,0 +1,247 @@
+"""Run the self-update scenarios and negative controls in parallel processes.
+
+run.py [NAME ...]     all, or only the named scenarios and controls
+Needs Unicorn 2, the Arm compiler and A8_MCU_IMAGE.
+"""
+import functools
+import os
+import pickle
+import subprocess
+import sys
+import time
+import traceback
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
+
+import rig
+import scenarios
+from rig import ROOT, SHORT_TIMES
+
+WORK = Path(os.environ.get("SELFUPDATE_WORK", ROOT / "build/selfupdate_test"))
+RECEIVER, STAGE, STORE = "selfupdate/receiver.cpp", "selfupdate/stage.cpp", "selfupdate/store.cpp"
+STARTUP, MAIN = "boards/siyi_a8/startup.cpp", "boards/siyi_a8/main.cpp"
+DELAY = "RESET_DELAY_US = 50000;"
+
+# The good builds differ in one harmless constant, so that their hashes differ.
+VARIANTS = {
+    "old": [],
+    "new": [(RECEIVER, DELAY, "RESET_DELAY_US = 50001;")],
+    "newer": [(RECEIVER, DELAY, "RESET_DELAY_US = 50002;")],
+    "crash": [(STARTUP, "    watchdog_start();\n    if", '    watchdog_start();\n    __asm volatile("udf #0");\n    if')],
+    "hang": [(STARTUP, "    watchdog_start();\n    if", "    watchdog_start();\n    for (;;) {\n    }\n    if")],
+    "fed": [(MAIN, "    for (;;) {\n        main_passes", "    for (;;) {\n        watchdog_feed();\n"
+             "        main_passes = main_passes + 1;\n        continue;\n        main_passes")],
+    "sick": [(MAIN, "HEALTHY_US = 300000;", "HEALTHY_US = 4000000000;")],
+    "deaf": [("boards/siyi_a8/integration.cpp", "update_poll(now_us, data, uart_read(PORT_CAMERA, data, sizeof(data)))",
+              "update_poll(now_us, data, 0)")],
+    "motors": [("boards/siyi_a8/motor.cpp", "{\n    return false;\n}", "{\n    return true;\n}")],
+}
+
+
+class Context:
+    """Builds of one source tree, which may have a safety rule removed."""
+
+    def __init__(self, name="normal", *changes, sender=()):
+        self.name, self.changes, self.sender = name, changes, sender
+        self.directory = WORK / name
+        self.library = self.directory / "sender.so"
+
+    def build(self, variant):
+        base = WORK / "normal/old"
+        if self.name == "release":      # real times
+            changes = [(f, a, b.replace("300000;", "5000000;") if f == MAIN else b)
+                       for f, a, b in VARIANTS[variant]]
+            rig.build_tree(self.directory / variant, *changes)
+        elif (self.name, variant) == ("normal", "old"):
+            rig.build_tree(base, *SHORT_TIMES)
+        else:
+            rig.build_tree(self.directory / variant, *VARIANTS[variant], *self.changes, base=base)
+
+    def build_sender(self):
+        self.directory.mkdir(parents=True, exist_ok=True)
+        text = (ROOT / "gimbal_mcu/selfupdate/camera_sender.cpp").read_text()
+        for old, new in self.sender:
+            assert text.count(old) == 1, old
+            text = text.replace(old, new)
+        source = self.directory / "camera_sender.cpp"
+        source.write_text(text)
+        update = ROOT / "gimbal_mcu/selfupdate"
+        subprocess.run(["g++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-fPIC", "-shared", f"-I{update}", source,
+                        update / "sha256.cpp", ROOT / "gimbal_mcu/tests/selfupdate/sender_abi.cpp", "-o",
+                        self.library], check=True)
+
+    @functools.cache
+    def variant(self, name):
+        return rig.Build(self.directory / name)
+
+    old = property(lambda self: self.variant("old"))
+    new = property(lambda self: self.variant("new"))
+    newer = property(lambda self: self.variant("newer"))
+
+    def record(self):
+        (self.directory / "recorded.pickle").write_bytes(pickle.dumps(scenarios.record_update(self)))
+
+    def recorded(self):
+        return pickle.loads((self.directory / "recorded.pickle").read_bytes())
+
+
+SHARDS = 8
+SCENARIOS = {name: (getattr(scenarios, name), {}) for name in (
+    "sha256_of_every_length updates_from_card updates_over_a_bad_link block_rules wrong_image_is_refused refusals motors_block_updates "
+    "crash_rolls_back hang_rolls_back sick_image_rolls_back deaf_image_rolls_back hang_with_watchdog_fed "
+    "crash_after_confirmation short_power_cycles_reach_the_loader cut_then_update "
+    "damaged_journal damaged_images flash_that_refuses handoff_state usb_routes loader_refuses_slot_image "
+    "second_transfer_before_restart card_rules silent_gimbal camera_restarts").split()}
+SCENARIOS |= {f"cuts_while_deciding_{n}": (scenarios.cuts_while_deciding, dict(used=n)) for n in (1, 64, 128)}
+SCENARIOS |= {f"power_cuts_{n}": (scenarios.power_cuts, dict(share=n, shares=SHARDS)) for n in range(SHARDS)}
+
+# Each control removes one rule. The named scenario must then fail with an assertion.
+CONTROLS = {
+    "no_hash_at_start": ("damaged_images", ["old", "new"], [
+        (STORE, "return same_bytes(digest, header.sha256, sizeof(digest));", "return true;")]),
+    "no_hash_after_transfer": ("wrong_image_is_refused", ["old", "new"], [
+        (RECEIVER, "!same_bytes(digest, incoming.sha256, sizeof(digest)) ||", "")]),
+    "no_vector_check": ("wrong_image_is_refused", ["old", "new"], [
+        (RECEIVER, "!slot_vectors_ok(spare_slot(), incoming.image_size) ||", "")]),
+    "no_journal_crc": ("damaged_journal", ["old", "new"], [
+        (STORE, "record.crc == crc32(&record, offsetof(Record, crc)) &&", "")]),
+    "journal_erases_newest_page": ("cuts_while_deciding_128", ["old", "new"], [
+        (STORE, "const uint32_t other = 1 - home;", "const uint32_t other = home;")]),
+    "trial_not_counted": ("crash_rolls_back", ["old", "new", "crash"], [
+        (STAGE, "            s.starts++;", "")]),
+    "uncounted_trial_runs": ("flash_that_refuses", ["old", "new"], [
+        (STAGE, "if (journal_write(s)) {\n                launch", "if (journal_write(s) || true) {\n                launch")]),
+    "no_fallback": ("crash_after_confirmation", ["old", "crash"], [
+        (STAGE, "if ((failing || !usable) && s.previous_ok", "if ((failing || !usable) && false && s.previous_ok")]),
+    "no_motor_gate": ("motors_block_updates", ["old", "new", "motors"], [
+        (RECEIVER, "return Siyi_A8::motor_active() ? Code::MOTORS_ACTIVE : Code::OK;", "return Code::OK;")]),
+    "no_health_gate": ("refusals", ["old", "new"], [
+        (RECEIVER, "if (trial || !healthy) {", "if (false) {")]),
+    "no_offset_check": ("block_rules", ["old", "new"], [
+        (RECEIVER, "if (word_at(payload + 4) != next_offset) {", "if (false) {")]),
+    "no_frame_crc": ("block_rules", ["old", "new"], [
+        (RECEIVER, "if (word_at(frame + FRAME_HEAD + length) != crc32(frame + 2, FRAME_HEAD - 2 + length)) {",
+         "if (false) {")]),
+    "rejected_build_accepted": ("crash_rolls_back", ["old", "new", "crash"], [
+        (RECEIVER, "if (same_bytes(s.rejected, header.build, BUILD_ID)) {", "if (false) {")]),
+    "confirmed_without_camera": ("deaf_image_rolls_back", ["old", "new", "deaf"], [
+        (RECEIVER, "if (healthy && heard_while_healthy && ", "if (healthy && ")]),
+    "confirmed_without_health": ("sick_image_rolls_back", ["old", "new", "sick"], [
+        (RECEIVER, "if (healthy && heard_while_healthy && now - healthy_since >= TRIAL_HEALTHY_US) {",
+         "if (now > 1000000) {")]),
+    "slot_image_has_loader_marker": ("loader_refuses_slot_image", ["old", "new"], [
+        (STARTUP, " || SIYI_A8_SELF_UPDATE", ""),
+        (STORE, "return reg32(base + MARKER_OFFSET) == 0;", "return true;")]),
+    "card_result_ignored": ("updates_from_card", ["old", "new", "newer"], [], [
+        ('if (previous["package_sha256"] == sha) {', "if (false) {")]),
+    "card_attempts_unlimited": ("card_rules", ["old", "new"], [], [
+        ("if (attempts >= ATTEMPTS) {", "if (false) {")]),
+    "sends_while_armed": ("card_rules", ["old", "new"], [], [
+        ("status.trial != 0 ||\n        !link.vehicle_disarmed(link.context)) {", "status.trial != 0) {")]),
+}
+
+# The assertion each control must cause, so that an unrelated failure does not count.
+EXPECTED = {
+    "no_hash_at_start": "started a damaged trial image",
+    "no_hash_after_transfer": "'code': 'OK'",
+    "no_vector_check": "accepted",
+    "no_journal_crc": "kind 2",
+    "journal_erases_newest_page": "choices",
+    "trial_not_counted": "was not rolled back",
+    "uncounted_trial_runs": "(1, True)",
+    "no_fallback": "(1, False)",
+    "no_motor_gate": "'code': 'OK'",
+    "no_health_gate": "'healthy': 0",
+    "no_offset_check": "'code': 'OK'",
+    "no_frame_crc": "answered a damaged block",
+    "rejected_build_accepted": "a failed image was accepted again",
+    "confirmed_without_camera": "deaf was not rolled back",
+    "confirmed_without_health": "sick was not rolled back",
+    "slot_image_has_loader_marker": "the loader accepted a slot image",
+    "card_result_ignored": "installed again",
+    "card_attempts_unlimited": "'attempts': '4'",
+    "sends_while_armed": "'attempts': '1'",
+}
+
+# Longer cases for the compute cluster, see cluster.py.
+SWEEP_SHARDS = 32
+SWEEPS = {f"sweep_cuts_{n}": (scenarios.power_cuts, dict(share=n, shares=SWEEP_SHARDS, every=1, seeds=8))
+          for n in range(SWEEP_SHARDS)}
+SWEEPS |= {f"sweep_deciding_{n}": (scenarios.cuts_while_deciding, dict(used=n, trial_starts=range(4)))
+           for n in (1, 2, 32, 62, 63, 64, 65, 96, 126, 127, 128)}
+SWEEPS |= {"release_updates_from_card": (scenarios.updates_from_card, {}),
+           "release_deaf_rolls_back": (scenarios.release_deaf_rolls_back, {})}
+RELEASE = ["old", "new", "newer", "deaf"]
+
+
+def context_of(name):
+    if name.startswith("release_"):
+        return Context("release")
+    if name not in CONTROLS:
+        return Context()
+    _, _, changes, *sender = CONTROLS[name]
+    return Context(name, *changes, sender=sender[0] if sender else ())
+
+
+def prepare(name, variant):
+    """One build. The variant None is the camera sender."""
+    context = context_of(name)
+    if variant is None:
+        context.build_sender()
+    else:
+        context.build(variant)
+
+
+def record():
+    Context().record()
+
+
+def prepare_all(pool, names):
+    pool.submit(prepare, "normal", "old").result()
+    tasks = [("normal", v) for v in [*VARIANTS][1:] + [None]]
+    tasks += [(n, v) for n in names if n in CONTROLS for v in CONTROLS[n][1] + [None]]
+    if any(n.startswith("release_") for n in names):
+        tasks += [("release_", v) for v in RELEASE + [None]]
+    list(pool.map(prepare, *zip(*tasks)))
+    pool.submit(record).result()
+
+
+def execute(name):
+    start = time.time()
+    function, options = (SCENARIOS | SWEEPS)[CONTROLS[name][0] if name in CONTROLS else name]
+    error = None
+    try:
+        function(context_of(name), **options)
+    except AssertionError as failure:
+        error = str(failure)[:300]
+    except Exception:
+        error = "ERROR " + traceback.format_exc()[-900:]
+    return name, error, time.time() - start
+
+
+def main(names):
+    names = names or [*CONTROLS, *SCENARIOS]
+    failures = 0
+    start = time.time()
+    with ProcessPoolExecutor(max_workers=int(os.environ.get("SELFUPDATE_JOBS", 4))) as pool:
+        if "SELFUPDATE_PREBUILT" in os.environ:
+            for name in sorted({context_of(n).name for n in names}):
+                context_of(name if name in CONTROLS else "release_" if name == "release" else "").build_sender()
+        else:
+            prepare_all(pool, names)
+        print(f"builds ready after {time.time() - start:.0f} s", flush=True)
+        for job in as_completed([pool.submit(execute, name) for name in names]):
+            name, error, seconds = job.result()
+            if name in CONTROLS:
+                good = error is not None and not error.startswith("ERROR") and EXPECTED[name] in error
+                print(f"{'ok  ' if good else 'FAIL'} control {name} ({seconds:.0f} s): {error}", flush=True)
+            else:
+                good = error is None
+                print(f"{'ok  ' if good else 'FAIL'} {name} ({seconds:.0f} s){'' if good else ': ' + error}", flush=True)
+            failures += not good
+    print(f"{len(names) - failures} of {len(names)} passed in {time.time() - start:.0f} s")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -59,6 +59,7 @@ Record *record_at(uint32_t index)
 
 void copy_words(void *to, const void *from, size_t length)
 {
+    Quiet_Reads quiet;
     volatile uint32_t *out = static_cast<volatile uint32_t *>(to);
     const volatile uint32_t *in = static_cast<const volatile uint32_t *>(from);
     for (size_t i = 0; i < length / 4; i++) {
@@ -68,6 +69,7 @@ void copy_words(void *to, const void *from, size_t length)
 
 bool blank(const void *data, size_t length)
 {
+    Quiet_Reads quiet;
     const volatile uint32_t *words = static_cast<const volatile uint32_t *>(data);
     for (size_t i = 0; i < length / 4; i++) {
         if (words[i] != 0xFFFFFFFF) {
@@ -123,7 +125,6 @@ bool flash_erase(uint32_t page)
     if (page % PAGE != 0 || !flash_allowed(page, PAGE)) {
         return false;
     }
-    Quiet_Reads quiet;
     for (int tries = 0; tries < 2; tries++) {
         erase_page(page);
         if (blank(reinterpret_cast<const void *>(page), PAGE)) {
@@ -154,7 +155,6 @@ bool flash_write(uint32_t address, const void *data, size_t length)
 
 bool journal_read(State &state)
 {
-    Quiet_Reads quiet;
     Record best;
     if (newest(best) == TOTAL) {
         return false;
@@ -165,7 +165,6 @@ bool journal_read(State &state)
 
 bool journal_write(const State &state)
 {
-    Quiet_Reads quiet;
     Record record;
     const uint32_t last = newest(record);
     record.sequence = last == TOTAL ? 1 : record.sequence + 1;
@@ -199,7 +198,6 @@ bool journal_write(const State &state)
 
 bool slot_header(uint32_t slot, Slot_Header &header)
 {
-    Quiet_Reads quiet;
     copy_words(&header, reinterpret_cast<const void *>(slot_base(slot)), sizeof(header));
     return header_ok(header, slot);
 }
@@ -222,6 +220,18 @@ bool slot_vectors_ok(uint32_t slot, uint32_t image_size)
     return reg32(base + MARKER_OFFSET) == 0;
 }
 
+void hash_flash(Sha256 &sha, uint32_t address, uint32_t length)
+{
+    while (length != 0) {
+        uint32_t part[16];
+        const uint32_t count = length < sizeof(part) ? length : sizeof(part);
+        copy_words(part, reinterpret_cast<const void *>(address), count);
+        sha.update(part, count);
+        address += count;
+        length -= count;
+    }
+}
+
 bool slot_valid(uint32_t slot, void (*progress)())
 {
     Slot_Header header;
@@ -232,8 +242,7 @@ bool slot_valid(uint32_t slot, void (*progress)())
     sha.init();
     for (uint32_t done = 0; done < header.image_size; done += PAGE) {
         const uint32_t left = header.image_size - done;
-        Quiet_Reads quiet;
-        sha.update(reinterpret_cast<const void *>(slot_image(slot) + done), left < PAGE ? left : PAGE);
+        hash_flash(sha, slot_image(slot) + done, left < PAGE ? left : PAGE);
         progress();
     }
     uint8_t digest[32];

@@ -53,6 +53,19 @@ bool on_trial()
 }
 bool trial;
 
+// Copies for the replies. Reading flash for every query would disturb the sensor timing.
+State recorded;
+Slot_Header own;
+
+bool record_state(const State &s)
+{
+    const bool written = journal_write(s);
+    if (!journal_read(recorded)) {
+        recorded = State{};
+    }
+    return written;
+}
+
 void stop_session()
 {
     phase = Phase::IDLE;
@@ -88,8 +101,7 @@ Code begin(const uint8_t *payload, size_t length)
     if (phase != Phase::IDLE && same_bytes(&header, &incoming, sizeof(header))) {
         return Code::OK;  // repeated request, or a camera that restarted: carry on
     }
-    Slot_Header own;
-    if (slot_header(own_slot(), own) && same_bytes(own.build, header.build, BUILD_ID)) {
+    if (same_bytes(own.build, header.build, BUILD_ID)) {
         return Code::ALREADY_RUNNING;
     }
     State s;
@@ -105,7 +117,7 @@ Code begin(const uint8_t *payload, size_t length)
     s.starts = 0;
     s.result = Result::NONE;
     stop_session();
-    if (!journal_write(s)) {
+    if (!record_state(s)) {
         return Code::FLASH_FAILED;
     }
     flash_open(spare_slot());
@@ -170,10 +182,7 @@ bool check_step()
 {
     const uint32_t left = incoming.image_size - checked;
     const uint32_t count = left < PAGE ? left : PAGE;
-    {
-        Quiet_Reads quiet;
-        sha.update(reinterpret_cast<const void *>(slot_image(spare_slot()) + checked), count);
-    }
+    hash_flash(sha, slot_image(spare_slot()) + checked, count);
     checked += count;
     if (checked < incoming.image_size) {
         return true;
@@ -189,7 +198,7 @@ bool check_step()
     s.candidate = spare_slot();
     s.starts = 0;
     phase = Phase::READY;
-    return journal_write(s);
+    return record_state(s);
 }
 
 Code answer(uint8_t type, const uint8_t *payload, size_t length, uint64_t now)
@@ -240,16 +249,10 @@ void reply(uint8_t type, uint8_t sequence, Code code)
     status.session = phase == Phase::IDLE ? 0 : incoming.crc;
     status.next_offset = next_offset;
     status.stage_interface = STAGE_INTERFACE;
-    Slot_Header own;
-    if (slot_header(own_slot(), own)) {
-        __builtin_memcpy(status.build, own.build, BUILD_ID);
-        __builtin_memcpy(status.version, own.version, sizeof(status.version));
-    }
-    State s;
-    if (journal_read(s)) {
-        __builtin_memcpy(status.rejected, s.rejected, BUILD_ID);
-        status.result = static_cast<uint8_t>(s.result);
-    }
+    __builtin_memcpy(status.build, own.build, BUILD_ID);
+    __builtin_memcpy(status.version, own.version, sizeof(status.version));
+    __builtin_memcpy(status.rejected, recorded.rejected, BUILD_ID);
+    status.result = static_cast<uint8_t>(recorded.result);
     __builtin_memcpy(out + FRAME_HEAD, &status, sizeof(status));
     const uint32_t crc = crc32(out + 2, FRAME_HEAD - 2 + sizeof(status));
     __builtin_memcpy(out + FRAME_HEAD + sizeof(status), &crc, 4);
@@ -320,7 +323,7 @@ void confirm()
     s.previous_ok = 1;
     s.starts = s.crashes = s.unfinished = 0;
     s.result = Result::CONFIRMED;
-    if (!journal_write(s)) {
+    if (!record_state(s)) {
         restart();  // trying again on every pass would wear the flash
     }
     trial = false;
@@ -339,6 +342,9 @@ void update_poll(uint64_t now, const uint8_t *data, size_t length)
     if (!started) {
         started = true;
         trial = on_trial();
+        if (!slot_header(own_slot(), own) || !journal_read(recorded)) {
+            recorded = State{};  // replies stay empty. Updates read the journal again
+        }
     }
     while (length != 0) {
         const size_t room = sizeof(frame) - held;
