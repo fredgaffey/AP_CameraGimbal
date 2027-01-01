@@ -9,6 +9,7 @@ a row. Between starts a model of the application marks a start healthy, confirms
 begins another update, and may be cut as well.
 """
 import hashlib
+import os
 import pickle
 import random
 import struct
@@ -108,8 +109,6 @@ class Flash:
         depth = self.rng.choice((0.02, 0.3, 0.9, 0.995))
         for a in range(page, page + PAGE, 4):
             old, done, mask = self.read(a), 0, 0
-            for _ in range(8):
-                pass
             zeros = ~old & 0xFFFFFFFF
             for bit in range(32):
                 if zeros >> bit & 1:
@@ -126,7 +125,7 @@ class Flash:
 
 
 class Stage:
-    def __init__(self, code):
+    def __init__(self):
         u = self.u = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
         u.mem_map(FLASH, 0x80000)
         u.mem_map(0x20000000, 0x24000)
@@ -137,10 +136,7 @@ class Stage:
         u.hook_add(UC_HOOK_MEM_WRITE, self._system, begin=0xE000ED0C, end=0xE000ED0F)
         for begin, end in ((JOURNAL, SLOTS[0] + PAGE - 1), (SLOTS[1], SLOTS[1] + PAGE - 1), (STATE, STATE + PAGE - 1)):
             u.hook_add(UC_HOOK_MEM_READ, self._load, begin=begin, end=end)
-        for slot, base in enumerate(SLOTS):
-            pass
         self.hooks = []
-        self.code = code
 
     def _stop(self, why):
         self.why = self.why or why
@@ -297,14 +293,15 @@ def apply(flash, entry):
 
 def chain(stage, prefix, entry, rng, images, tally):
     flash = Flash(prefix, rng)
-    flash.left = 0
-    try:
-        apply(flash, entry)
-    except Cut:
-        pass
+    if entry:
+        flash.left = 0
+        try:
+            apply(flash, entry)
+        except Cut:
+            pass
     history, trials, confirmed = [], 0, None
     for _ in range(14):
-        flash.left = rng.randrange(1, 12) if rng.random() < 0.3 else None
+        flash.left = rng.randrange(0, 12) if rng.random() < (0.3 if entry else 0.5) else None
         choice = stage.start(flash)
         history.append(choice)
         if choice == "cut":
@@ -336,7 +333,7 @@ def chain(stage, prefix, entry, rng, images, tally):
 
 def main(stage_path, recorded, old, new, shard, shards, seeds):
     shard, shards, seeds = int(shard), int(shards), int(seeds)
-    stage = Stage(None)
+    stage = Stage()
     image, log = pickle.loads(Path(recorded).read_bytes())
     image = bytearray(image)
     code = Path(stage_path).read_bytes()
@@ -346,7 +343,7 @@ def main(stage_path, recorded, old, new, shard, shards, seeds):
     tally, problems, number = Counter(), Counter(), 0
     for index, entry in enumerate(log):
         control = entry[0] == "erase" or entry[1] < SLOTS[0] or entry[1] < SLOTS[1] + PAGE
-        if control or index % 97 == 0:
+        if "REVIEW_PAGES_ONLY" not in os.environ and (control or index % 97 == 0):
             for seed in range(seeds if control else max(1, seeds // 20)):
                 number += 1
                 if number % shards != shard:
@@ -364,6 +361,27 @@ def main(stage_path, recorded, old, new, shard, shards, seeds):
             image[offset:offset + PAGE] = b"\xff" * PAGE
         else:
             struct.pack_into("<I", image, offset, struct.unpack_from("<I", image, offset)[0] & entry[2])
+    # Nearly full journal pages, so that the page change is cut as well. The log ends with both images good.
+    for number in range(shard, seeds * 12, shards):
+        rng = random.Random(f"page/{number}")
+        flash = bytearray(image)
+        used = 64 * rng.choice((1, 2, 3, 4)) - rng.randrange(0, 4)
+        state = rng.choice(([0, NO_SLOT, 1, 0], [1, NO_SLOT, 1, 1], [0, 1, 0, 0], [1, 0, 0, 0]))
+        flash[JOURNAL - FLASH:JOURNAL - FLASH + 2 * PAGE] = b"\xff" * 2 * PAGE
+        for n in range(max(0, (used - 1) // 64 * 64 - 64), used):     # older records name the other slot
+            fields = [*state, 0, 0, 0, 0, bytes(8)] if n == used - 1 else [1 - state[0], NO_SLOT, 0, 0, 0, 0, 0, 0, bytes(8)]
+            at = JOURNAL - FLASH + 32 * (n % 128)
+            flash[at:at + 32] = record(n + 1, fields)
+        expected = {"AB"[state[0]]} | ({"AB"[state[1]], "AB"[state[1]] + "t"} if state[1] != NO_SLOT else set())
+        history, problem = chain(stage, flash, None, rng, images, tally)
+        strange = [h for h in history if h not in expected | {"cut", "app cut"}]
+        problem = problem or (f"ran {strange[0]}, which no newest record named" if strange else None)
+        tally["page chains"] += 1
+        tally["starts"] += len(history)
+        if problem:
+            problems[problem] += 1
+            if problems[problem] <= 3:
+                print(f"page chain {number} used {used} state {state}: {problem}: {history}")
     print(dict(tally), "problems:", dict(problems))
     return 1 if problems else 0
 
