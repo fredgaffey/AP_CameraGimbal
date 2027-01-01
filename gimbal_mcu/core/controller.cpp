@@ -44,7 +44,7 @@ Config_Error Controller::init(const Profile &profile, const Gain_Set &gains)
             present_axes_ |= axis_bit(i);
             axis_[i].trajectory.configure(profile.axis[i]);
             axis_[i].algorithm.configure(profile.axis[i], gains.axis[i]);
-            axis_[i].monitor.configure(profile.axis[i]);
+            axis_[i].monitor.configure(profile.axis[i], profile.timing == Timing_Rule::FLIGHT);
         }
     }
     configured_ = true;
@@ -154,10 +154,50 @@ uint32_t Controller::check_time(uint64_t now_us)
     }
     if (step_us > FLIGHT_LATE_MAX_US) {
         pause_left_us_ = FLIGHT_GOOD_US;
+        for (Axis_State &axis : axis_) {
+            axis.monitor.interrupt();
+        }
     } else {
         pause_left_us_ = late ? pause_left_us_ : pause_left_us_ - (pause_left_us_ < step_us ? pause_left_us_ : step_us);
     }
     return 0;
+}
+
+// In flight the vehicle can carry a joint a little past its travel, for instance when it banks
+// further than the joint reaches. That is no runaway while our drive pushes back in.
+bool Controller::carried(uint64_t now_us, uint8_t i, bool above, float outside_rad, float rate_rads)
+{
+    constexpr float FAR = 3.0f;  // times the margin
+    if (profile_.timing != Timing_Rule::FLIGHT || state_ != State::ACTIVE || outside_rad > FAR * profile_.axis[i].travel_margin_rad) {
+        return false;
+    }
+    if (!outside_since_us_[i]) {
+        outside_since_us_[i] = now_us;
+    }
+    const uint64_t lasted_us = now_us - outside_since_us_[i];
+    const float side = above ? 1.0f : -1.0f;
+    const float outward = side * axis_[i].monitor.demand();
+    const bool driven_out = outward > DRIVING * axis_[i].monitor.demand_limit() && side * rate_rads > 0.0f;
+    return !driven_out || lasted_us < BRAKE_US;
+}
+
+// In flight a knock or a pause can leave a joint too fast for a moment. That is no runaway
+// while our drive slows it down.
+bool Controller::braking(uint64_t now_us, uint8_t i, float rate_rads)
+{
+    constexpr float FAR = 1.5f;
+    const float limit = profile_.axis[i].overspeed_rads;
+    if (profile_.timing != Timing_Rule::FLIGHT || state_ != State::ACTIVE || rate_rads > FAR * limit || rate_rads < -FAR * limit) {
+        return false;
+    }
+    if (!fast_since_us_[i]) {
+        fast_since_us_[i] = now_us;
+    }
+    // A drive that hardly pushes either way is not what makes the joint fast.
+    constexpr uint64_t CARRIED_US = 250000;
+    const float weak = DRIVING * axis_[i].monitor.demand_limit();
+    const float along = axis_[i].monitor.demand() * (rate_rads > 0.0f ? 1.0f : -1.0f);
+    return along < weak && now_us - fast_since_us_[i] < (along > -weak ? CARRIED_US : BRAKE_US);
 }
 
 uint32_t Controller::check_sample(uint64_t now_us, const Sample &sample)
@@ -194,18 +234,26 @@ uint32_t Controller::check_sample(uint64_t now_us, const Sample &sample)
             faults |= fault_bit(Fault::NON_FINITE);
         } else if (angle < low - axis.travel_margin_rad || angle > high + axis.travel_margin_rad) {
             // A limp joint may hang outside its travel. Pointing brings it in slowly after arming.
-            if (!pointing_ || (inside_axes_ & axis_bit(i))) {
+            const float outside = angle < low ? low - angle : angle - high;
+            if (!pointing_ || ((inside_axes_ & axis_bit(i)) && !carried(now_us, i, angle > high, outside, sample.rate_rads[i]))) {
                 faults |= fault_bit(Fault::OUT_OF_TRAVEL);
             }
-        } else if (state_ == State::ACTIVE) {
-            inside_axes_ |= axis_bit(i);
+        } else {
+            outside_since_us_[i] = 0;
+            if (state_ == State::ACTIVE) {
+                inside_axes_ |= axis_bit(i);
+            }
         }
         if (axis.inputs & INPUT_RATE) {
             const float rate = sample.rate_rads[i];
             if (!__builtin_isfinite(rate)) {
                 faults |= fault_bit(Fault::NON_FINITE);
             } else if (rate < -axis.overspeed_rads || rate > axis.overspeed_rads) {
-                faults |= fault_bit(Fault::OVERSPEED);
+                if (!braking(now_us, i, rate)) {
+                    faults |= fault_bit(Fault::OVERSPEED);
+                }
+            } else {
+                fast_since_us_[i] = 0;
             }
         }
     }
@@ -247,6 +295,9 @@ void Controller::activate(uint64_t now_us, const Sample &sample)
     lease_start_us_ = now_us;
     stopped_ = false;
     inside_axes_ = 0;
+    for (uint8_t i = 0; i < AXIS_COUNT; i++) {
+        outside_since_us_[i] = fast_since_us_[i] = 0;
+    }
     last_receipt_us_ = now_us;  // refuses anything received before this arm
 }
 
@@ -354,6 +405,7 @@ bool Controller::control(const Sample &sample, float dt_s, Output &output)
             axis.trajectory.advance(dt_s);
         }
         bool saturated = false;
+        axis.monitor.set_gentle(pausing());
         if (pointing_) {
             const float limit = axis.monitor.demand_limit(), wanted = pointing_->voltage_v[i];
             if (profile_.axis[i].drive != Drive_Kind::VOLTAGE || !__builtin_isfinite(wanted)) {
@@ -373,16 +425,9 @@ bool Controller::control(const Sample &sample, float dt_s, Output &output)
         }
     }
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
-        if (pausing()) {
-            const Drive_Kind kind = demand[i].kind;
-            demand[i] = Axis_Output{};
-            demand[i].kind = kind;
-            axis_[i].monitor.idle();
-            axis_[i].algorithm.reset();
-        }
         output.axis[i] = demand[i];
     }
-    output.enabled_axes = pausing() ? uint8_t{0} : present_axes_;
+    output.enabled_axes = present_axes_;
     output.saturated_axes = saturated_axes;
     if (saturated_axes) {
         count_up(counters_.saturated_ticks);
@@ -473,9 +518,12 @@ void Controller::step(uint64_t now_us, const Sample &input, const Command *reque
             accept(command);
         } else {
             count_up(counters_.rejected_commands);
-            if (pointing_ && output.command_result == pointing_->frame_result && command.source == lease_source_) {
-                // The owner is there, only its target is refused. The same message may not start
-                // motion later. A refused takeover changes nothing for the owner.
+            if (pointing_ && output.command_result == pointing_->frame_result &&
+                (command.source == lease_source_ || (command.takeover && command.source == Source::VEHICLE))) {
+                // The sender is there, only its target is refused. The same message may not start
+                // motion later. The vehicle takes control with any request, so this ends another
+                // owner's motion. A refused takeover by anyone else changes nothing.
+                lease_source_ = command.source;
                 lease_start_us_ = command.receipt_us;
                 last_receipt_us_ = command.receipt_us;
                 stopped_ = true;

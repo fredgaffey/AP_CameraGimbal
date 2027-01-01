@@ -43,7 +43,7 @@ public:
               const Pointing_Demand *pointing = nullptr);
     float demand_limit(uint8_t axis) const { return axis_[axis].monitor.demand_limit(); }
     // The axis monitor is trying the motor. Its own demand must then reach the drive unchanged.
-    bool pausing() const { return pause_left_us_ != 0; }  // drives are off after a late tick in flight
+    bool pausing() const { return pause_left_us_ != 0; }  // drives are reduced after a late tick in flight
     bool testing(uint8_t axis) const { return axis_[axis].monitor.testing(); }
     uint64_t motion_expiry_us() const { return motion_expiry_us_; }
 
@@ -60,6 +60,10 @@ private:
 
     uint32_t check_time(uint64_t now_us);
     uint32_t check_motion(uint64_t now_us, const Sample &sample);
+    static constexpr uint64_t BRAKE_US = 50000;
+    static constexpr float DRIVING = 0.25f;  // less of the demand limit does not make a joint run away
+    bool carried(uint64_t now_us, uint8_t i, bool above, float outside_rad, float rate_rads);
+    bool braking(uint64_t now_us, uint8_t i, float rate_rads);
     uint32_t check_sample(uint64_t now_us, const Sample &sample);
     void latch(uint32_t faults, uint64_t now_us);
     void stop(State next, Stop_Reason reason);
@@ -85,6 +89,7 @@ private:
     Stop_Reason stop_reason_{Stop_Reason::NONE};
     uint32_t lost_us_{};     // flight rule: time lost to pauses, drained slowly
     uint32_t pause_left_us_{};  // flight rule: good time still needed before driving again
+    uint64_t outside_since_us_[AXIS_COUNT]{}, fast_since_us_[AXIS_COUNT]{};
     uint8_t inside_axes_{};  // have been within their travel since arming
     Source lease_source_{Source::NONE};
     Source arm_source_{Source::NONE};

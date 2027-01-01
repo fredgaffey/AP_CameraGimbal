@@ -80,7 +80,7 @@ struct Axis_Profile {
 // What a late tick means. The board's own watchdogs follow the same setting.
 enum class Timing_Rule : uint8_t {
     BENCH,   // any tick outside period_min_us to period_max_us is a fault
-    FLIGHT,  // up to FLIGHT_LATE_MAX_US is only counted. A longer pause turns the drives off until
+    FLIGHT,  // up to FLIGHT_LATE_MAX_US is only counted. A longer pause reduces the drives until
              // ticks were good for FLIGHT_GOOD_US. A pause beyond FLIGHT_PAUSE_MAX_US, or more lost
              // time than FLIGHT_LOST_MAX_US, which drains at a hundredth of real time, is a fault.
 };

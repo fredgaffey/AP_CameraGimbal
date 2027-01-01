@@ -13,6 +13,9 @@ constexpr float JOIN_SPEED_RADS = 0.1f;
 
 constexpr uint8_t PUSHES_MAX = 3;
 constexpr float STARTUP_OPPOSED_SLOWING = 0.05f;
+// A reversed motor makes its loop unstable: it cannot move this much for this long under control.
+constexpr uint64_t KNOWN_US = 10000000;
+constexpr float KNOWN_TRAVEL_RAD = radians_from_deg(30.0f), KNOWN_STEP_RAD = radians_from_deg(0.5f);
 constexpr float STARTUP_OPPOSED_DEMAND = 0.03f;  // of the start-up limit
 
 float magnitude(float value)
@@ -22,9 +25,10 @@ float magnitude(float value)
 
 }  // namespace
 
-void Axis_Monitor::configure(const Axis_Profile &axis)
+void Axis_Monitor::configure(const Axis_Profile &axis, bool flight)
 {
     *this = Axis_Monitor{};
+    flight_ = flight;
     limits_ = axis.protection;
     full_limit_ = Gimbal::demand_limit(axis);
     low_rad_ = axis.min_rad + axis.travel_margin_rad;
@@ -37,15 +41,18 @@ void Axis_Monitor::configure(const Axis_Profile &axis)
 void Axis_Monitor::start(uint64_t now_us, uint64_t sample_us, float angle_rad)
 {
     // Member by member: clearing the record through memset costs 8 us per axis in the arming tick.
-    static_assert(sizeof(Axis_Monitor_State) == 136, "clear the added member here");
-    demand_ = opposed_from_rad_ = opposed_speed_rads_ = farthest_rad_ = probe_speed_rads_ = 0.0f;
+    static_assert(sizeof(Axis_Monitor_State) == 192, "clear the added member here");
+    demand_ = probe_demand_ = opposed_entry_rads_ = opposed_from_rad_ = opposed_speed_rads_ = farthest_rad_ = probe_speed_rads_ = 0.0f;
     limit_test_rad_ = mismatch_rad_ = prove_from_rad_ = 0.0f;
-    probe_since_us_ = recover_since_us_ = limit_test_us_ = held_us_ = sustained_us_ = 0;
+    probe_since_us_ = recover_since_us_ = limit_test_us_ = wrong_once_us_ = held_us_ = sustained_us_ = gap_us_ = 0;
     opposed_direction_ = prove_direction_ = 0;
+    moved_rad_ = 0.0f;
+    moved_from_rad_ = angle_rad;
+    started_us_ = now_us;
     pushes_ = 0;
     degraded_ = Degraded::NONE;
-    probing_ = probe_settled_ = fast_ = false;
-    checked_us_ = stall_since_us_ = tracking_since_us_ = hold_since_us_ = now_us;
+    probing_ = probe_settled_ = fast_ = gentle_ = limit_tested_ = pressed_ = full_probe_ = known_ = false;
+    checked_us_ = stall_since_us_ = tracking_since_us_ = hold_since_us_ = pressed_since_us_ = now_us;
     mismatch_since_us_ = previous_us_ = sample_us;
     stall_from_rad_ = previous_rad_ = angle_rad;
     proven_ = limits_.startup_demand == 0.0f;
@@ -60,7 +67,7 @@ float Axis_Monitor::demand_limit() const
 {
     float limit = undegraded_limit();
     const float reduced = full_limit_ * limits_.degraded_demand;
-    if (degraded_ != Degraded::NONE && !fast_ && reduced < limit) {
+    if ((degraded_ != Degraded::NONE || gentle_) && !fast_ && reduced < limit) {
         limit = reduced;
     }
     return limit;
@@ -76,7 +83,7 @@ void Axis_Monitor::shape(Axis_Output &demand)
 {
     demand_ = joint_demand(demand);
     if (probing_) {
-        demand_ = -static_cast<float>(opposed_direction_) * undegraded_limit();
+        demand_ = -static_cast<float>(opposed_direction_) * (full_probe_ ? undegraded_limit() : probe_demand_);
     } else if (limit_test_us_) {
         demand_ = -demand_;
     }
@@ -115,11 +122,19 @@ bool Axis_Monitor::opposed(uint64_t now_us, float angle_rad, float rate_rads)
         speed < opposed_speed_rads_ * (1.0f - slowing)) {
         opposed_direction_ = direction;
         opposed_from_rad_ = angle_rad;
-        opposed_speed_rads_ = speed;
+        opposed_speed_rads_ = opposed_entry_rads_ = speed;
         return false;
     }
     if (speed > opposed_speed_rads_) {
         opposed_speed_rads_ = speed;
+    }
+    // To turn the demand around on a joint that was already fast, or near its stop, would throw
+    // it. A motor that drives the wrong way makes it faster still, and then it is tried.
+    constexpr float FAST_RADS = 3.0f, GAINED = 1.5f;
+    const bool gained = speed >= GAINED * opposed_entry_rads_;
+    const bool at_limit = !continuous_ && (direction > 0 ? angle_rad <= low_rad_ : angle_rad >= high_rad_);
+    if (known_ && (at_limit || (speed > FAST_RADS && !gained && !wrong_once_us_))) {
+        return false;
     }
     // Once something is known to push this joint, interrupt the fight against it less often.
     if (-along > limits_.opposed_travel_rad * static_cast<float>(1U << pushes_)) {
@@ -130,6 +145,11 @@ bool Axis_Monitor::opposed(uint64_t now_us, float angle_rad, float rate_rads)
 
 void Axis_Monitor::begin_probe(uint64_t now_us, float angle_rad)
 {
+    constexpr float WEAKEST = 0.1f, STRONGEST = 0.25f;
+    const float limit = undegraded_limit();
+    probe_demand_ = magnitude(demand_);
+    probe_demand_ = probe_demand_ < WEAKEST * limit ? WEAKEST * limit : probe_demand_ > STRONGEST * limit ? STRONGEST * limit : probe_demand_;
+    full_probe_ = !known_;
     probing_ = true;
     probe_settled_ = false;
     probe_since_us_ = now_us;
@@ -138,7 +158,7 @@ void Axis_Monitor::begin_probe(uint64_t now_us, float angle_rad)
 
 void Axis_Monitor::join_probe(uint64_t now_us, float angle_rad, float rate_rads)
 {
-    if (probing_ || !has_rate_ || !effort() || magnitude(demand_) < JOIN_DEMAND * undegraded_limit() ||
+    if (probing_ || known_ || !has_rate_ || !effort() || magnitude(demand_) < JOIN_DEMAND * undegraded_limit() ||
         magnitude(rate_rads) < JOIN_SPEED_RADS || (rate_rads > 0.0f) == (demand_ > 0.0f)) {
         return;
     }
@@ -189,6 +209,10 @@ bool Axis_Monitor::wrong_way_at_limit(uint64_t now_us, float angle_rad)
     if (!limit_test_us_) {
         return false;
     }
+    if (known_ && !pressed_) {
+        limit_test_us_ = 0;  // no longer pushed at its limit, so what moves it now is no proof
+        return false;
+    }
     const float inward = limit_test_rad_ < 0.5f * (low_rad_ + high_rad_) ? 1.0f : -1.0f;
     if (change(angle_rad, limit_test_rad_) * inward > limits_.stall_travel_rad) {
         return true;
@@ -221,11 +245,21 @@ void Axis_Monitor::watch_hold(uint64_t now_us, float angle_rad, float error_rad)
         stall_since_us_ = now_us;
     } else if (now_us - stall_since_us_ >= limits_.stall_us && degraded_ != Degraded::HELD) {
         degraded_ = Degraded::HELD;
-        const bool inward = error_rad > 0.0f ? angle_rad <= low_rad_ : angle_rad >= high_rad_;
-        if (effort() && !continuous_ && inward) {
-            limit_test_us_ = now_us;
-            limit_test_rad_ = angle_rad;
-        }
+        limit_tested_ = false;
+    }
+    // Only a joint that is pressed has a stop behind it. One that waits at its limit would be
+    // thrown past it.
+    const bool inward = error_rad > 0.0f ? angle_rad <= low_rad_ : angle_rad >= high_rad_;
+    pressed_ = inward && magnitude(demand_) >= 0.9f * demand_limit() && (demand_ > 0.0f) == (error_rad > 0.0f);
+    constexpr uint64_t PRESSED_US = 100000;
+    if (!pressed_) {
+        pressed_since_us_ = now_us;
+    }
+    if (degraded_ == Degraded::HELD && !limit_tested_ && effort() && !continuous_ &&
+        now_us - pressed_since_us_ >= PRESSED_US) {
+        limit_tested_ = true;
+        limit_test_us_ = now_us;
+        limit_test_rad_ = angle_rad;
     }
 }
 
@@ -253,7 +287,15 @@ uint32_t Axis_Monitor::heat(uint64_t elapsed_us)
 bool Axis_Monitor::mismatched(uint64_t sample_us, float angle_rad, float rate_rads)
 {
     const float dt_s = seconds_from_us(static_cast<uint32_t>(sample_us - previous_us_));
-    mismatch_rad_ += rate_rads * dt_s - change(angle_rad, previous_rad_);
+    // One speed says little about what the joint did during a pause.
+    constexpr float GAP_S = 0.005f;
+    constexpr uint64_t SETTLE_US = 3000;
+    if (dt_s > GAP_S) {
+        gap_us_ = sample_us;
+    } else if (sample_us - gap_us_ > SETTLE_US) {
+        gap_us_ = 0;
+    }
+    mismatch_rad_ += gap_us_ ? 0.0f : rate_rads * dt_s - change(angle_rad, previous_rad_);
     previous_us_ = sample_us;
     previous_rad_ = angle_rad;
     if (magnitude(mismatch_rad_) > limits_.mismatch_rad) {
@@ -290,7 +332,19 @@ uint32_t Axis_Monitor::check(uint64_t now_us, uint64_t sample_us, float angle_ra
     // A force that wins must not throw the joint, so reduced demand may still brake fully.
     fast_ = has_rate_ && magnitude(rate_rads) > rate_max_rads_;
     if (has_rate_ && effort()) {
-        const bool wrong_way = opposed(now_us, angle_rad, rate_rads) || wrong_way_at_limit(now_us, angle_rad);
+        bool wrong_way = opposed(now_us, angle_rad, rate_rads) || wrong_way_at_limit(now_us, angle_rad);
+        // A vehicle that jerks can look like a reversed motor once. A motor known to be right
+        // must do so twice.
+        constexpr uint64_t CONFIRM_US = 2000000;
+        if (wrong_once_us_ && now_us - wrong_once_us_ > CONFIRM_US) {
+            wrong_once_us_ = 0;
+        }
+        if (wrong_way && known_ && !wrong_once_us_) {
+            wrong_once_us_ = now_us;
+            end_probe();
+            limit_test_us_ = 0;
+            limit_tested_ = wrong_way = false;
+        }
         faults |= wrong_way ? fault_bit(Fault::OPPOSED) : 0U;
         faults |= mismatched(sample_us, angle_rad, rate_rads) ? fault_bit(Fault::SENSOR_MISMATCH) : 0U;
     }
@@ -299,6 +353,14 @@ uint32_t Axis_Monitor::check(uint64_t now_us, uint64_t sample_us, float angle_ra
         faults |= heat(now_us - checked_us_);
     }
     checked_us_ = now_us;
+    if (flight_ && !known_) {
+        const float moved = magnitude(change(angle_rad, moved_from_rad_));
+        if (moved >= KNOWN_STEP_RAD) {
+            moved_rad_ += moved;
+            moved_from_rad_ = angle_rad;
+        }
+        known_ = moved_rad_ >= KNOWN_TRAVEL_RAD && now_us - started_us_ >= KNOWN_US;
+    }
     if (probing_ || limit_test_us_) {
         prove_direction_ = 0;  // a test demand says nothing about the wiring
     } else if (!proven_) {
