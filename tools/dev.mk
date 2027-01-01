@@ -743,3 +743,10 @@ GIMBAL_MCU_PYTHON ?= python3
 .PHONY: gimbal-mcu-sd-test
 gimbal-mcu-sd-test:
 	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/tests/sd_gate.py
+
+# Updates of the A8 gimbal MCU from microSD, in simulation (gimbal_mcu/docs/self-update.md).
+# Off by default: no other target builds it. Needs Unicorn 2 and A8_MCU_IMAGE as above.
+# SELFUPDATE_JOBS sets the number of parallel processes, 4 by default.
+.PHONY: gimbal-mcu-selfupdate-test
+gimbal-mcu-selfupdate-test:
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/tests/selfupdate/run.py
