@@ -58,7 +58,7 @@ def bundle(directory, names):
 def submit(directory, name, group, cases):
     command = ("export SELFUPDATE_PREBUILT=1 A8_MCU_IMAGE=$PWD/controller.bin; " + COMMAND + " ".join(cases))
     subprocess.run([sys.executable, "-m", "lb.submit", "--push", str(directory), "-n", name, "--kind",
-                    "gimbal-selfupdate", "--group", group, "--owner", "AP_CameraGimbal", "--priority", "20", "--why", "gimbal update safety tests",
+                    "gimbal-selfupdate", "--group", group, "--owner", "AP_CameraGimbal", "--priority", "20",
                     "--cpu", "4000", "--mem", "3000", "--timeout", "1h", "--", "bash", "-c", command],
                    cwd=CLIENT, check=True)
 

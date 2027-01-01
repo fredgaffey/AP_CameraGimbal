@@ -387,6 +387,8 @@ class Camera:
                 return answer
             if self.rig.where == "loader":
                 return None
+            if answer is None and self.rig.launches[-1][1] and self.rig.journal()["candidate"] == pack.NO_SLOT:
+                return None     # confirmed, yet it does not answer
             self.rig.advance(interval)
         return None
 

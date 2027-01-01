@@ -679,8 +679,9 @@ disarmed.
 The boot guard has the same limit. After repeated failed starts it returns to
 the loader, and recovery from there needs USB. The camera cannot do it.
 
-An updater inside the replacement application could take later images over
-UART5 after the first USB install. It is not designed, built or tested.
+After the first USB install, an updater in the replacement application could take
+later images over UART5. A prototype exists in simulation only and is off by
+default. See [the design](../gimbal_mcu/docs/self-update.md).
 
 ### Install order
 

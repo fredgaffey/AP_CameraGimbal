@@ -30,7 +30,7 @@ VARIANTS = {
     "crash": [(STARTUP, "    watchdog_start();\n", '    watchdog_start();\n    __asm volatile("udf #0");\n')],
     "hang": [(STARTUP, "    watchdog_start();\n", "    watchdog_start();\n    for (;;) {\n    }\n")],
     "fed": [(MAIN, "    for (;;) {\n        main_passes", "    for (;;) {\n        watchdog_feed();\n"
-             "        main_passes = main_passes + 1;\n        continue;\n        main_passes")],
+             "        main_passes = main_passes + 1;\n        __asm volatile(\"wfi\");\n        continue;\n        main_passes")],
     "sick": [(MAIN, "HEALTHY_US = 300000;", "HEALTHY_US = 4000000000;")],
     "deaf": [("boards/siyi_a8/integration.cpp", "update_poll(now_us, data, uart_read(PORT_CAMERA, data, sizeof(data)))",
               "update_poll(now_us, data, 0)")],

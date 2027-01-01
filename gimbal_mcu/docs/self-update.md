@@ -9,7 +9,10 @@ first image flashed to a unit should not depend on it.
 * On every power-up the loader jumps to 0x08003800 if the ready word is set. It does not check the
   application. If that code is damaged while the word is set, only SWD recovers the unit.
 * The MCU has one flash bank. The CPU stops while a page is erased, so motors must be off.
-* The application window is 0x08003800 to 0x0807D7FF, 244 pages of 2 KiB.
+* The application window is 0x08003800 to 0x0807D7FF, 244 pages of 2 KiB. The plain build's boot guard
+  keeps its marks in the last page, 0x0807D000, so slots must end before it.
+* The loader keeps its ready word when a new transfer starts. Overwriting a finished image before a
+  restart and then losing power leaves a unit that only SWD recovers.
 * Stock images are linked at 0x08003800 and use up to 256,552 bytes. They install over USB only.
 
 ## Options
@@ -28,7 +31,7 @@ routine that erases the lower half and copies the image there.
 | Restoring the ready word | Loader waits, or the new image runs | USB, or none |
 | First starts of the new image | New image only. The old one is gone | USB if its guard runs, otherwise **SWD** |
 
-* **Flash** — Two image areas of up to 244 KiB. There is no previous image after the copy.
+* **Flash** — Two image areas of up to 242 KiB. There is no previous image after the copy.
 * **Code** — About 1 KiB plus the receiver.
 * A copy that resumes after power loss needs code at 0x08003800 that is never erased. That is option (b).
 
@@ -42,12 +45,14 @@ firmware linked twice, once for each slot.
 | --- | ---: | --- |
 | 0x08003800 | 8 KiB | First stage, with the loader's device marker |
 | 0x08005800 | 4 KiB | Journal, two pages |
-| 0x08006800 | 238 KiB | Slot A: header page, then the image at 0x08007000 |
-| 0x08042000 | 238 KiB | Slot B: header page, then the image at 0x08042800 |
+| 0x08006800 | 236 KiB | Slot A: header page, then the image at 0x08007000 |
+| 0x08041800 | 236 KiB | Slot B: header page, then the image at 0x08042000 |
+| 0x0807C800 | 2 KiB | Spare |
+| 0x0807D000 | 2 KiB | Guard page of the plain build. Not used here |
 
 The running image is the *active* one. The other slot holds either the *previous known-good* image or
 the *staged* one. A third slot would keep a previous image during a transfer, but would cut each slot to
-158 KiB. Updates are accepted only while the active image is confirmed and healthy, so two slots are enough.
+156 KiB. Updates are accepted only while the active image is confirmed and healthy, so two slots are enough.
 
 | Power lost during | State left | Next start |
 | --- | --- | --- |
@@ -62,7 +67,7 @@ the *staged* one. A third slot would keep a previous image during a transfer, bu
 | Confirmation record | Old or new record | Trial continues, or the new image is active |
 | Return to the factory loader | Ready word set or cleared | First stage repeats the decision, or the loader waits |
 
-* **Flash** — 12 KiB of fixed cost. An image can be up to 236 KiB.
+* **Flash** — 12 KiB of fixed cost. An image can be up to 234 KiB.
 * **Code** — See [Results](#results).
 
 ### Decision
@@ -78,7 +83,9 @@ code that the loader jumps to.
 * Checks the header, size, board, link address, stack pointer, all 128 vectors and SHA-256 at every start.
 * Counts a start in the journal before it jumps. A trial image that cannot be counted is not started.
 * Gives a trial image three starts of any kind, then returns to the active image for good.
-* Falls back from a confirmed image to the previous one after 3 crashes or 8 unfinished starts.
+* Falls back from a confirmed image to the previous one after 3 crashes or 8 unfinished starts. A crash
+  needs evidence: a recorded fault or a watchdog reset.
+* Clears the ready word before it enters the loader, so a transfer that is cut off can be repeated.
 * Enters the factory loader only if no image is usable, or after 8 crashes or 16 unfinished starts.
   Sixteen short power cycles therefore always reach the loader, whatever the application does.
 * Ignores data bus faults while it reads flash, in case a half-written word raises one.
@@ -91,7 +98,7 @@ code that the loader jumps to.
 
 **Receiver in the application**
 
-* Listens on UART5. Refuses unless the running image is confirmed and healthy and the motors are inactive.
+* Listens on UART5. Refuses unless the running image is confirmed and healthy and the motors are inactive. The supply must be above 10 V.
 * Accepts one 128-byte block at a time, each with a CRC-32, in order. A repeated block is acknowledged
   and not written again.
 * Writes the slot header only after the whole image in flash matches its SHA-256.
@@ -116,4 +123,63 @@ code that the loader jumps to.
 
 * The USB image contains the stage, a fresh journal and slot A. Installing it resets all update state.
 * Slot images carry no loader marker, so the loader refuses one sent by mistake.
+* The host must not start a second transfer until the gimbal has restarted. The sender in
+  `gimbal_mcu/tools/a8_loader_protocol.py` refuses to.
 * A stock image overwrites the stage, the journal and slot A, and then runs as before.
+
+## Guard page
+
+| Event | Page 0x0807D000 |
+| --- | --- |
+| Captured stock unit | All zeros, not erased flash. The plain build erases it at its first start |
+| Stock installed over USB, then run | Unchanged. The loader erases only the pages it receives |
+| The same plain build installed again | Old marks do not count, because its guard closed them before it entered the loader |
+| Self-update build installed or updated | Unchanged and not read |
+
+## Results
+
+RESULTS
+
+## What still needs USB or SWD
+
+| Failure | Recovery |
+| --- | --- |
+| First install, and any change to the first stage | USB |
+| Both slots unusable: the active image fails while the other slot is empty, rejected or partly written | USB |
+| A confirmed image that runs and talks to the camera but controls the motors badly | Install a corrected package, or USB |
+| Defect or flash damage in the first stage | SWD |
+| Application code that erases the first stage by mistake | SWD |
+| A careless host overwrites a finished USB image before a restart, and power fails | SWD |
+
+Motors stay off during a trial, so the trial says nothing about motor control. SHA-256 detects damage,
+not a forged package: anyone who can write the card can install firmware.
+
+## Only hardware can confirm
+
+* Real flash behavior on power loss. Simulation leaves random bits in the interrupted word or page.
+  Weak bits that read differently later are not modelled. Neither is a bus fault on a half-written word.
+* That RAM and the reset flags survive resets and the loader as modelled.
+* The UART5 link to the camera at speed, and whether the camera keeps power while the gimbal restarts.
+* Erase time, which must stay well below the application's 0.1 second watchdog.
+* The time the first stage adds to each start. Instruction counts give at least 0.3 s for the present
+  21 KB image and 3 s for a full slot.
+* The USB transfer itself, and the replacement application.
+
+## Recommendation
+
+Use option (b) for later updates, but not for the first image. Prove the plain build on a bench unit first,
+then the first stage with SWD at hand. Until then, update over USB.
+
+Against USB updates of the plain build, it is safer in one way: the running image is never overwritten,
+and a bad image is replaced without USB. It costs one more piece of code that every start depends on.
+
+## Run it
+
+```sh
+A8_MCU_IMAGE=/path/to/full-512KiB.bin GIMBAL_MCU_PYTHON=/path/to/python \
+  make -e -f tools/dev.mk gimbal-mcu-selfupdate-test
+```
+
+`gimbal_mcu/tests/selfupdate/cluster.py` runs the same cases and the exhaustive sweeps on the compute
+cluster. Build the images with `make -f gimbal_mcu/selfupdate/build.mk`, then make the USB image, package and
+manifest with `gimbal_mcu/tools/selfupdate_package.py`. The camera sender is not linked into a camera build.
