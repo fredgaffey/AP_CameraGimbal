@@ -279,7 +279,7 @@ class Tuning(unittest.TestCase):
         motions = {k: experiments.TRAIN[k] for k in ("knock", "pan_slow")}
         best, last = session.tune(bad, motions, blocks=3, search=False)
         self.assertTrue(last.better, lines)
-        self.assertLess(last.high, -0.1)
+        self.assertLess(last.high, -0.2)
         true = gains.choose({a: gains.Model(k, 0, 3, 0.0008) for a, k in zip(gains.ORDER, gimbal.plant.response())})
         for found, known in zip(best.rate, true.rate):
             self.assertAlmostEqual(found[0] / known[0], 1, delta=0.15)
