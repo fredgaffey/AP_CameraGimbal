@@ -810,6 +810,24 @@ gimbal-mcu-sd-test:
 # Updates of the A8 gimbal MCU from microSD, in simulation (gimbal_mcu/docs/self-update.md).
 # Off by default: no other target builds it. Needs Unicorn 2 and A8_MCU_IMAGE as above.
 # SELFUPDATE_JOBS sets the number of parallel processes, 4 by default.
+# The A8 simulator with gimbal updates over the network, which normal builds leave out.
+GIMBAL_UPDATE_SITL := $(CURDIR)/build/a8-sitl-update
+.PHONY: gimbal-update-sitl gimbal-update-test
+gimbal-update-sitl: _generated $(A8_SITL_BUILD)/main.h264 $(A8_SITL_BUILD)/sub.h264 $(A8_SITL_BUILD)/photo.jpg
+	mkdir -p $(GIMBAL_UPDATE_SITL)
+	cp $(A8_SITL_BUILD)/main.h264 $(A8_SITL_BUILD)/sub.h264 $(A8_SITL_BUILD)/photo.jpg $(GIMBAL_UPDATE_SITL)
+	$(MAKE) -C camera_app sitl CAMERA_BACKEND=a8 GIMBAL_UPDATE=1 \
+		SITL_OBJDIR=build/a8-sitl-update SITL_TARGET=$(GIMBAL_UPDATE_SITL)/camera-app
+	$(MAKE) -C web sitl SITL_TARGET=$(GIMBAL_UPDATE_SITL)/a8-web SITL_ROOT=$(GIMBAL_UPDATE_SITL)/runtime \
+		SITL_BIN_ROOT=$(GIMBAL_UPDATE_SITL) SITL_WEB_BINARY=a8-web CAMERA_BACKEND=a8 GIMBAL_UPDATE=1
+	python3 sitl/prepare_runtime.py $(GIMBAL_UPDATE_SITL)/runtime packaging/a8/camera.ini
+gimbal-update-test: gimbal-update-sitl
+	python3 -B sitl/test_gimbal_update.py --build $(GIMBAL_UPDATE_SITL)
+# Each rule taken out of a copy must make its case fail. About 20 minutes.
+.PHONY: gimbal-update-mutants
+gimbal-update-mutants: gimbal-update-sitl
+	python3 -B sitl/gimbal_update_mutants.py build/gimbal-update-mutants
+
 .PHONY: gimbal-mcu-selfupdate-test
 gimbal-mcu-selfupdate-test:
 	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/tests/selfupdate/run.py

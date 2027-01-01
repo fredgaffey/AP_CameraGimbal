@@ -9,6 +9,9 @@
 #include "apcam/target.h"
 #if APCAM_HAVE_GIMBAL_MCU
 #include "camera_app/gimbal_mcu_link.h"
+#if APCAM_GIMBAL_UPDATE
+#include "camera_app/gimbal_update.h"
+#endif
 #endif
 #include <arpa/inet.h>
 #include <errno.h>
@@ -254,7 +257,7 @@ void ca_manual_control_update(struct ca_manual_control *c)
         (void)stop_motion(c);
     for (unsigned i = 0; c->fd >= 0 && i < 16; i++) {
 #if APCAM_HAVE_GIMBAL_MCU
-        uint8_t data[sizeof(apcam_gmcu_ipc) + 1];
+        uint8_t data[sizeof(apcam_gmcu_ipc) + 512];
 #else
         uint8_t data[sizeof(struct apcam_manual_packet) + 1];
 #endif
@@ -270,6 +273,17 @@ void ca_manual_control_update(struct ca_manual_control *c)
             if (gimbal.magic == APCAM_GMCU_IPC_MAGIC) gimbal_request(c, gimbal, peer);
             continue;
         }
+#if APCAM_GIMBAL_UPDATE
+        static_assert(sizeof(apcam_update_ipc) != sizeof(apcam_gmcu_ipc) && sizeof(apcam_update_ipc) < sizeof(data), "");
+        if (n == sizeof(apcam_update_ipc) && peer.sin_addr.s_addr == htonl(INADDR_LOOPBACK)) {
+            apcam_update_ipc update;
+            memcpy(&update, data, sizeof(update));
+            if (update.magic != APCAM_UPDATE_MAGIC) continue;
+            ca_gimbal_update_request(update);
+            (void)sendto(c->fd, &update, sizeof(update), 0, (struct sockaddr *)&peer, length);
+            continue;
+        }
+#endif
 #endif
         if (n != sizeof(struct apcam_manual_packet) ||
             peer.sin_addr.s_addr != htonl(INADDR_LOOPBACK))

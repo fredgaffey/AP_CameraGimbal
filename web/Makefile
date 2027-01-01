@@ -37,6 +37,11 @@ SITL_BIN_ROOT ?= $(abspath ../build/sitl)
 SITL_CAMERA_BINARY ?= camera-app
 SITL_WEB_BINARY ?= mt11-web
 SITL_EXTRA_DEFINES ?=
+# Gimbal updates over the network are off by default (gimbal_mcu/docs/network-update.md).
+GIMBAL_UPDATE ?= 0
+ifeq ($(GIMBAL_UPDATE),1)
+override WEB_CXXFLAGS += -DAPCAM_GIMBAL_UPDATE=1
+endif
 SITL_DEFINES := -DWEBROOT_PATH='"$(CURDIR)/webroot"' -DMT11_WEB_TEST -DMT11_WEB_SITL -DAPCAM_ENABLE_UPLOAD \
 	-DAPP_DIR='"$(SITL_ROOT)/app"' \
 	-DMEDIA_ROOT='"$(SITL_ROOT)/mnt"' \

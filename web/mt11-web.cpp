@@ -5598,6 +5598,9 @@ static char *render_page(const char *message, bool message_is_error, size_t *pag
     webroot.render(page, "gimbal-status.html", {T(S_GIMBAL_HEADING), T(S_GIMBAL_VERSION), T(S_GIMBAL_MODE),
         T(S_GIMBAL_OWNER), T(S_GIMBAL_POSE), T(S_GIMBAL_HEALTH), T(S_GIMBAL_FAULTS), T(S_GIMBAL_FRESHNESS),
         T(S_GIMBAL_OFF), T(S_GIMBAL_OFF_HELP)});
+#if APCAM_GIMBAL_UPDATE
+    page.append("<section class=card><p><a href=\"/gimbal/update\">Update the gimbal firmware</a></p></section>");
+#endif
 #endif
     page.append("</div></body></html>");
     *page_len = page.size();
@@ -7783,6 +7786,10 @@ done:
 #include "c13/upgrade.h"
 #endif
 
+#if APCAM_GIMBAL_UPDATE
+#include "APC_GimbalUpdate.h"
+#endif
+
 static void handle_firmware_upload(int fd, const APC_HTTPRequest *request,
                                    const char *peer)
 {
@@ -7851,6 +7858,12 @@ static void handle_firmware_upload(int fd, const APC_HTTPRequest *request,
         send_text_errorf(fd, 503, "Service Unavailable", S_E_FW_LOCK, strerror(errno));
         goto done;
     }
+#if APCAM_GIMBAL_UPDATE
+    if (gimbal_update_running()) {
+        send_text_error(fd, 409, "Conflict", "A gimbal update is running. Wait until it has finished.\n", NULL);
+        goto done;
+    }
+#endif
 #if APCAM_TARGET == APCAM_TARGET_ZR10
 #ifndef MT11_WEB_TEST
     if (!zr10_sd_mounted()) {
@@ -8497,7 +8510,7 @@ static void handle_request(int fd, const char *peer)
         } else if (strcmp(request.method, "GET") == 0 &&
                    (strcmp(request.path, "/upgrade-status") == 0 || strcmp(request.path, "/upgrade-result") == 0 ||
                     strcmp(request.path, "/network-capture-status") == 0 || strcmp(request.path, "/vpn-status") == 0 ||
-                    strcmp(request.path, "/upload-status") == 0)) {
+                    strcmp(request.path, "/upload-status") == 0 || strcmp(request.path, "/gimbal/update.json") == 0)) {
             /* Reboot polling must reach its onload handler when the cookie
              * expires. A Basic challenge can instead block on a browser auth
              * dialog. No status/token is disclosed to this unauthenticated request. */
@@ -8548,6 +8561,9 @@ static void handle_request(int fd, const char *peer)
         else send_redirect(fd, "/");
     } else if (request.streaming_body) {
         if (!strcmp(request.path, "/survey/terrain")) handle_terrain_upload(fd, &request);
+#if APCAM_GIMBAL_UPDATE
+        else if (!strcmp(request.path, "/gimbal/update")) handle_gimbal_upload(fd, &request, peer);
+#endif
         else if (WEB_HAVE_FIRMWARE_UPLOAD) handle_firmware_upload(fd, &request, peer);
         else send_text_errorf(fd, 404, "Not Found", S_NOT_FOUND);
     } else if (strcmp(request.method, "GET") == 0 && strcmp(request.path, "/") == 0) {
@@ -8610,6 +8626,14 @@ static void handle_request(int fd, const char *peer)
         send_gimbal_parameters(fd);
     } else if (!strcmp(request.method, "GET") && !strcmp(request.path, "/gimbal.js")) {
         send_gimbal_script(fd);
+#endif
+#if APCAM_GIMBAL_UPDATE
+    } else if (!strcmp(request.method, "GET") && !strcmp(request.path, "/gimbal/update")) {
+        send_update_page(fd);
+    } else if (!strcmp(request.method, "GET") && !strcmp(request.path, "/gimbal/update.json")) {
+        send_update_status(fd);
+    } else if (!strcmp(request.method, "GET") && !strcmp(request.path, "/gimbal-update.js")) {
+        send_asset(fd, "gimbal-update.js", "application/javascript; charset=utf-8");
 #endif
     } else if (strcmp(request.method, "GET") == 0 && strcmp(request.path, "/live/video1.mp4") == 0) {
         relay_live_video(fd, 0U);
@@ -8790,6 +8814,10 @@ static void handle_request(int fd, const char *peer)
             save_gimbal_parameter(fd, &request, peer);
         } else if (strcmp(request.path, "/gimbal/motors-off") == 0) {
             switch_gimbal_motors_off(fd, peer);
+#endif
+#if APCAM_GIMBAL_UPDATE
+        } else if (strcmp(request.path, "/gimbal/update/rollback") == 0) {
+            handle_gimbal_rollback(fd, &request, peer);
 #endif
         } else if (strcmp(request.path, "/live/control") == 0) {
             char acquired[33], accept[64];

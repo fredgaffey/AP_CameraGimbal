@@ -35,6 +35,8 @@ int ca_mavlink_server_handle(struct ca_mavlink_server *server);
 void ca_mavlink_server_suspend_gimbal(struct ca_mavlink_server *server);
 /* true while a survey holds the gimbal; external pointing is ignored then */
 bool ca_mavlink_server_survey_owns_gimbal(const struct ca_mavlink_server *server);
+// 0 unknown, 1 disarmed, 2 armed. One last heard of as armed counts as armed.
+uint8_t ca_mavlink_server_vehicle_state(const struct ca_mavlink_server *server);
 void ca_mavlink_server_feed_mcu(struct ca_mavlink_server *server,
                                 const uint8_t *data, size_t length);
 void ca_mavlink_server_periodic(struct ca_mavlink_server *server);

@@ -4228,3 +4228,10 @@ void ca_mavlink_server_close(struct ca_mavlink_server *server)
     upload_close(server);
     free(server);
 }
+
+uint8_t ca_mavlink_server_vehicle_state(const struct ca_mavlink_server *server)
+{
+    if (!server || !server->have_vehicle_armed) return 0;
+    if (server->vehicle_armed) return 2;
+    return monotonic_ms() - server->vehicle_heartbeat_ms <= VEHICLE_HEARTBEAT_TIMEOUT_MS ? 1 : 0;
+}

@@ -33,6 +33,9 @@
 #include "camera_app/siyi.h"
 #include "camera_app/siyi_server.h"
 #include "camera_app/unigcs.h"
+#if APCAM_GIMBAL_UPDATE
+#include "camera_app/gimbal_update.h"
+#endif
 
 #include <chrono>
 #include <errno.h>
@@ -615,6 +618,9 @@ int APC_CameraApp::run(int argc, char **argv)
         return result;
     }
     _manual.media = _media;
+#if APCAM_GIMBAL_UPDATE
+    if (ca_gimbal_update_open() < 0) ca_log("gimbal updates are unavailable: %s", strerror(errno));
+#endif
     if (ca_manual_control_open(&_manual,_backend,_mavlink_server)<0)
         ca_log("web manual control unavailable: %s",strerror(errno));
 #if defined(CAMERA_APP_ZT30_DEV) || APCAM_TARGET == APCAM_TARGET_C13 || \
@@ -677,19 +683,29 @@ int APC_CameraApp::run(int argc, char **argv)
         ca_xfrobot_server_update(_xfrobot, _backend, _media, _manual.active);
 #endif
         if (++loops % 50U == 0U) restore_signal_handlers();
+#if APCAM_GIMBAL_UPDATE
+        struct pollfd items[5] = {
+#else
         struct pollfd items[4] = {
+#endif
             {.fd = ca_siyi_server_fd(_server), .events = POLLIN},
             {.fd = ca_backend_fd(_backend), .events = POLLIN},
             {.fd = ca_mavlink_server_fd(_mavlink_server), .events = POLLIN},
             {.fd = _manual.fd, .events = POLLIN},
+#if APCAM_GIMBAL_UPDATE
+            {.fd = ca_gimbal_update_fd(), .events = POLLIN},
+#endif
         };
-        int ready = poll(items, 4, 20);
+        int ready = poll(items, sizeof(items) / sizeof(items[0]), 20);
         if (ready < 0) {
             if (errno == EINTR) continue;
             ca_log("poll failed: %s", strerror(errno));
             return result;
         }
         ca_manual_control_update(&_manual);
+#if APCAM_GIMBAL_UPDATE
+        ca_gimbal_update_service(_backend, _mavlink_server);
+#endif
 #ifdef CAMERA_APP_SITL
         // A restarted UDP MCU simulator briefly has no listening socket.
         // Consume its asynchronous ICMP error without terminating video and
@@ -765,6 +781,9 @@ APC_CameraApp::~APC_CameraApp()
     (void)unlink(streams_path());
 #endif
     _network_capture.close();
+#if APCAM_GIMBAL_UPDATE
+    ca_gimbal_update_close();
+#endif
     ca_manual_control_close(&_manual);
     ca_mavlink_server_close(_mavlink_server);
     ca_media_tracking_stop(_media);

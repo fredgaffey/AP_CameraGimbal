@@ -1,0 +1,9 @@
+<div class=grid><section class=card id=gimbal-update><h2>Gimbal update</h2>
+<p id=update-password class=danger hidden>This camera still has the default password, so anyone on this network can install firmware. <a href="/users">Change it</a> first.</p>
+<table><tr><th>Gimbal firmware</th><td id=update-gimbal>&mdash;</td></tr><tr><th>Camera firmware</th><td id=update-camera>&mdash;</td></tr><tr><th>Earlier gimbal firmware</th><td id=update-previous>&mdash;</td></tr><tr><th>Vehicle</th><td id=update-vehicle>&mdash;</td></tr><tr><th>Updates written to this gimbal</th><td id=update-count>&mdash;</td></tr></table>
+<p><input id=update-file type=file accept=".PKG,.pkg,.A8UP,.a8up"></p>
+<p><label><input id=update-unknown type=checkbox> The vehicle state is unknown. I am at the bench and the vehicle is safe.</label></p>
+<p><button id=update-send type=button>Install</button> <button id=update-back type=button disabled>Go back to the earlier gimbal firmware</button></p>
+<progress id=update-progress max=100 value=0 hidden></progress><p id=update-message role=status aria-live=polite></p>
+<p class=muted>Use A8GIMBAL.PKG for the gimbal, or a .a8up file for the gimbal and the camera. The motors stay off until the new gimbal firmware is confirmed healthy. If it is not, the gimbal goes back by itself. Do not reach this page from the internet: use a VPN.</p>
+</section></div><script src=/gimbal-update.js defer></script>

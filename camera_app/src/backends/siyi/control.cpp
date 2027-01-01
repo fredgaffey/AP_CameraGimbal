@@ -26,6 +26,9 @@
 #include "camera_app/siyi.h"
 #if APCAM_HAVE_GIMBAL_MCU
 #include "camera_app/gimbal_mcu_link.h"
+#if APCAM_GIMBAL_UPDATE
+#include "camera_app/gimbal_update.h"
+#endif
 #endif
 
 #include <arpa/inet.h>
@@ -1033,6 +1036,9 @@ int ca_backend_handle_fd(struct ca_backend *backend)
                         sizeof(backend->rx) - backend->rx_length);
     } while (received < 0 && errno == EINTR);
     if (received > 0) {
+#if APCAM_GIMBAL_UPDATE
+        ca_gimbal_update_received(backend->rx + backend->rx_length, (size_t)received);
+#endif
         backend->rx_length += (size_t)received;
         parse_rx(backend);
         return 0;
@@ -1467,6 +1473,14 @@ int ca_backend_send_gimbal_mcu(void *backend, uint8_t command, const uint8_t *pa
 {
     return send_link(static_cast<ca_backend *>(backend), A8_LINK_FLAG_REQUEST, command, payload, length);
 }
+
+#if APCAM_GIMBAL_UPDATE
+int ca_backend_write_gimbal(struct ca_backend *backend, const uint8_t *data, size_t length)
+{
+    return backend->datagram_transport ? write_datagram(backend->uart_fd, data, length)
+                                       : write_all(backend->uart_fd, data, length);
+}
+#endif
 #endif
 
 int ca_backend_request_gimbal_attitude(struct ca_backend *backend)

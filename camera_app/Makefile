@@ -183,6 +183,12 @@ MEDIA_LIBS := $(VENDOR_LIB_DIR)/libss_mpi.a $(VENDOR_LIB_DIR)/libsecurec.a \
 	$(SS928_MPP_ROOT)/lib/linux/3rdparty/libiniparser.a \
 	$(XOP_COMPAT_LIB)
 
+# Gimbal updates over the network are off by default (gimbal_mcu/docs/network-update.md).
+GIMBAL_UPDATE ?= 0
+ifeq ($(GIMBAL_UPDATE),1)
+CPPFLAGS += -DAPCAM_GIMBAL_UPDATE=1
+endif
+
 MISB_SOURCES := src/protocol/calibration.cpp src/recording/misb.cpp src/recording/misb_ts.cpp
 COMMON_SOURCES := $(if $(filter z1mini,$(CAMERA_BACKEND)),src/protocol/xfrobot_server.cpp) src/main.cpp \
 	src/config.cpp \
@@ -203,6 +209,7 @@ COMMON_SOURCES := $(if $(filter z1mini,$(CAMERA_BACKEND)),src/protocol/xfrobot_s
 	src/recording/recorder_state.cpp \
 	src/recording/raw_thermal.cpp src/streaming/thermal_stream.cpp \
 	src/recording/still.cpp \
+	$(if $(filter 1,$(GIMBAL_UPDATE)),src/protocol/gimbal_update.cpp src/protocol/gimbal_update_sender.cpp) \
 	src/recording/metadata.cpp \
 	src/recording/video_metadata.cpp $(MISB_SOURCES) \
 	$(CONTROL_DIR)/control.cpp \
