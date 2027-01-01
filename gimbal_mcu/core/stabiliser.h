@@ -89,6 +89,8 @@ enum Improvement : uint8_t {
     SMOOTH_MOTION = 2,  // targets with limited jerk and their speed fed forward, commands joined into one motion
     SYNC_VEHICLE = 4,   // vehicle attitude compared with the past it belongs to
     LOOK_AHEAD = 8,     // following turns with the vehicle instead of after it
+    // What won in the benchmark without losing elsewhere. TUNED_LOOPS waits for a measured gimbal.
+    RECOMMENDED_IMPROVEMENTS = SMOOTH_MOTION | SYNC_VEHICLE | LOOK_AHEAD,
     ALL_IMPROVEMENTS = 15,
 };
 

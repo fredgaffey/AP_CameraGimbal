@@ -67,20 +67,20 @@ inline void use_board(Sim::Plant_Config &c, uint32_t seed)
     };
     const char *axes[3] = {"roll", "pitch", "yaw"};
     for (size_t i = 0; i < 3; i++) {
-        const std::string axis = axes[i];
-        if (draw("torque_nm_per_v_" + axis, c.torque_nm_per_v[i])) c.back_emf_nms[i] = 0.02 * c.torque_nm_per_v[i];
-        draw("back_emf_nms_" + axis, c.back_emf_nms[i]);
-        draw("coulomb_nm", c.coulomb_nm[i]);
-        draw("viscous_nms", c.viscous_nms[i]);
+        const std::string axis = std::string("_") + axes[i];
+        draw("torque_nm_per_v" + axis, c.torque_nm_per_v[i]);
+        draw("back_emf_nms" + axis, c.back_emf_nms[i]);
+        draw("coulomb_nm" + axis, c.coulomb_nm[i]);
+        draw("viscous_nms" + axis, c.viscous_nms[i]);
+        draw("camera_inertia" + axis, c.camera_inertia[i]);
+        draw("roll_frame_inertia" + axis, c.roll_frame_inertia[i]);
+        draw("yaw_frame_inertia" + axis, c.yaw_frame_inertia[i]);
         draw("encoder_error_rad", c.encoder_error_rad[i]);
-        if (draw("camera_moment_kgm", c.camera_moment_kgm[i])) c.camera_moment_kgm[i] *= d.sign();
-        draw("camera_inertia", c.camera_inertia[i]);
-        draw("roll_frame_inertia", c.roll_frame_inertia[i]);
-        draw("yaw_frame_inertia", c.yaw_frame_inertia[i]);
+        if (draw("gyro_bias_degs", c.gyro_bias_degs[i])) c.gyro_bias_degs[i] *= d.sign();
+        if (draw("camera_moment_kgm" + axis, c.camera_moment_kgm[i])) c.camera_moment_kgm[i] *= d.sign();
     }
     draw("gyro_noise_degs", c.gyro_noise_degs);
     draw("accel_noise_g", c.accel_noise_g);
-    draw("encoder_noise_counts", c.encoder_noise_counts);
     draw("winding_s", c.winding_s);
 }
 

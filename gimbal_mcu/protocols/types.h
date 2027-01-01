@@ -41,6 +41,8 @@ struct Vehicle_Attitude {
     uint64_t receipt_us;
     float quaternion_wxyz[4];
     bool valid;
+    bool has_yaw_target;     // only ArduPilot's gimbal device message has one, and zero may mean unknown
+    float yaw_target_rads;  // the yaw rate the autopilot wants, about down
 };
 
 enum class Mounting : uint8_t { UNKNOWN = 0, UPRIGHT = 1, INVERTED = 2 };  // 6B/17 values

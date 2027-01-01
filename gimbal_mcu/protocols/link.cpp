@@ -795,13 +795,17 @@ void Link::mavlink_attitude(const Mavlink_View &view, uint64_t now_us)
         }
         return;
     }
-    // Byte 51 and 52 address the gimbal, zero meaning everyone.
-    if (expand_payload(view, payload, sizeof(payload)) && (!payload[51] || payload[51] == system_id_) &&
-        (!payload[52] || payload[52] == config_.component_id)) {
+    // Byte 50 and 51 address the gimbal, zero meaning everyone.
+    if (expand_payload(view, payload, sizeof(payload)) && (!payload[50] || payload[50] == system_id_) &&
+        (!payload[51] || payload[51] == config_.component_id)) {
         for (uint8_t i = 0; i < 4; i++) {
             q[i] = get_float(payload + 8 + 4 * i);
         }
         vehicle_attitude(Attitude_Source::DEDICATED, q, now_us);
+        if (attitude_source_ == Attitude_Source::DEDICATED && attitude_.receipt_us == now_us) {
+            attitude_.yaw_target_rads = get_float(payload + 44);  // about down
+            attitude_.has_yaw_target = true;
+        }
     }
 }
 
@@ -819,6 +823,7 @@ void Link::vehicle_attitude(Attitude_Source source, const float q[4], uint64_t n
     attitude_source_ = source;
     attitude_.receipt_us = now_us;
     attitude_.valid = true;
+    attitude_.has_yaw_target = false;
     memcpy(attitude_.quaternion_wxyz, q, sizeof(attitude_.quaternion_wxyz));
 }
 

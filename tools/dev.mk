@@ -817,3 +817,8 @@ gimbal-mcu-bench-package:
 
 gimbal-mcu-bench-test:
 	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/bench_suite.py $(CASE)
+
+# What goes beyond stock, the benchmark against its record, and the cost on each class of controller.
+.PHONY: gimbal-mcu-improvements-test
+gimbal-mcu-improvements-test:
+	python3 -B -m gimbal_mcu.tests.run_improvements

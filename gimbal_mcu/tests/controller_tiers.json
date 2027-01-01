@@ -1,0 +1,10 @@
+{
+  "basic": {"flags": ["-mcpu=cortex-m4", "-mfpu=fpv4-sp-d16", "-mfloat-abi=hard"], "clock_mhz": 72, "tick_hz": 1000, "improvements": 14, "flash_bytes": 65536, "ram_bytes": 12288, "share": 0.5,
+            "note": "Slow Cortex-M4F with one control step each millisecond"},
+  "standard": {"flags": ["-mcpu=cortex-m4", "-mfpu=fpv4-sp-d16", "-mfloat-abi=hard"], "clock_mhz": 144, "tick_hz": 4000, "improvements": 14, "flash_bytes": 65536, "ram_bytes": 12288, "share": 0.48,
+               "note": "Share of a tick left beside the motor interrupts"},
+  "high": {"flags": ["-mcpu=cortex-m4", "-mfpu=fpv4-sp-d16", "-mfloat-abi=hard"], "clock_mhz": 400, "tick_hz": 8000, "improvements": 15, "flash_bytes": 131072, "ram_bytes": 65536, "share": 0.5,
+           "note": "Cortex-M7 class, counted as Cortex-M4F code, which an M7 should run in no more cycles"},
+  "no FPU": {"flags": ["-mcpu=cortex-m4", "-mfloat-abi=soft"], "clock_mhz": 72, "tick_hz": 1000, "improvements": 0, "flash_bytes": 65536, "ram_bytes": 12288, "share": 0.5, "fits": false,
+             "note": "Refused. Software floating point takes ten times as long, even for stock's law"}
+}

@@ -5,6 +5,10 @@
 
 using namespace Gimbal;
 
+#ifndef FIXTURE_TICK_HZ
+#define FIXTURE_TICK_HZ 4000
+#endif
+
 extern "C" {
 extern uint32_t _stack_top;
 Pointing fixture_pointing;
@@ -15,12 +19,16 @@ uint8_t fixture_state;
 __attribute__((used, noinline)) int fixture_init()
 {
     Stabiliser_Config config{};
-    config.tick_hz = 4000;
     config.neutral_count[ROLL] = 1330;
     config.neutral_count[PITCH] = 1611;
     config.neutral_count[YAW] = 1080;
     config.imu.accel_scale = {1.0f, 1.0f, 1.0f};
     config.imu.gyro_alignment = gyro_alignment(0.0f, 0.0f);
+#ifdef FIXTURE_IMPROVEMENTS
+    config.improvements = FIXTURE_IMPROVEMENTS;
+    config.loop[ROLL].notch_hz = config.loop[PITCH].notch_hz = config.loop[YAW].notch_hz = 300.0f;
+#endif
+    config.tick_hz = FIXTURE_TICK_HZ;
     fixture_input.imu_valid = true;
     fixture_input.calibrated_axes = ALL_AXES;
     fixture_input.encoder.valid_axes = ALL_AXES;
@@ -29,7 +37,7 @@ __attribute__((used, noinline)) int fixture_init()
 
 __attribute__((used, noinline)) void fixture_step(uint32_t tick, uint32_t noise)
 {
-    fixture_input.time_us = uint64_t{tick} * 250U;
+    fixture_input.time_us = uint64_t{tick} * (1000000U / FIXTURE_TICK_HZ);
     // A level camera with small changing noise on all words.
     for (uint8_t i = 0; i < 3; i++) {
         fixture_input.imu.accel[i] = static_cast<int16_t>((i == 1 ? 4096 : 0) + static_cast<int>((noise >> (3 * i)) & 7U) - 3);
@@ -40,6 +48,7 @@ __attribute__((used, noinline)) void fixture_step(uint32_t tick, uint32_t noise)
     fixture_input.encoder.count[YAW] = 1080;
     if (tick % 80 == 0) {
         fixture_input.aircraft = {fixture_input.time_us, {1.0f, 0.0f, 0.0f, 0.0f}, true};
+        fixture_input.yaw_intent = {fixture_input.time_us, 0.1f, true};
     }
     if (tick == 40) {
         fixture_pointing.arm(Source::VEHICLE);

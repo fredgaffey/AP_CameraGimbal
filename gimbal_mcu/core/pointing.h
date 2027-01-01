@@ -27,6 +27,7 @@ struct Pointing_Input {
     bool imu_valid;
     Encoder_Raw encoder;
     Attitude aircraft;
+    Yaw_Intent yaw_intent;  // the turn rate the autopilot is about to fly, if it says
     uint8_t calibrated_axes;       // as in Sample
     uint8_t drive_fault_axes;      // as in Sample. One tick is enough to stop everything.
     uint64_t drive_fault_time_us;

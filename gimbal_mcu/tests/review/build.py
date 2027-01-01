@@ -13,7 +13,7 @@ BOARD = {"pid_min": "sim_a8", "servo_min": "sim_two_axis", "pid_voltage": "sim_a
 
 
 CONTROLLER = ("controller", "profile", "trajectory", "monitor")
-STABILISER = ("estimator", "imu", "kinematics", "pointing", "sensor_guard", "stabiliser", "vehicle_aid")
+STABILISER = ("estimator", "imu", "kinematics", "pointing", "sensor_guard", "stabiliser", "vehicle_aid", "vehicle_sync", "foresight", "smooth_target")
 
 
 def build(name, sources, algorithm, flags, mcu=MCU, out=OUT, quiet=False, core=CONTROLLER):

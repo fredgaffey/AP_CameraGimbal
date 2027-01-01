@@ -53,6 +53,11 @@ inline Gimbal::Attitude aircraft_attitude(const Vehicle_Attitude &in)
     return out;
 }
 
+inline Gimbal::Yaw_Intent yaw_intent(const Vehicle_Attitude &in)
+{
+    return {in.receipt_us, -in.yaw_target_rads, in.valid && in.has_yaw_target};
+}
+
 // Replaces the joint pose with the stabilised one. The pose is withheld until the
 // attitude and the mounting are known.
 constexpr uint8_t HEALTH_UNKNOWN = 0;

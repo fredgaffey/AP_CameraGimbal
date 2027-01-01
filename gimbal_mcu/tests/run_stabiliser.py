@@ -17,7 +17,7 @@ from gimbal_mcu.tests.compare_stock import EVIDENCE, SCENARIOS
 from gimbal_mcu.tests.evidence import Blocked, run_task
 
 MCU = build.MCU
-CORE = ("kinematics", "imu", "estimator", "sensor_guard", "vehicle_aid", "stabiliser")
+CORE = ("kinematics", "imu", "estimator", "sensor_guard", "vehicle_aid", "vehicle_sync", "foresight", "smooth_target", "stabiliser")
 # Everything from ArduPilot's bytes to the motor voltage.
 CHAIN = ("controller", "monitor", "pid_voltage", "profile", "trajectory", "pointing")
 POINTING_CASES = ("hold-mavlink-upright", "hold-mavlink-inverted", "hold-siyi-upright", "hold-siyi-inverted",

@@ -1,6 +1,7 @@
 #include "pointing.h"
 
 #include <math.h>
+#include <new>
 
 #include "units.h"
 
@@ -19,7 +20,7 @@ constexpr float joint_sign(uint8_t axis)
 
 bool Pointing::init(const Profile &profile, const Gain_Set &gains, Stabiliser_Config config)
 {
-    *this = Pointing{};
+    new (this) Pointing{};  // in place, since a copy on the stack would take half of a small one
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         const Axis_Profile &axis = profile.axis[i];
         if (!axis.present || axis.continuous || axis.drive != Drive_Kind::VOLTAGE) {
@@ -245,6 +246,7 @@ void Pointing::step(const Pointing_Input &input, const Command *command, Output 
     input_.imu_valid = input.imu_valid;
     input_.encoder = input.encoder;
     input_.aircraft = input.aircraft;
+    input_.yaw_intent = input.yaw_intent;
     tick_++;
     stabiliser_.step(input_, stabilised_);
     if (input.drive_fault_axes && !drive_fault_axes_) {

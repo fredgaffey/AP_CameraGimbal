@@ -213,8 +213,8 @@ struct Flight {
             uint8_t payload[53]{};
             const Attitude a = plant.vehicle(now_us, inverted);
             for (int i = 0; i < 4; i++) P::put_float(payload + 8 + 4 * i, a.quaternion_wxyz[i]);
-            payload[51] = 1;
-            payload[52] = 154;
+            payload[50] = 1;
+            payload[51] = 154;
             mavlink(286, payload, sizeof(payload));
         }
     }
@@ -244,6 +244,7 @@ struct Flight {
         input.encoder = plant.encoder();
         input.calibrated_axes = ALL_AXES;
         input.aircraft = P::aircraft_attitude(link.attitude());
+        input.yaw_intent = P::yaw_intent(link.attitude());
         if (tamper) tamper(*this);
         P::Motion_Command request;
         Command command{};

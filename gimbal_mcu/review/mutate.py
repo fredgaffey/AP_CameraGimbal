@@ -3,7 +3,7 @@ import json, os, random, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 FILES = {"stabiliser.cpp": 260, "estimator.cpp": 130, "pointing.cpp": 110, "controller.cpp": 90, "monitor.cpp": 70, "trajectory.cpp": 40, "kinematics.cpp": 30, "vehicle_aid.cpp": 70, "stock_pid.h": 20, "sensor_guard.cpp": 80}
-UNITS = "kinematics imu estimator sensor_guard vehicle_aid stabiliser controller monitor pid_voltage profile trajectory pointing".split()
+UNITS = "kinematics imu estimator sensor_guard vehicle_aid vehicle_sync foresight smooth_target stabiliser controller monitor pid_voltage profile trajectory pointing".split()
 REVIEW = {"regressions": [], "defects": [], "reversed": [], "loop": [], "longrun": ["0.05"], "pointing_cases": [], "status": [], "estimator_cases": ["short"]}
 def mutants():
     out = []

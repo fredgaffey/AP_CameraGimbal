@@ -1,6 +1,7 @@
 #include "stabiliser.h"
 
 #include <math.h>
+#include <new>
 
 #include "units.h"
 
@@ -69,7 +70,7 @@ float unwrapped(float value, float near)
 
 bool Stabiliser::init(const Stabiliser_Config &config)
 {
-    *this = Stabiliser{};
+    new (this) Stabiliser{};  // in place, since a copy on the stack would take half of a small one
     const uint32_t hz = config.tick_hz;
     bool valid = hz == 1000 || hz == 2000 || hz == 4000 || hz == 8000;
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {

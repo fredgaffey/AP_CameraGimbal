@@ -114,6 +114,13 @@ void foresight()
     Foresight f;
     const float nothing = f.step(1000000, {1000000, NAN, true}, 0, 0.002f);
     near("a target that is no number is nothing", nothing, 0, 0);
+    Foresight hurt;
+    hurt.step(1000000, {1000000, NAN, true}, 0, 0.002f);
+    for (int n = 1; n < 1000; n++) {
+        const uint64_t now = 1000000U + static_cast<uint64_t>(n) * 2000U;
+        hurt.step(now, {now, 1.0f, true}, 1.0f, 0.002f);
+    }
+    yes("and does no harm to the next ones", hurt.trust() > 0.8f && hurt.rads() > 0.9f);
     float most = 0;
     for (int n = 1; n < 2000; n++) {
         const uint64_t now = 1000000U + static_cast<uint64_t>(n) * 2000U;
@@ -253,6 +260,12 @@ void bounds()
     });
     yes("no improvement passes the voltage limit", within_limit);
     yes("nor turns bad input into a bad voltage", finite_drive);
+
+    Loop probed = flying(ALL_IMPROVEMENTS);
+    probed.run(3);
+    probed.input.probe_v[PITCH] = 50;
+    probed.step();
+    yes("the bench's probe is small", fabsf(probed.output.q_v[PITCH]) < Stabiliser::PROBE_MAX_V + 1);
 
     // A reversed motor is for the controller to stop. Until then it must not run away faster than with stock.
     Sim::Plant_Config reversed;
