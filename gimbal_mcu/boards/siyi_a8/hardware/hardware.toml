@@ -1,0 +1,474 @@
+# SIYI A8 Mini V3: every physical number that we use for this hardware, in one place.
+#
+# Nobody has measured this unit's motors, drivers or materials. "kind" says how far to trust a value:
+#   measured   on this unit        published  by the maker, or for a part of the same kind
+#   derived    computed from others guessed    judgement
+# "low" and "high" bound what we think possible. "spread" says how samples are drawn:
+# tri = triangle with its peak at the value, log = the same on a log scale, choice, fixed.
+# Change values with measure.py, which keeps the format. Read them with hardware.py.
+board = "siyi_a8"
+name = "SIYI A8 Mini V3"
+
+[sources]
+siyi_spec = "https://www.manualslib.com/manual/3251738/Siyi-A8-Mini.html?page=18 and https://siyi.biz/en/product/tri-axis-single-camera-gimbal/a8-mini/spec/ read 2027-01-02"
+siyi_faq = "https://siyi.biz/en/product/tri-axis-single-camera-gimbal/a8-mini/faq/ read 2027-01-02: the base becomes very hot when idle, no fan"
+small_motors = "Listings of larger hobby motors, read 2027-01-02. DFRobot 2804: 2.3 ohm, 0.86 mH, 7 pole pairs (mouser.in). iPower GM2804: 5.57 or 9 ohm, 42 g (shop.iflight.com). HobbyKing 2206-140: 11.25 ohm, 32 g. SparkFun 27477: 6.34 ohm and 1.08 mH between phases, 0.08 N m/A (cdn.sparkfun.com/assets/d/6/b/5/8/27477_27478_Datasheet.pdf). None is this motor"
+maxon = "maxon EC 20 flat, April 2013 page: 2.66 K/W winding to housing, 13.7 K/W housing to air, 1.77 s winding, 22.8 s motor. Search extract of https://www.farnell.com/datasheets/1733400.pdf, read 2027-01-02. The page itself was not opened"
+drivers = "Three-phase bridges of this class, for example DRV8313 https://www.ti.com/lit/gpn/drv8313 (31.6 K/W, shutdown from 150 degC) and MP6536 (shutdown 160 degC), read 2027-01-02. The fitted part is unknown"
+imu_ds = "TDK ICM-42688-P, https://invensense.tdk.com/products/icm-42688-p/ and extracts of its data sheet DS-000347, read 2027-01-02. Family table: 5, 10, 20, 30 mdps/K. The fitted part may differ"
+encoder_ds = "MPS MA732 and MA730 data sheets, https://www.monolithicpower.com/pub/media/document/MA730_r1.1.pdf and distributor copies, search extracts read 2027-01-02"
+n32 = "Nations N32G4FR, 105 degC grade by memory of the data sheet. Check"
+photo = "Photos of the opened unit. Scale from the 32 mm screw spacing, itself scaled from the 8.94 mm USB-C shell"
+fw_motor = "firmware/evidence/claude-motor/motor.json in the gimble repository"
+fw_board = "firmware/evidence/claude-board/board.json in the gimble repository"
+cad = "The shape model in this file, run hardware.py --masses"
+textbook = "Common handbook value"
+physics = "Three phase currents that add up to zero"
+engineering = "Judgement, no source"
+
+# Figures the maker prints. The model must agree with them.
+[value.published]
+mass_g = { value = 95, low = 93, high = 97, unit = "g", kind = "published", source = "siyi_spec", spread = "tri" }
+size_x_mm = { value = 55, low = 54, high = 56, unit = "mm", kind = "published", source = "siyi_spec", spread = "tri" }
+size_y_mm = { value = 55, low = 54, high = 56, unit = "mm", kind = "published", source = "siyi_spec", spread = "tri" }
+size_z_mm = { value = 70, low = 69, high = 71, unit = "mm", kind = "published", source = "siyi_spec", spread = "tri" }
+power_average_w = { value = 5, low = 4, high = 6, unit = "W", kind = "published", source = "siyi_spec", spread = "tri" }
+power_peak_w = { value = 12, low = 10, high = 14, unit = "W", kind = "published", source = "siyi_spec", spread = "tri" }
+supply_min_v = { value = 11, low = 11, high = 11, unit = "V", kind = "published", source = "siyi_spec", spread = "tri" }
+supply_max_v = { value = 25.2, low = 16.8, high = 25.2, unit = "V", kind = "published", source = "siyi_spec", spread = "tri", note = "Early lots, before June 2023, may not take 25.2 V" }
+ambient_min_c = { value = -10, low = -10, high = -10, unit = "degC", kind = "published", source = "siyi_spec", spread = "tri" }
+ambient_max_c = { value = 50, low = 50, high = 50, unit = "degC", kind = "published", source = "siyi_spec", spread = "tri" }
+
+# The power path on the main board.
+[value.supply]
+motor_rail_v = { value = 9, low = 8.5, high = 9.5, unit = "V", kind = "derived", source = "photo+fw_motor", spread = "tri", note = "Test point printed 9V, and the firmware scales for 9 V. Measure it" }
+converter_efficiency = { value = 0.88, low = 0.8, high = 0.94, unit = "1", kind = "guessed", source = "engineering", spread = "tri" }
+
+# One motor. All three are taken as the same type, which nobody has checked.
+[value.motor]
+r_yaw_ohm = { value = 10, low = 3, high = 25, unit = "ohm", kind = "guessed", source = "small_motors", spread = "log", note = "Phase to neutral at 25 degC. Similar motors: 2.3 to 11.3 ohm" }
+r_roll_ohm = { value = 10, low = 3, high = 25, unit = "ohm", kind = "guessed", source = "small_motors", spread = "log", note = "See yaw" }
+r_pitch_ohm = { value = 10, low = 3, high = 25, unit = "ohm", kind = "guessed", source = "small_motors", spread = "log", note = "See yaw" }
+inductance_h = { value = 0.002, low = 0.0005, high = 0.006, unit = "H", kind = "guessed", source = "small_motors", spread = "log", note = "Phase to neutral. Similar motors: 0.5 to 0.9 mH at 2 to 6 ohm" }
+kt_nm_per_a = { value = 0.03, low = 0.012, high = 0.06, unit = "N m/A", kind = "guessed", source = "small_motors", spread = "log", note = "Torque per ampere of phase peak current" }
+pole_pairs = { value = 4, low = 4, high = 4, unit = "1", kind = "derived", source = "fw_motor", spread = "fixed", note = "Electrical turns per encoder turn in the stock firmware. The encoder may see another magnet" }
+copper_g = { value = 1.7, low = 0.9, high = 2.8, unit = "g", kind = "guessed", source = "cad", spread = "log", note = "In the whole motor" }
+copper_tempco_per_k = { value = 0.00393, low = 0.0038, high = 0.004, unit = "1/K", kind = "published", source = "textbook", spread = "tri" }
+hot_phase_share = { value = 0.5, low = 0.3333, high = 0.6667, unit = "1", kind = "derived", source = "physics", spread = "tri", note = "A still rotor puts 1/3 to 2/3 of the heat into one phase" }
+r_winding_stator_k_w = { value = 6, low = 2.5, high = 15, unit = "K/W", kind = "guessed", source = "maxon", spread = "log", note = "Whole winding to iron. A 20 mm maxon motor lists 2.66" }
+g_stator_bracket_w_k = { value = 0.3, low = 0.08, high = 1, unit = "W/K", kind = "guessed", source = "engineering", spread = "log", note = "Press or glue joint" }
+g_gap_w_k = { value = 0.03, low = 0.015, high = 0.06, unit = "W/K", kind = "derived", source = "cad", spread = "log", note = "Air gap of 0.4 mm" }
+g_bearing_w_k = { value = 0.03, low = 0.01, high = 0.1, unit = "W/K", kind = "guessed", source = "engineering", spread = "log" }
+g_mount_w_k = { value = 0.5, low = 0.15, high = 2, unit = "W/K", kind = "guessed", source = "engineering", spread = "log", note = "Bracket or bell, screwed to its arm" }
+iron_g_scale = { value = 1, low = 0.7, high = 1.3, unit = "1", kind = "guessed", source = "cad", spread = "tri", note = "Iron, magnet and bell mass against the shape model" }
+
+# Three-phase bridge, one per motor. The part is under the flat cables and has not been read.
+[value.driver]
+r_bridge_ohm = { value = 0.35, low = 0.08, high = 0.8, unit = "ohm", kind = "guessed", source = "drivers", spread = "log", note = "High and low side per phase path, at 25 degC" }
+r_bridge_tempco_per_k = { value = 0.005, low = 0.003, high = 0.007, unit = "1/K", kind = "derived", source = "textbook", spread = "tri" }
+idle_w = { value = 0.05, low = 0.01, high = 0.15, unit = "W", kind = "guessed", source = "drivers", spread = "log", note = "Gate drive, switching and supply current" }
+g_board_w_k = { value = 0.05, low = 0.02, high = 0.12, unit = "W/K", kind = "guessed", source = "drivers", spread = "log", note = "Junction to board and air" }
+c_j_k = { value = 0.08, low = 0.03, high = 0.2, unit = "J/K", kind = "guessed", source = "cad", spread = "log" }
+
+# Heat of the electronics. Where the image processor sits is inferred.
+[value.electronics]
+total_w = { value = 4, low = 3, high = 5.5, unit = "W", kind = "derived", source = "siyi_spec", spread = "tri", note = "Average 5 W less converter and motors" }
+soc_share = { value = 0.65, low = 0.45, high = 0.8, unit = "1", kind = "guessed", source = "siyi_faq", spread = "tri", note = "Image processor board in the base. The maker says that the base gets very hot" }
+sensor_share = { value = 0.12, low = 0.05, high = 0.2, unit = "1", kind = "guessed", source = "engineering", spread = "tri", note = "Image sensor and camera board. The main board gets the rest" }
+mcu_w = { value = 0.25, low = 0.12, high = 0.45, unit = "W", kind = "derived", source = "n32", spread = "tri", note = "144 MHz MCU at 3.3 V" }
+imu_w = { value = 0.003, low = 0.002, high = 0.006, unit = "W", kind = "published", source = "imu_ds", spread = "tri" }
+heater_w = { value = 0.5, low = 0.15, high = 1.5, unit = "W", kind = "guessed", source = "engineering", spread = "log", note = "Full power. Off by default in our firmware" }
+g_soc_video_w_k = { value = 0.15, low = 0.05, high = 0.4, unit = "W/K", kind = "guessed", source = "engineering", spread = "log", note = "Processor junction to its board" }
+g_soc_base_w_k = { value = 0.25, low = 0.05, high = 1, unit = "W/K", kind = "guessed", source = "siyi_faq", spread = "log", note = "Processor and its board to the base shell. Hot base suggests a good path" }
+g_main_base_w_k = { value = 0.1, low = 0.03, high = 0.3, unit = "W/K", kind = "guessed", source = "photo", spread = "log", note = "Four metal posts and still air" }
+g_main_video_w_k = { value = 0.05, low = 0.02, high = 0.15, unit = "W/K", kind = "guessed", source = "photo", spread = "log", note = "Still air and a 12-pin plug" }
+g_mcu_board_w_k = { value = 0.05, low = 0.025, high = 0.1, unit = "W/K", kind = "derived", source = "n32", spread = "log" }
+g_sensor_camera_w_k = { value = 0.08, low = 0.02, high = 0.3, unit = "W/K", kind = "guessed", source = "engineering", spread = "log" }
+g_imu_sensor_w_k = { value = 0.03, low = 0.008, high = 0.1, unit = "W/K", kind = "guessed", source = "engineering", spread = "log" }
+g_imu_camera_w_k = { value = 0.015, low = 0.004, high = 0.06, unit = "W/K", kind = "guessed", source = "engineering", spread = "log" }
+c_imu_j_k = { value = 0.35, low = 0.1, high = 1, unit = "J/K", kind = "guessed", source = "cad", spread = "log", note = "With its little board and heater" }
+
+[value.model]
+motor_rise_factor = { value = 1.1, low = 1, high = 1.25, unit = "1", kind = "derived", source = "cad", spread = "tri", note = "The network reads this much low against the cubes of heat3d.py" }
+
+[value.material]
+k_base_w_mk = { value = 0.3, low = 0.2, high = 1, unit = "W/(m K)", kind = "guessed", source = "photo", spread = "log", note = "Base frame looks like moulded plastic" }
+k_arm_w_mk = { value = 100, low = 0.25, high = 100, unit = "W/(m K)", kind = "guessed", source = "photo", spread = "choice:0.25,100", note = "Plastic or aluminium, unknown. This one matters" }
+k_camera_w_mk = { value = 100, low = 0.25, high = 100, unit = "W/(m K)", kind = "guessed", source = "photo", spread = "choice:0.25,100", note = "Plastic or aluminium, unknown" }
+emissivity = { value = 0.88, low = 0.7, high = 0.95, unit = "1", kind = "published", source = "textbook", spread = "tri", note = "Matt black" }
+solar_absorption = { value = 0.9, low = 0.8, high = 0.96, unit = "1", kind = "published", source = "textbook", spread = "tri", note = "Matt black" }
+
+[value.air]
+natural_factor = { value = 1.42, low = 1.0, high = 2.2, unit = "1", kind = "published", source = "textbook", spread = "tri", note = "h = factor (dT/L)^0.25, L in m. Small bodies lie at the upper end" }
+h_forced_5ms_w_m2k = { value = 44, low = 25, high = 70, unit = "W/(m2 K)", kind = "derived", source = "textbook", spread = "tri", note = "Flat plate of 40 mm at 5 m/s, grows with the root of speed" }
+
+# Above these a part may be damaged or wrong. Spread = what the unknown part might stand.
+[value.limit]
+winding_c = { value = 130, low = 120, high = 155, unit = "degC", kind = "published", source = "textbook", spread = "tri", note = "Enamel classes E, B and F" }
+magnet_c = { value = 100, low = 80, high = 150, unit = "degC", kind = "published", source = "textbook", spread = "tri", note = "Neodymium grades N to SH" }
+bracket_c = { value = 100, low = 80, high = 130, unit = "degC", kind = "guessed", source = "textbook", spread = "tri", note = "Glue and plastic next to the motor" }
+driver_c = { value = 150, low = 125, high = 165, unit = "degC", kind = "published", source = "drivers", spread = "tri", note = "Chips of this kind switch off at 150 to 165" }
+mcu_c = { value = 105, low = 105, high = 125, unit = "degC", kind = "published", source = "n32", spread = "tri" }
+soc_c = { value = 105, low = 95, high = 125, unit = "degC", kind = "guessed", source = "engineering", spread = "tri" }
+sensor_c = { value = 85, low = 75, high = 95, unit = "degC", kind = "guessed", source = "engineering", spread = "tri", note = "Image sensor, still working. Pictures get noisy well before" }
+imu_c = { value = 85, low = 85, high = 105, unit = "degC", kind = "published", source = "imu_ds", spread = "tri" }
+
+# The part is not identified. Its identity byte is 0x3D. Figures are of the TDK family it resembles.
+[value.imu]
+gyro_noise_dps_rthz = { value = 0.0028, low = 0.0028, high = 0.008, unit = "deg/s/rtHz", kind = "published", source = "imu_ds", spread = "tri" }
+gyro_bandwidth_hz = { value = 800, low = 250, high = 2000, unit = "Hz", kind = "guessed", source = "fw_board", spread = "log" }
+gyro_bias_dps = { value = 0.5, low = 0, high = 1, unit = "deg/s", kind = "published", source = "imu_ds", spread = "tri", note = "Before calibration" }
+gyro_tempco_dps_k = { value = 0.01, low = 0.005, high = 0.03, unit = "deg/s/K", kind = "published", source = "imu_ds", spread = "log", note = "Typical. One listing says 0.06 at most" }
+gyro_tempco_max_dps_k = { value = 0.06, low = 0.06, high = 0.06, unit = "deg/s/K", kind = "published", source = "imu_ds", spread = "fixed" }
+gyro_range_dps = { value = 500, low = 500, high = 500, unit = "deg/s", kind = "derived", source = "fw_board", spread = "fixed" }
+accel_noise_ug_rthz = { value = 70, low = 70, high = 170, unit = "ug/rtHz", kind = "published", source = "imu_ds", spread = "tri" }
+accel_bias_mg = { value = 20, low = 0, high = 50, unit = "mg", kind = "published", source = "imu_ds", spread = "tri" }
+accel_tempco_mg_k = { value = 0.15, low = 0.05, high = 1, unit = "mg/K", kind = "published", source = "imu_ds", spread = "log" }
+accel_range_g = { value = 8, low = 8, high = 8, unit = "g", kind = "derived", source = "fw_board", spread = "fixed" }
+temperature_error_k = { value = 1, low = 0, high = 3, unit = "K", kind = "guessed", source = "engineering", spread = "tri", note = "Against the chip's own temperature" }
+
+# Magnetic angle chip, MPS MagAlpha family by its registers.
+[value.encoder]
+counts = { value = 4096, low = 4096, high = 4096, unit = "1", kind = "derived", source = "fw_motor", spread = "fixed" }
+noise_deg = { value = 0.03, low = 0.015, high = 0.2, unit = "deg", kind = "published", source = "encoder_ds", spread = "log", note = "Root mean square, by part and filter" }
+inl_deg = { value = 0.7, low = 0.5, high = 1.1, unit = "deg", kind = "published", source = "encoder_ds", spread = "tri" }
+tempco_deg_k = { value = 0.015, low = 0.005, high = 0.02, unit = "deg/K", kind = "published", source = "encoder_ds", spread = "tri" }
+ambient_max_c = { value = 125, low = 125, high = 125, unit = "degC", kind = "published", source = "encoder_ds", spread = "fixed" }
+
+[value.mechanics]
+camera_offset_mm = { value = 0.5, low = 0.1, high = 2, unit = "mm", kind = "guessed", source = "engineering", spread = "log", note = "Centre of mass from the pitch axis" }
+friction_nm = { value = 0.0004, low = 0.0001, high = 0.0015, unit = "N m", kind = "guessed", source = "engineering", spread = "log" }
+viscous_nms = { value = 0.00001, low = 0.000002, high = 0.00005, unit = "N m s", kind = "guessed", source = "engineering", spread = "log" }
+normal_rms_v = { value = 0.4, low = 0.1, high = 0.9, unit = "V", kind = "guessed", source = "engineering", spread = "log", note = "Per axis in normal flight" }
+imbalance_v = { value = 1.6, low = 1.2, high = 1.9, unit = "V", kind = "derived", source = "fw_motor", spread = "tri", note = "Just under the stock threshold, which is the worst case" }
+
+# k in W/(m K), rho in kg/m3, c in J/(kg K). Textbook values. board, slot and bell are mixtures. The slot's
+# own resistance is in r_winding_stator_k_w. gap is air of 0.4 mm drawn 1 mm wide, its conductivity raised to
+# match. ARM and CAMERA take plastic or alloy, whichever k_arm_w_mk and k_camera_w_mk ask for.
+[material]
+plastic = { k = 0.3, rho = 1200, c = 1400 }
+alloy = { k = 100, rho = 2700, c = 900 }
+board = { k = 15, rho = 2900, c = 1000 }
+iron = { k = 30, rho = 7700, c = 460 }
+slot = { k = 20, rho = 5100, c = 430 }
+bell = { k = 20, rho = 7600, c = 450 }
+bearing = { k = 1.0, rho = 7000, c = 470 }
+gap = { k = 0.075, rho = 1.2, c = 1000 }
+chip = { k = 50, rho = 2300, c = 800 }
+glass = { k = 1, rho = 2000, c = 800 }
+
+# The shape, for masses, areas and contact paths only. mm. x right, y forward, z up, camera level.
+# Sizes come from the published envelope and the photos of the base. Everything below the base is guessed.
+# box: size x y z. shell: the same and the wall. frame: the same and the square hole. tube: inner radius, outer radius, length.
+[[part]]
+node = "base"
+material = "plastic"
+shape = "shell"
+centre = [0, 0, 62]
+size = [44, 44, 16, 2]
+
+[[part]]
+node = "base"
+material = "plastic"
+shape = "frame"
+centre = [0, 0, 69]
+size = [55, 55, 2, 44]
+
+[[part]]
+node = "base"
+material = "alloy"
+shape = "box"
+centre = [0, 0, 56.5]
+size = [38, 38, 1]
+
+[[part]]
+node = "video"
+material = "board"
+shape = "box"
+centre = [0, 0, 59.5]
+size = [38, 38, 1]
+
+[[part]]
+node = "soc"
+material = "chip"
+shape = "box"
+centre = [0, 0, 58]
+size = [10, 10, 2]
+
+[[part]]
+node = "main"
+material = "board"
+shape = "box"
+centre = [0, 0, 64.5]
+size = [38, 38, 1]
+
+[[part]]
+node = "mcu"
+material = "chip"
+shape = "box"
+centre = [4, 0, 66]
+size = [12, 12, 2]
+
+[[part]]
+node = "driver_yaw"
+material = "chip"
+shape = "box"
+centre = [-12, -12, 63.5]
+size = [4, 4, 1]
+
+[[part]]
+node = "driver_roll"
+material = "chip"
+shape = "box"
+centre = [-12, 0, 63.5]
+size = [4, 4, 1]
+
+[[part]]
+node = "driver_pitch"
+material = "chip"
+shape = "box"
+centre = [-12, 12, 63.5]
+size = [4, 4, 1]
+
+[[part]]
+node = "bracket_yaw"
+material = "alloy"
+shape = "tube"
+axis = "z"
+centre = [0, 0, 53.5]
+size = [0, 11, 1]
+
+[[part]]
+node = "stator_yaw"
+material = "iron"
+shape = "tube"
+axis = "z"
+centre = [0, 0, 50.5]
+size = [2.5, 5.5, 5]
+
+[[part]]
+node = "winding_yaw"
+material = "slot"
+shape = "tube"
+axis = "z"
+centre = [0, 0, 50.0]
+size = [5.5, 8.5, 4]
+
+[[part]]
+node = "gap_yaw"
+material = "gap"
+shape = "tube"
+axis = "z"
+centre = [0, 0, 50.0]
+size = [8.5, 9.5, 4]
+
+[[part]]
+node = "bell_yaw"
+material = "bell"
+shape = "tube"
+axis = "z"
+centre = [0, 0, 49.5]
+size = [9.5, 11, 5]
+
+[[part]]
+node = "bell_yaw"
+material = "alloy"
+shape = "tube"
+axis = "z"
+centre = [0, 0, 46.5]
+size = [0, 11, 1]
+
+[[part]]
+node = "bearing_yaw"
+material = "bearing"
+shape = "tube"
+axis = "z"
+centre = [0, 0, 50.0]
+size = [0, 2.5, 6]
+
+[[part]]
+node = "bracket_roll"
+material = "alloy"
+shape = "tube"
+axis = "y"
+centre = [0, -25.5, 17]
+size = [0, 11, 1]
+
+[[part]]
+node = "stator_roll"
+material = "iron"
+shape = "tube"
+axis = "y"
+centre = [0, -22.5, 17]
+size = [2.5, 5.5, 5]
+
+[[part]]
+node = "winding_roll"
+material = "slot"
+shape = "tube"
+axis = "y"
+centre = [0, -22.0, 17]
+size = [5.5, 8.5, 4]
+
+[[part]]
+node = "gap_roll"
+material = "gap"
+shape = "tube"
+axis = "y"
+centre = [0, -22.0, 17]
+size = [8.5, 9.5, 4]
+
+[[part]]
+node = "bell_roll"
+material = "bell"
+shape = "tube"
+axis = "y"
+centre = [0, -21.5, 17]
+size = [9.5, 11, 5]
+
+[[part]]
+node = "bell_roll"
+material = "alloy"
+shape = "tube"
+axis = "y"
+centre = [0, -18.5, 17]
+size = [0, 11, 1]
+
+[[part]]
+node = "bearing_roll"
+material = "bearing"
+shape = "tube"
+axis = "y"
+centre = [0, -22.0, 17]
+size = [0, 2.5, 6]
+
+[[part]]
+node = "bracket_pitch"
+material = "alloy"
+shape = "tube"
+axis = "x"
+centre = [25.5, 2, 17]
+size = [0, 11, 1]
+
+[[part]]
+node = "stator_pitch"
+material = "iron"
+shape = "tube"
+axis = "x"
+centre = [22.5, 2, 17]
+size = [2.5, 5.5, 5]
+
+[[part]]
+node = "winding_pitch"
+material = "slot"
+shape = "tube"
+axis = "x"
+centre = [22.0, 2, 17]
+size = [5.5, 8.5, 4]
+
+[[part]]
+node = "gap_pitch"
+material = "gap"
+shape = "tube"
+axis = "x"
+centre = [22.0, 2, 17]
+size = [8.5, 9.5, 4]
+
+[[part]]
+node = "bell_pitch"
+material = "bell"
+shape = "tube"
+axis = "x"
+centre = [21.5, 2, 17]
+size = [9.5, 11, 5]
+
+[[part]]
+node = "bell_pitch"
+material = "alloy"
+shape = "tube"
+axis = "x"
+centre = [18.5, 2, 17]
+size = [0, 11, 1]
+
+[[part]]
+node = "bearing_pitch"
+material = "bearing"
+shape = "tube"
+axis = "x"
+centre = [22.0, 2, 17]
+size = [0, 2.5, 6]
+
+[[part]]
+node = "arm_yaw"
+material = "ARM"
+shape = "box"
+centre = [0, -8.5, 45]
+size = [22, 39, 2]
+
+[[part]]
+node = "arm_yaw"
+material = "ARM"
+shape = "box"
+centre = [0, -27, 25]
+size = [22, 2, 38]
+
+[[part]]
+node = "arm_roll"
+material = "ARM"
+shape = "box"
+centre = [8.5, -17, 17]
+size = [39, 2, 22]
+
+[[part]]
+node = "arm_roll"
+material = "ARM"
+shape = "box"
+centre = [27, -1, 17]
+size = [2, 30, 22]
+
+[[part]]
+node = "camera"
+material = "CAMERA"
+shape = "shell"
+centre = [3, 3, 17]
+size = [30, 30, 34, 1]
+
+[[part]]
+node = "camera"
+material = "glass"
+shape = "tube"
+axis = "y"
+centre = [3, 22.5, 17]
+size = [0, 8, 9]
+
+[[part]]
+node = "sensor"
+material = "board"
+shape = "box"
+centre = [3, 12.5, 17]
+size = [24, 1, 24]
+
+[[part]]
+node = "sensor"
+material = "chip"
+shape = "box"
+centre = [3, 13.5, 17]
+size = [12, 1, 10]
+
+[[part]]
+node = "imu"
+material = "board"
+shape = "box"
+centre = [3, 0.5, 17]
+size = [10, 1, 10]
+
+[[part]]
+node = "imu"
+material = "chip"
+shape = "box"
+centre = [3, 1.5, 17]
+size = [3, 1, 3]
+
+# Not drawn: screws, posts, plugs, flat cables, inductor. Counted for mass only.
+[undrawn]
+mass_g = { value = 6, low = 3, high = 10, unit = "g", kind = "guessed", source = "engineering", spread = "tri" }
