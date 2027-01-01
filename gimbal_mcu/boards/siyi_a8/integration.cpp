@@ -159,6 +159,9 @@ void integration_poll(uint64_t now_us)
     uint8_t data[64];
     uart_read(PORT_EXTERNAL, data, sizeof(data));
     Self_Update::update_poll(now_us, data, uart_read(PORT_CAMERA, data, sizeof(data)));
+#if SIYI_A8_USB_LOADER_ENTRY
+    usb_loader_entry(now_us);
+#endif
 }
 
 #else

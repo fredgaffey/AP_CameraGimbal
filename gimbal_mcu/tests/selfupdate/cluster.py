@@ -58,7 +58,7 @@ def bundle(directory, names):
 def submit(directory, name, group, cases):
     command = ("export SELFUPDATE_PREBUILT=1 A8_MCU_IMAGE=$PWD/controller.bin; " + COMMAND + " ".join(cases))
     subprocess.run([sys.executable, "-m", "lb.submit", "--push", str(directory), "-n", name, "--kind",
-                    "gimbal-selfupdate", "--group", group, "--owner", "AP_CameraGimbal", "--priority", "20",
+                    "gimbal-selfupdate", "--group", group, "--owner", "AP_CameraGimbal", "--priority", "10",
                     "--cpu", "4000", "--mem", "3000", "--timeout", "1h", "--", "bash", "-c", command],
                    cwd=CLIENT, check=True)
 
@@ -71,7 +71,7 @@ def main(out, *wanted):
     wanted = wanted or ("all",)
     suite, sweeps = [*run.CONTROLS, *run.SCENARIOS], list(run.SWEEPS)
     names = {"all": suite + sweeps, "suite": suite, "sweeps": sweeps}.get(wanted[0], list(wanted))
-    with ProcessPoolExecutor(max_workers=4) as pool:
+    with ProcessPoolExecutor(max_workers=3) as pool:
         run.prepare_all(pool, names)
     stock = [n for n in names if n in NEED_STOCK]
     release = [n for n in names if n.startswith("release_")]

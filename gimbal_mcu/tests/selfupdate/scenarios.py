@@ -6,6 +6,8 @@ import struct
 import tempfile
 from pathlib import Path
 
+from unicorn import UC_HOOK_MEM_READ
+
 import rig
 from rig import (ACTIVATE, BEGIN, DATA, FINISH, FLASH, JOURNAL, PAGE, QUERY, READY, SLOTS, STATE, Camera, Rig,
                  Sender, installed, pack, put, replay, result, write_card)
@@ -38,17 +40,17 @@ def ready(build):
     return m, camera
 
 
-def staged(ctx, build=None):
+def staged(ctx, build=None, confirmed=0):
     """Flash with a checked image waiting for its first trial start."""
     flash = installed(ctx.old)
-    put(flash, SLOTS[1], (build or ctx.new).slot_bytes(1))
+    put(flash, SLOTS[1], (build or ctx.new).slot_bytes(1, confirmed))
     put(flash, JOURNAL, pack.record(1) + pack.record(2, candidate=1))
     return flash
 
 
 def both(ctx, **journal):
     """Old image active, new image as the confirmed previous one."""
-    flash = staged(ctx)
+    flash = staged(ctx, confirmed=2)
     put(flash, JOURNAL, pack.record(1) + pack.record(2, previous_ok=1, **journal))
     return flash
 
@@ -78,7 +80,7 @@ def updates_from_card(ctx):
         write_card(card, ctx.new)
         need(sender.run(card) == "INSTALLED", result(card))
         need(m.where == "B" and m.journal()["active"] == 1 and m.journal()["previous_ok"] == 1, m.journal())
-        need(result(card)["state"] == "installed" and len(result(card)) == 4, result(card))
+        need(result(card)["state"] == "installed" and len(result(card)) == 5, result(card))
         for _ in range(2):
             sender.sent.clear()
             need(sender.run(card) == "NOTHING_TO_DO" and set(sender.sent) == {QUERY}, "installed again", sender.sent)
@@ -345,7 +347,7 @@ def after_cut(ctx, flash, index, mode, trial_at, confirmed_at, deep):
         need(set(choices) == {OLD}, index, mode, choices)
     elif index == trial_at and mode == "after":
         need(choices[0] == NEW, index, mode, choices)
-    elif index == confirmed_at and mode == "after":
+    elif index > confirmed_at or index == confirmed_at and mode == "after":
         need(set(choices) == {(1, False)}, index, mode, choices)
     if deep:
         need(choices[-1] in (OLD, (1, False)), index, mode, "trial never ended", choices)
@@ -636,7 +638,7 @@ def card_rules(ctx):
     refuse("REJECTED", "rejected", manifest=text.replace("siyi_a8", "siyi_zr10"))
     refuse("REJECTED", "rejected", manifest=text.replace("A8GIMBAL.PKG", "../A8GIMBAL.PKG"))
     refuse("REJECTED", "rejected", manifest="")
-    refuse("REJECTED", "rejected", package=good[:-4], manifest=text)
+    refuse("INTERRUPTED", "package_incomplete", package=good[:-4], manifest=text)
     refuse("REJECTED", "rejected", package=good[:-4])       # the right hash of a truncated package
     refuse("REJECTED", "rejected", package=good[:9000] + b"\0" + good[9001:])
     need(all(entry[1] < SLOTS[0] for entry in m.log), "flash changed")
@@ -689,8 +691,287 @@ def camera_restarts(ctx):
             return data
         sender.to_camera = watch
         sender.disarmed = lambda: not checked
-        need(sender.run(card) == "INTERRUPTED" and result(card)["state"] == "trial", result(card))
+        need(sender.run(card) == "INTERRUPTED" and result(card)["state"] == "interrupted", result(card))
+        need(ACTIVATE not in sender.sent, "activated while armed")
         m.start(power_loss=True)
-        need(sender.run(card) == "INSTALLED" and sender.sent.count(BEGIN) == 2, result(card), sender.sent.count(BEGIN))
-    need(m.journal()["active"] == 1, m.journal())
+        need(m.decide() == OLD, "a trial started without the request for it")
+        # Power fails on both sides once the trial is requested. The next start confirms it.
+        m2, camera = ready(ctx.old)
+        need(camera.send(ctx.new.headers[1], ctx.new.images[1])["code"] == "OK")
+        need(camera.ask(ACTIVATE)["code"] == "OK")
+        m2.start(power_loss=True)
+        again = Sender(m2, ctx.library)
+        need(again.run(card) == "INSTALLED", result(card))
+    need(m2.journal()["active"] == 1, m2.journal())
     m.sanity()
+    m2.sanity()
+
+
+# --- Found by an independent review ------------------------------------------------
+
+def misread_once(ctx, address):
+    """One wrong bit in the first read of one word. Flash itself stays good."""
+    m = Rig(installed(ctx.old))
+    m.start()                           # through the loader, to the first stage
+    state = {"n": 0}
+    good = m.r32(address)
+
+    def read(u, _access, a, size, _value, _):
+        state["n"] += 1
+        u.mem_write(address, struct.pack("<I", good ^ (1 << 9) if state["n"] == 1 else good))
+    m.uc.hook_add(UC_HOOK_MEM_READ, read, begin=address, end=address + 3)
+    choice = m.decide()
+    need(state["n"] >= 1, "the word was never read")
+    return m, choice
+
+
+def one_misread_of_the_image(ctx):
+    """A single transient read error must not need USB."""
+    m, choice = misread_once(ctx, SLOTS[0] + PAGE + 0x4000)
+    need(choice == OLD, "one wrong read of intact flash:", choice, "ready word", hex(m.r32(STATE)))
+
+
+def one_misread_of_the_header(ctx):
+    m, choice = misread_once(ctx, SLOTS[0] + 12)
+    need(choice == OLD, "one wrong read of intact flash:", choice, "ready word", hex(m.r32(STATE)))
+
+
+def no_erase_with_motors_on(ctx):
+    """Marking a start healthy must not erase flash while the motors run."""
+    # The stage leaves room in the page, so the application never needs an erase here.
+    for used in (60, 61, 62, 63, 64, 125, 126, 127, 128):
+        flash = installed(ctx.variant("motors"), b"".join(pack.record(n + 1) for n in range(used)))
+        m = boot(flash)
+        Camera(m).until_healthy()
+        stage = [i for i, e in enumerate(m.log) if e[0] == "erase"]
+        healthy = [i for i, e in enumerate(m.log) if e[0] == "write" and e[1] % 32 == 28]
+        need(m.where == "A" and len(healthy) == 2, used, m.where, len(healthy))
+        need(not any(i > healthy[0] for i in stage), "journal page erased by the application with motors active,",
+             used, "records in use")
+
+
+def confirmed_image_can_be_updated(ctx):
+    """An image that refuses every update must not be confirmed."""
+    bad = ctx.variant("begin_broken")
+    m = boot(staged(ctx, bad))
+    camera = Camera(m)
+    camera.trial()
+    need(m.journal()["active"] == 0, "confirmed although BEGIN never works:",
+         camera.ask(BEGIN, ctx.newer.headers[0])["code"], m.journal())
+
+
+def late_hang_falls_back(ctx):
+    """A confirmed image that hangs in every run must give way to the good previous one."""
+    bad = ctx.variant("late_hang")
+    flash = installed(ctx.old)
+    put(flash, SLOTS[1], bad.slot_bytes(1))
+    put(flash, JOURNAL, pack.record(1, active=1, previous_ok=1, result=1))
+    m = boot(flash)
+    m.advance(40)
+    need(m.launches[-1] == OLD, "still on the bad image after", len(m.launches), "starts, causes", set(m.causes),
+         "journal", m.journal())
+
+
+def late_hang_is_not_confirmed_then_kept(ctx):
+    bad = ctx.variant("late_hang")
+    m = boot(staged(ctx, bad))
+    Camera(m).trial()
+    m.advance(30)
+    need(m.journal()["active"] == 0, "confirmed, then", m.causes.count("watchdog"), "watchdog resets, no fallback")
+
+
+def power_cycles_reach_the_loader_from_any_image(ctx):
+    """Also for an image that marks itself healthy as soon as it starts."""
+    flash = installed(ctx.variant("eager_broken"))
+    for _cycle in range(24):
+        m = boot(flash)
+        if m.where != "loader":
+            m.advance(0.8)
+        flash = m.image()
+        if m.where == "loader":
+            return
+    need(False, "24 cycles of 0.8 s and not in the loader; BEGIN answers",
+         Camera(m).ask(BEGIN, ctx.new.headers[1])["code"])
+
+
+def arming_after_finish_releases_the_gimbal(ctx):
+    """Arming between the check and the trial must leave a working gimbal, now and after a restart."""
+    m, _ = ready(ctx.old)
+    with tempfile.TemporaryDirectory() as card:
+        write_card(card, ctx.new)
+        sender = Sender(m, ctx.library)
+        done = []
+
+        def watch(data):
+            done.extend(r for r in rig.replies(data) if r["type"] == FINISH and r["code"] == "OK")
+            return data
+        sender.to_camera, sender.disarmed = watch, lambda: not done
+        need(sender.run(card) == "INTERRUPTED")
+        session = Camera(m).ask(QUERY)["session"]
+        m.start(power_loss=True)        # a supply dip in flight
+        m.decide()
+        need(session == 0 and not m.launches[-1][1], "armed: session still open (motors held off):", session != 0,
+             "- next start is a trial with motors off:", m.launches[-1])
+
+
+def last_attempt_result_is_true(ctx):
+    """The card must not say 'gave up' when the image is installed afterwards."""
+    m, _ = ready(ctx.old)
+    with tempfile.TemporaryDirectory() as card:
+        write_card(card, ctx.new)
+        sender = Sender(m, ctx.library)
+        done = []
+
+        def watch(data):
+            done.extend(r for r in rig.replies(data) if r["type"] == FINISH and r["code"] == "OK")
+            return data
+        sender.to_camera = watch
+        for _ in range(3):
+            done.clear()
+            sender.disarmed = lambda: not done
+            sender.run(card)
+        sender.disarmed = lambda: True
+        sender.run(card)
+        m.start(power_loss=True)
+        sender.run(card)
+        sender.run(card)
+        need((result(card)["state"] == "installed") == (m.where == "B"), result(card), "but runs", m.where)
+
+
+def camera_cut_inside_a_block(ctx):
+    """The camera loses power inside a block. Its next start must find the gimbal and finish."""
+    m, camera = ready(ctx.old)
+    header, data = ctx.new.headers[1], ctx.new.images[1]
+    camera.ask(BEGIN, header)
+    blocks = camera.blocks(header, data)
+    camera.ask(DATA, blocks[0])
+    camera.raw(rig.frame(DATA, blocks[1], 9)[:40], 0.05)
+    m.advance(20)
+    with tempfile.TemporaryDirectory() as card:
+        write_card(card, ctx.new)
+        outcome = Sender(m, ctx.library).run(card)
+        need(outcome == "INSTALLED", "20 s later the sender reports", outcome, "while the image still runs in",
+             m.where)
+
+
+class Worn(Rig):
+    """The journal pages no longer program or erase. The rest of flash is good."""
+
+    def _flash_write(self, u, access, a, size, value, _):
+        self.flash_refuses = JOURNAL <= a < SLOTS[0]
+        super()._flash_write(u, access, a, size, value, _)
+
+    def _erase(self):
+        self.flash_refuses = JOURNAL <= self.r32(0x40022014) < SLOTS[0]
+        super()._erase()
+
+
+def crash_with_worn_journal_reaches_usb(ctx):
+    """Worn journal pages and an image that crashes: the unit must still be recoverable over USB."""
+    m = Worn(installed(ctx.variant("crash")))
+    m.start()
+    need(m.advance(40) == "loader", "restarted", len(m.launches), "times, the crash count is never kept, ready word",
+         hex(m.r32(STATE)))
+
+
+def lost_journal_keeps_the_confirmed_image(ctx):
+    """Both journal pages bad: must not run the image that failed before without a trial."""
+    bad = ctx.variant("sick")
+    flash = installed(ctx.old)
+    put(flash, SLOTS[0], bad.slot_bytes(0))
+    put(flash, SLOTS[1], ctx.new.slot_bytes(1, confirmed=2))
+    put(flash, JOURNAL, b"\0" * 2 * PAGE)
+    choice, _, _ = decide(flash)
+    need(choice == (1, False), "chose the rejected image in slot A, not as a trial:", choice)
+
+
+def package_copied_again_is_installed(ctx):
+    """A card pulled during the copy has a short package. Copying it again must work."""
+    m, _ = ready(ctx.old)
+    good = ctx.new.package()
+    with tempfile.TemporaryDirectory() as card:
+        write_card(card, ctx.new, package=good[:20000], manifest=pack.manifest(good))
+        first = Sender(m, ctx.library).run(card)
+        write_card(card, ctx.new)
+        second = Sender(m, ctx.library).run(card)
+        need(second == "INSTALLED", "short copy:", first, "- complete copy:", second, result(card))
+
+
+def card_moved_to_a_second_gimbal_installs(ctx):
+    with tempfile.TemporaryDirectory() as card:
+        write_card(card, ctx.new)
+        outcomes = []
+        for _ in range(2):
+            m, _ = ready(ctx.old)
+            m.unit = 1 + len(outcomes)
+            m.w32(0x1FFFF7F0, m.unit)
+            outcomes.append(Sender(m, ctx.library).run(card))
+        need(outcomes == ["INSTALLED"] * 2, outcomes, "second gimbal still runs", m.where)
+
+
+def two_senders(ctx):
+    """A second sender with another package must not mix images."""
+    m, camera = ready(ctx.old)
+    a, b = ctx.new, ctx.newer
+    camera.ask(BEGIN, a.headers[1])
+    for block in camera.blocks(a.headers[1], a.images[1])[:20]:
+        camera.ask(DATA, block)
+    camera.ask(BEGIN, b.headers[1])
+    for block in camera.blocks(a.headers[1], a.images[1])[20:22]:
+        need(camera.ask(DATA, block)["code"] == "NO_SESSION")
+    need(camera.send(b.headers[1], b.images[1])["code"] == "OK")
+    camera.ask(ACTIVATE)
+    need(camera.trial()["build"] == b.id)
+    m.sanity()
+
+
+def one_misread_of_the_journal(ctx):
+    """Believing an older record would run an image that was replaced."""
+    m = Rig(both(ctx, active=1))
+    m.start()
+    address, state = JOURNAL + 32 + 8, {"n": 0}
+    good = m.r32(address)
+
+    def read(u, _access, _a, _size, _value, _):
+        state["n"] += 1
+        u.mem_write(address, struct.pack("<I", good ^ 1 if state["n"] == 1 else good))
+    m.uc.hook_add(UC_HOOK_MEM_READ, read, begin=address, end=address + 3)
+    need(m.decide() == (1, False) and state["n"] > 1, m.launches)
+
+
+def fallback_after_eight_unfinished_starts(ctx):
+    flash, choices = both(ctx), []
+    for _ in range(9):
+        choice, flash, m = decide(flash)
+        choices.append(choice)
+    need(choices == [OLD] * 8 + [(1, False)], choices)
+    need(flash[SLOTS[0] + 136 - FLASH:][:4] != b"\xff" * 4, "the failed image is not marked")
+    flash = bytearray(flash)
+    put(flash, JOURNAL, b"\0" * 2 * PAGE)          # the marks still name the right image
+    need(decide(flash)[0] == (1, False), "the failed image came back with the journal lost")
+
+
+def checked_image_waits_for_the_request(ctx):
+    """The camera dies after the check. The gimbal is released and keeps its image."""
+    m, camera = ready(ctx.old)
+    need(camera.send(ctx.new.headers[1], ctx.new.images[1])["code"] == "OK")
+    m.advance(1.5)
+    need(camera.ask(QUERY)["session"] == 0, "the session never ends")
+    need(camera.ask(ACTIVATE)["code"] == "NO_SESSION")
+    m.start(power_loss=True)
+    need(m.decide() == OLD, m.launches)
+    m.sanity()
+
+
+def long_run_forgives_crashes(ctx):
+    for motors in (False, True):
+        build = ctx.variant("motors") if motors else ctx.old
+        flash = installed(build, b"".join(pack.record(n + 1, failures=2) for n in range(60)))
+        m = boot(flash)
+        Camera(m).until_healthy()
+        need(m.journal()["failures"] == 2, "forgiven too early")
+        writes = len(m.log)
+        m.advance(2)
+        need(m.journal()["failures"] == 0 and not m.causes, m.journal())
+        need(not any(e[0] == "erase" for e in m.log[writes:]), "erased a page")
+

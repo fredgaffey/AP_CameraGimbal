@@ -54,9 +54,15 @@ def slot_header(image, slot, build, version, **change):
 
 
 def record(sequence=1, active=0, candidate=NO_SLOT, previous_ok=0, result=0, starts=0, crashes=0,
-           unfinished=0, rejected=bytes(8)):
+           unfinished=0, failures=0, rejected=bytes(8)):
     return with_crc(struct.pack("<II8B8sI", 0x314E524A, sequence, active, candidate, previous_ok, result,
-                                starts, crashes, unfinished, 0, rejected, ~sequence & 0xFFFFFFFF))
+                                starts, crashes, unfinished, failures, rejected, ~sequence & 0xFFFFFFFF))
+
+
+def header_page(header, confirmed=0):
+    """The first page of a slot. A confirmed image carries the journal sequence of that moment."""
+    mark = struct.pack("<II", confirmed, ~confirmed & 0xFFFFFFFF) if confirmed else b""
+    return (header + mark).ljust(PAGE, b"\xff")
 
 
 def usb_image(stage, image, build, version):
@@ -64,7 +70,7 @@ def usb_image(stage, image, build, version):
     if len(stage) > STAGE_SIZE or stage[0x200:0x204] != b"\x2e\x73\0\0":
         raise ValueError("bad first stage")
     return (stage.ljust(STAGE_SIZE, b"\xff") + record().ljust(2 * PAGE, b"\xff") +
-            slot_header(image, 0, build, version).ljust(PAGE, b"\xff") + image)
+            header_page(slot_header(image, 0, build, version), 1) + image)
 
 
 def package(images, version):

@@ -40,6 +40,11 @@ constexpr uint32_t HEADER_MAGIC = 0x31544C53;  // "SLT1"
 constexpr uint32_t BOARD_A8_V3 = 0x334D3841;   // "A8M3"
 constexpr uint32_t STAGE_INTERFACE = 1;
 
+// Words after the header in the slot's first page, each programmed once. They let the first
+// stage choose well if both journal pages are lost.
+constexpr uint32_t MARK_CONFIRMED = 128;  // offset of the journal sequence at confirmation, then ~sequence
+constexpr uint32_t MARK_FAILED = 136;     // offset of a word that is not blank once a confirmed image failed
+
 // Package file: this header, then for each slot a Slot_Header and its image.
 struct Package_Header {
     uint32_t magic;
@@ -89,8 +94,9 @@ struct Status {
     uint8_t stage_interface;
     uint8_t reserved[2];
     char version[20];
+    uint32_t unit;               // CRC-32 of the processor's unique ID
 };
-static_assert(sizeof(Status) == 52, "");
+static_assert(sizeof(Status) == 56, "");
 
 inline uint32_t crc32(const void *data, size_t length, uint32_t crc = 0)
 {

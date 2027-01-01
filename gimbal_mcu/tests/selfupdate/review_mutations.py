@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[3]
 STAGE, STORE, RECEIVER, SENDER = (f"selfupdate/{n}.cpp" for n in ("stage", "store", "receiver", "camera_sender"))
 M = {
     "stage_trial_starts_4": (STAGE, "TRIAL_STARTS = 3", "TRIAL_STARTS = 4"),
-    "stage_fallback_crashes_4": (STAGE, "FALLBACK_CRASHES = 3", "FALLBACK_CRASHES = 4"),
+    "stage_fallback_failures_4": (STAGE, "FALLBACK_FAILURES = 3", "FALLBACK_FAILURES = 4"),
     "stage_fallback_unfinished_9": (STAGE, "FALLBACK_UNFINISHED = 8", "FALLBACK_UNFINISHED = 9"),
     "stage_loader_crashes_9": (STAGE, "LOADER_CRASHES = 8", "LOADER_CRASHES = 9"),
     "stage_loader_unfinished_17": (STAGE, "LOADER_UNFINISHED = 16", "LOADER_UNFINISHED = 17"),
@@ -24,14 +24,19 @@ M = {
     "stage_watchdog_needs_flag": (STAGE, "causes == 0 || (causes & RESET_BY_WATCHDOG) != 0", "(causes & RESET_BY_WATCHDOG) != 0"),
     "stage_ending_not_cleared": (STAGE, "    reg32(ENDING_ADDRESS) = 0;\n", ""),
     "stage_cookie_check_ignored": (STAGE, " && h.cookie_check == ~COOKIE", ""),
-    "stage_fallback_keeps_crashes": (STAGE, "        s.crashes = 0;\n        usable", "        usable"),
+    "stage_fallback_keeps_crashes": (STAGE, "        s.crashes = 0;\n        s.failures = 0;", "        s.failures = 0;"),
+    "stage_fallback_keeps_failures": (STAGE, "        s.failures = 0;\n        usable", "        usable"),
+    "stage_fallback_not_marked": (STAGE, "            slot_mark_failed(failed);", "            (void)failed;"),
+    "stage_uncounted_ignored": (STAGE, "|| uncounted >= LOADER_CRASHES ", ""),
+    "stage_trial_crash_counted": (STAGE, "if (crashed && s.candidate == NO_SLOT) {", "if (crashed) {"),
+    "stage_reserve_0": (STAGE, "RESERVE = 4;", "RESERVE = 0;"),
     "stage_always_warm": (STAGE, "h.warm = warm;", "h.warm = warm || true;"),
-    "stage_uncounted_confirmed_refused": (STAGE, "        journal_write(s);  // an", "        if (!journal_write(s)) { factory_loader(); }  // an"),
-    "stage_no_lost_journal_choice": (STAGE, "s.active = slot_valid(0, feed) ? 0 : 1;", "s.active = 0;"),
+    "stage_uncounted_confirmed_refused": (STAGE, "            h.uncounted = uncounted;", "            factory_loader();"),
+    "stage_no_lost_journal_choice": (STAGE, "s.active = known ? s.active : 0;", "known = true;\n        s.active = 0;"),
     "stage_interrupts_on": (STAGE, '        "cpsid i\\n"\n        "ldr r0', '        "cpsie i\\n"\n        "ldr r0'),
     "stage_image_not_checked_again_on_fallback": (STAGE, "s.previous_ok && slot_valid(1 - s.active, feed)", "s.previous_ok"),
     "store_used_record_overwritten": (STORE, "if (blank(record_at(index), sizeof(Record)) &&\n            flash_write", "if (flash_write"),
-    "store_equal_sequence_last_wins": (STORE, "record.sequence > best.sequence", "record.sequence >= best.sequence"),
+    "store_equal_sequence_last_wins": (STORE, "(found == TOTAL || record.sequence > best.sequence)) {\n            best", "(found == TOTAL || record.sequence >= best.sequence)) {\n            best"),
     "store_no_inverse": (STORE, "record.inverse == ~record.sequence &&", ""),
     "store_active_range": (STORE, " && s.active < SLOT_COUNT &&", " &&"),
     "store_candidate_range": (STORE, "(s.candidate == NO_SLOT || s.candidate == 1 - s.active) &&", ""),
@@ -51,24 +56,30 @@ M = {
     "receiver_previous_stays_ok": (RECEIVER, "    s.previous_ok = 0;\n", ""),
     "receiver_retire_failure_ignored": (RECEIVER, "    if (!record_state(s)) {\n        return Code::FLASH_FAILED;\n    }\n    flash_open", "    record_state(s);\n    flash_open"),
     "receiver_confirm_without_previous": (RECEIVER, "    s.previous_ok = 1;\n", ""),
-    "receiver_confirm_keeps_counts": (RECEIVER, "    s.starts = s.crashes = s.unfinished = 0;\n", ""),
+    "receiver_confirm_keeps_counts": (RECEIVER, "    s.starts = s.crashes = s.unfinished = s.failures = 0;\n", ""),
     "receiver_confirm_failure_ignored": (RECEIVER, "        restart();  // trying", "        // trying"),
-    "receiver_no_session_timeout": (RECEIVER, "phase == Phase::RECEIVING && now - last_frame > SESSION_TIMEOUT_US", "false && now - last_frame > SESSION_TIMEOUT_US"),
+    "receiver_no_session_timeout": (RECEIVER, "phase != Phase::IDLE && reset_at == 0 && now - last_frame > SESSION_TIMEOUT_US", "false && now - last_frame > SESSION_TIMEOUT_US"),
     "receiver_no_feed_before_begin_erase": (RECEIVER, "    Siyi_A8::watchdog_feed();  // one", "    // one"),
     "receiver_no_feed_before_page_erase": (RECEIVER, "        Siyi_A8::watchdog_feed();\n    }\n    if ((address", "    }\n    if ((address"),
     "receiver_trial_allows_motors": (RECEIVER, "return trial || phase != Phase::IDLE;", "return phase != Phase::IDLE;"),
     "receiver_session_allows_motors": (RECEIVER, "return trial || phase != Phase::IDLE;", "return trial;"),
     "receiver_motors_not_held": (RECEIVER, "    if (update_holds_motors()) {\n        Siyi_A8::motor_off();\n    }\n", ""),
-    "receiver_abort_drops_ready": (RECEIVER, "if (phase != Phase::READY) {\n            stop_session();", "if (true) {\n            stop_session();"),
-    "receiver_heard_before_healthy": (RECEIVER, "heard_while_healthy || healthy;", "true;"),
+    "receiver_abort_ignored_when_ready": (RECEIVER, "        if (reset_at == 0) {\n            stop_session();", "        if (phase != Phase::READY) {\n            stop_session();"),
+    "receiver_abort_after_activate": (RECEIVER, "        if (reset_at == 0) {\n            stop_session();", "        if (true) {\n            stop_session();"),
+    "receiver_forgives_at_once": (RECEIVER, "now - healthy_since >= STABLE_US", "true"),
+    "receiver_erase_allowed_ignored": (RECEIVER, "journal_write(s, 0, erase_allowed)", "journal_write(s, 0, true)"),
+    "receiver_mark_early": (RECEIVER, "if (time_us() < HEALTHY_EARLIEST_US) {", "if (false) {"),
+    "receiver_slot_not_marked": (RECEIVER, "    slot_mark_confirmed(own_slot());\n", ""),
+    "receiver_heard_before_healthy": (RECEIVER, "updatable = updatable || healthy;", "updatable = true;"),
     "receiver_no_handoff_is_confirmed": (RECEIVER, "return !journal_read(s) || s.active != own_slot();", "return false && !journal_read(s);"),
     "receiver_old_supply_reading": (RECEIVER, " && now - adc.time_us < 200000", " && now != 0"),
-    "receiver_gate_begin_only": (RECEIVER, "    if (allowed != Code::OK) {", "    if (allowed != Code::OK && type == BEGIN) {"),
-    "receiver_activate_not_gated": (RECEIVER, "    if (allowed != Code::OK) {", "    if (allowed != Code::OK && type != ACTIVATE) {"),
+    "receiver_gate_begin_only": (RECEIVER, "    if (allowed != Code::OK) {\n        return allowed;\n    }\n    switch", "    if (false) {\n        return allowed;\n    }\n    switch"),
+    "receiver_activate_not_gated": (RECEIVER, "    if (allowed != Code::OK) {\n        return allowed;\n    }\n    switch", "    if (allowed != Code::OK && type != ACTIVATE) {\n        return allowed;\n    }\n    switch"),
+    "receiver_begin_not_gated": (RECEIVER, "    if (allowed != Code::OK) {\n        return allowed;\n    }\n    if (phase", "    if (false) {\n        return allowed;\n    }\n    if (phase"),
     "receiver_restart_motors_on": (RECEIVER, "{\n    Siyi_A8::motor_off();\n    Siyi_A8::heater_output_kill();", "{"),
     "receiver_healthy_ignores_slot": (RECEIVER, " || s.active != own_slot() || s.unfinished == 0", " || s.unfinished == 0"),
     "sender_armed_during_transfer": (SENDER, "        if (!link.vehicle_disarmed(link.context)) {\n            message", "        if (false) {\n            message"),
-    "sender_activates_while_armed": (SENDER, "    if (!link.vehicle_disarmed(link.context)) {\n        return Outcome::INTERRUPTED;", "    if (false) {\n        return Outcome::INTERRUPTED;"),
+    "sender_activates_while_armed": (SENDER, "    if (!link.vehicle_disarmed(link.context)) {\n        Status ignored;", "    if (false) {\n        Status ignored;"),
     "sender_no_read_back": (SENDER, "return synced && read_file(path, text.size(), back) && back.size() == text.size() &&\n           memcmp(back.data(), text.data(), text.size()) == 0;", "return synced;"),
     "sender_no_image_hash": (SENDER, "        if (!same_bytes(digest, header.sha256, sizeof(digest))) {", "        if (false) {"),
     "sender_builds_may_differ": (SENDER, " && same_bytes(package.header[0].build, package.header[1].build, BUILD_ID)", ""),
@@ -87,7 +98,7 @@ def one(out, name):
     text = path.read_text()
     assert text.count(old) == 1, f"{name}: found {text.count(old)} times"
     path.write_text(text.replace(old, new))
-    prepare = "with ProcessPoolExecutor(max_workers=4) as pool:\n    run.prepare_all(pool, names)\n"
+    prepare = "with ProcessPoolExecutor(max_workers=3) as pool:\n    run.prepare_all(pool, names)\n"
     if file in (STAGE, SENDER):         # the slots stay as they are, so take the builds run.py made
         work = tree / "build/selfupdate_test/normal"
         shutil.copytree(ROOT / "build/selfupdate_test/normal", work)
@@ -116,7 +127,7 @@ def one(out, name):
     (tree / "bundle/cases").write_text(" ".join(cases))
     done = subprocess.run(["python3", "-m", "lb.submit", "--push", str(tree / "bundle"), "-n", "gsu-mutant-" + name.replace("_", "-"),
                            "--kind", "gimbal-selfupdate-mutant", "--group", "gsu-review-mutants", "--owner",
-                           "AP_CameraGimbal", "--priority", "20", "--cpu", "4000", "--mem", "3000", "--timeout", "1h",
+                           "AP_CameraGimbal", "--priority", "10", "--cpu", "4000", "--mem", "3000", "--timeout", "1h",
                            "--", "bash", "-c", command], cwd=Path.home() / "random_stuff/load_balancer",
                           capture_output=True, text=True)
     print(f"{name}: {'submitted' if done.returncode == 0 else (done.stdout + done.stderr)[-300:]}", flush=True)

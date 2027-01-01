@@ -68,12 +68,16 @@ bool read_fields(const std::string &path, Fields &fields)
 }
 
 // Replaced as a whole, so a power cut leaves the old or the new file. Read back.
-bool write_result(const std::string &card, const std::string &sha, const char *state, int attempts,
+bool write_result(const std::string &card, const std::string &gimbal, const std::string &sha, const char *state, int attempts,
                   const std::string &message)
 {
     const std::string path = card + "/" + RESULT, temporary = card + "/A8GIMBAL_RESULT.TMP";
-    const std::string text = "package_sha256=" + sha + "\nstate=" + state +
+    const std::string text = "gimbal=" + gimbal + "\npackage_sha256=" + sha + "\nstate=" + state +
                              "\nattempts=" + std::to_string(attempts) + "\nmessage=" + message + "\n";
+    std::vector<uint8_t> back;
+    if (read_file(path, text.size(), back) && std::string(back.begin(), back.end()) == text) {
+        return true;  // unchanged, so spare the card
+    }
     const int file = open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (file < 0) {
         return false;
@@ -89,7 +93,6 @@ bool write_result(const std::string &card, const std::string &sha, const char *s
     }
     const bool synced = fsync(directory) == 0;
     close(directory);
-    std::vector<uint8_t> back;
     return synced && read_file(path, text.size(), back) && back.size() == text.size() &&
            memcmp(back.data(), text.data(), text.size()) == 0;
 }
@@ -195,12 +198,33 @@ const char *explain(Code code)
     }
 }
 
-// Queries until a running trial has ended. The queries also let the trial succeed.
+// Asks for the image that already runs. The gimbal refuses, but that takes the request
+// through its update path, and only a trial image that answers so is confirmed.
+void probe(const Link &link, const Status &status)
+{
+    Slot_Header header{};
+    header.magic = HEADER_MAGIC;
+    header.board = BOARD_A8_V3;
+    header.link_address = slot_image(status.slot == 0 ? 1 : 0);
+    header.image_size = IMAGE_MIN;
+    header.stage_interface = STAGE_INTERFACE;
+    memcpy(header.build, status.build, BUILD_ID);
+    header.crc = crc32(&header, offsetof(Slot_Header, crc));
+    Status ignored;
+    ask(link, BEGIN, &header, sizeof(header), ignored);
+}
+
+// Queries until a running trial has ended.
 bool wait_for_trial(const Link &link, Status &status)
 {
     for (uint32_t second = 0; second < TRIAL_WAIT_S; second++) {
-        if (ask(link, QUERY, nullptr, 0, status) && status.trial == 0) {
-            return true;
+        if (ask(link, QUERY, nullptr, 0, status)) {
+            if (status.trial == 0) {
+                return true;
+            }
+            if (status.healthy != 0) {
+                probe(link, status);
+            }
         }
         link.wait(link.context, 1000);
     }
@@ -297,23 +321,30 @@ Outcome update_from_card(const char *card_directory, const Link &link)
                              sha.size() == 64 && !name.empty() && name[0] != '.' &&
                              name.find('/') == std::string::npos;
 
-    // A result that cannot be read counts as used up. Deleting the file starts again.
+    char gimbal[9] = "unknown";
+    if (answered) {
+        snprintf(gimbal, sizeof(gimbal), "%08x", static_cast<unsigned>(status.unit));
+    }
+
+    // A result counts for one package on one gimbal. One that cannot be read counts as used up. Deleting the file starts again.
     int attempts = 0;
     const std::string result_path = card + "/" + RESULT;
     if (access(result_path.c_str(), F_OK) == 0) {
         if (!read_fields(result_path, previous)) {
             return Outcome::NOTHING_TO_DO;
         }
-        if (previous["package_sha256"] == sha) {
+        if (previous["package_sha256"] == sha && (!answered || previous["gimbal"] == gimbal)) {
             const std::string &state = previous["state"];
             attempts = atoi(previous["attempts"].c_str());
-            if ((state != "sending" && state != "trial" && state != "interrupted") || attempts < 0) {
+            const bool open = state == "sending" || state == "trial" || state == "interrupted" ||
+                              state == "gave_up" || state == "package_incomplete";
+            if (!open || attempts < 0) {
                 return Outcome::NOTHING_TO_DO;
             }
         }
     }
     const auto finish = [&](Outcome outcome, const char *state, const std::string &message) {
-        return write_result(card, sha, state, attempts, message) ? outcome : Outcome::CARD_NOT_WRITABLE;
+        return write_result(card, gimbal, sha, state, attempts, message) ? outcome : Outcome::CARD_NOT_WRITABLE;
     };
     if (!manifest_ok) {
         return finish(Outcome::REJECTED, "rejected", "the manifest is not valid");
@@ -321,7 +352,9 @@ Outcome update_from_card(const char *card_directory, const Link &link)
     std::vector<uint8_t> data;
     Package package;
     if (!read_file(card + "/" + name, PACKAGE_MAX, data) || digest_of(data) != sha) {
-        return finish(Outcome::REJECTED, "rejected", "the package is missing or its SHA-256 differs");
+        // Not final: copying the package to the card again may complete it.
+        return finish(Outcome::INTERRUPTED, "package_incomplete",
+                      "the package is missing or its SHA-256 differs, so copy it again");
     }
     if (!open_package(data, package)) {
         return finish(Outcome::REJECTED, "rejected", "the package is not a valid A8 gimbal package");
@@ -361,7 +394,7 @@ Outcome update_from_card(const char *card_directory, const Link &link)
                       "not started: the vehicle must be disarmed and the gimbal healthy");
     }
     attempts++;
-    if (!write_result(card, sha, "sending", attempts, "do not remove power")) {
+    if (!write_result(card, gimbal, sha, "sending", attempts, "do not remove power")) {
         return Outcome::CARD_NOT_WRITABLE;
     }
     const uint32_t spare = 1 - status.slot;
@@ -373,11 +406,13 @@ Outcome update_from_card(const char *card_directory, const Link &link)
         return sent == Sent::REFUSED ? finish(Outcome::REJECTED, "rejected", message)
                                      : finish(Outcome::INTERRUPTED, "interrupted", message);
     }
-    if (!write_result(card, sha, "trial", attempts, "the gimbal is testing the new image")) {
-        return Outcome::CARD_NOT_WRITABLE;
-    }
     if (!link.vehicle_disarmed(link.context)) {
-        return Outcome::INTERRUPTED;  // the trial starts at the next power-up
+        Status ignored;
+        ask(link, ABORT, nullptr, 0, ignored);  // frees the gimbal at once. Nothing was activated
+        return finish(Outcome::INTERRUPTED, "interrupted", "stopped because the vehicle is not disarmed");
+    }
+    if (!write_result(card, gimbal, sha, "trial", attempts, "the gimbal is testing the new image")) {
+        return Outcome::CARD_NOT_WRITABLE;
     }
     ask(link, ACTIVATE, nullptr, 0, status);
     link.wait(link.context, 1000);

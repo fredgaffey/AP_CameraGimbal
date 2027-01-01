@@ -84,17 +84,23 @@ code that the loader jumps to.
 * Counts a start in the journal before it jumps. A trial image that cannot be counted is not started.
 * Gives a trial image three starts of any kind, then returns to the active image for good.
 * Falls back from a confirmed image to the previous one after 3 crashes or 8 unfinished starts. A crash
-  needs evidence: a recorded fault or a watchdog reset.
+  needs evidence: a recorded fault or a watchdog reset. Crashes after the image was healthy count too.
+  Ten good minutes in one run clear the count.
+* Reads an image or header up to three times before it calls it damaged.
 * Clears the ready word before it enters the loader, so a transfer that is cut off can be repeated.
-* Enters the factory loader only if no image is usable, or after 8 crashes or 16 unfinished starts.
-  Sixteen short power cycles therefore always reach the loader, whatever the application does.
+* Enters the factory loader only if no image is usable, or after 8 early crashes or 16 unfinished
+  starts. A start shorter than 4 seconds is always unfinished, so sixteen of them reach the loader.
 * Ignores data bus faults while it reads flash, in case a half-written word raises one.
 
 **Journal**
 
 * Each 32-byte record holds the complete state, a sequence number and a CRC. The CRC is written last.
 * The valid record with the highest number wins. Only the page without that record is ever erased.
-* With no valid record, the stage starts a valid slot, A first.
+* The stage leaves 4 free records in the page. The application's healthy mark never erases a page while
+  the motors run.
+* If the journal cannot be written, crashes are counted in RAM, and 8 of them still reach the loader.
+* With no valid record, the stage starts the valid slot that was confirmed last. Marks after each slot's
+  header record the confirmation and a later failure. An image marked as failed is not started.
 
 **Receiver in the application**
 
@@ -103,21 +109,27 @@ code that the loader jumps to.
 * Accepts one 128-byte block at a time, each with a CRC-32, in order. A repeated block is acknowledged
   and not written again.
 * Writes the slot header only after the whole image in flash matches its SHA-256.
-* Refuses the running build and the last rejected build.
+* Refuses the running build and the last rejected build. It accepts any other build, also an older one.
+* Makes the next start a trial only when the camera asks for it after the check. Arming, a lost camera or
+  a restart before that ends the session and keeps the running image.
+* Drops an incomplete frame after 50 ms of silence.
 * Never requests the factory loader, because the loader cannot be served over UART5.
 
 **Trial**
 
 * Motors stay off until the image is confirmed.
-* Confirmation needs the board supervisor's healthy state, ten more seconds, and a status query from the
-  camera. The query proves that the new image can itself be updated.
+* Confirmation needs the board supervisor's healthy state, ten more seconds, and an update request from the
+  camera that names the running build. The image must recognize and refuse it. That exercises the link and
+  the header check of the new image, but not its flash writes.
 * An unconfirmed trial resets itself after 120 seconds, which uses up one start.
 
 **Camera sender**
 
 * Acts only on `A8GIMBAL.TXT`, which names the package, its SHA-256 and `install=yes`.
 * Writes `A8GIMBAL_RESULT.TXT` before sending. If that cannot be written and read back, it does not send.
-* Allows three attempts for a package. A final result for a package is never retried.
+* Allows three attempts for a package on one gimbal. A final result is never retried, but the same card
+  can update another gimbal. After the last attempt it still records what the gimbal runs.
+* Treats a damaged or missing package as incomplete. Copying it to the card again is enough.
 * Sends only while the vehicle is disarmed.
 
 **USB installs**
@@ -148,6 +160,7 @@ All cases and controls pass in Unicorn. Every start goes through the original lo
 | Images that crash, hang, never become healthy or never hear the camera | Rolled back after three starts, and not installed again |
 | Damaged, short, repeated and early blocks, and a link that loses or damages about one message in ten | Nothing wrong was written. The update completed |
 | Stock installed over USB on top of an update, then the replacement again | Worked. Loader and saved pages unchanged |
+| One wrong read of the image, header or journal; lost or worn journal; late hangs; arming after the check | Handled as the rules say. These cases came from an independent review |
 | Controls with one safety rule removed | Each made its test fail for the expected reason |
 
 Most cases use a build with shorter waits. An update from a card was also run with the real times.
@@ -172,8 +185,13 @@ processes.
 | Application code that erases the first stage by mistake | SWD |
 | A careless host overwrites a finished USB image before a restart, and power fails | SWD |
 
-Motors stay off during a trial, so the trial says nothing about motor control. SHA-256 detects damage,
-not a forged package: anyone who can write the card can install firmware.
+Motors stay off during a trial, so the trial says nothing about motor control.
+
+## Security
+
+* **Anyone who can write the card can install firmware.** SHA-256 detects damage, not a forged package.
+  Packages are not signed.
+* **Downgrades are accepted.** An older package installs like a newer one, including one with known defects.
 
 ## Only hardware can confirm
 
@@ -191,8 +209,9 @@ not a forged package: anyone who can write the card can install firmware.
 Use option (b) for later updates, but not for the first image. Prove the plain build on a bench unit first,
 then the first stage with SWD at hand. Until then, update over USB.
 
-Against USB updates of the plain build, it is safer in one way: the running image is never overwritten,
-and a bad image is replaced without USB. It costs one more piece of code that every start depends on.
+Card updates are not safer than USB in general. They are safer only if power is lost during a transfer,
+because the running image is never overwritten. Against that, every start depends on one more piece of
+code, and anyone who can write the card can change the firmware.
 
 ## Run it
 

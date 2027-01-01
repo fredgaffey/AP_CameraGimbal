@@ -34,6 +34,14 @@ VARIANTS = {
     "sick": [(MAIN, "HEALTHY_US = 300000;", "HEALTHY_US = 4000000000;")],
     "deaf": [("boards/siyi_a8/integration.cpp", "update_poll(now_us, data, uart_read(PORT_CAMERA, data, sizeof(data)))",
               "update_poll(now_us, data, 0)")],
+    # The next three pass as healthy. begin_broken refuses every update, late_hang stops with interrupts
+    # off 1.5 s after its start, and eager_broken calls itself healthy at once and refuses updates.
+    "begin_broken": [(RECEIVER, "    if (!header_ok(header, spare_slot())) {", "    if (true) {")],
+    "late_hang": [(MAIN, "        main_passes = main_passes + 1;\n", "        main_passes = main_passes + 1;\n"
+                   "        if (time_us() > 1500000) {\n            __asm volatile(\"cpsid i\");\n"
+                   "            for (;;) {\n            }\n        }\n")],
+    "eager_broken": [(MAIN, "    clock_init();\n", "    boot_guard_mark_healthy(false);\n    clock_init();\n"),
+                     (RECEIVER, "    if (!header_ok(header, spare_slot())) {", "    if (true) {")],
     "motors": [("boards/siyi_a8/motor.cpp", "{\n    return false;\n}", "{\n    return true;\n}")],
 }
 
@@ -97,7 +105,14 @@ SCENARIOS = {name: (getattr(scenarios, name), {}) for name in (
     "crash_rolls_back hang_rolls_back sick_image_rolls_back deaf_image_rolls_back hang_with_watchdog_fed "
     "crash_after_confirmation short_power_cycles_reach_the_loader cut_then_update "
     "damaged_journal damaged_images flash_that_refuses handoff_state usb_routes loader_refuses_slot_image "
-    "second_transfer_before_restart card_rules silent_gimbal camera_restarts").split()}
+    "second_transfer_before_restart card_rules silent_gimbal camera_restarts "
+    "one_misread_of_the_image one_misread_of_the_header no_erase_with_motors_on "
+    "confirmed_image_can_be_updated late_hang_falls_back late_hang_is_not_confirmed_then_kept "
+    "power_cycles_reach_the_loader_from_any_image arming_after_finish_releases_the_gimbal "
+    "last_attempt_result_is_true camera_cut_inside_a_block crash_with_worn_journal_reaches_usb "
+    "lost_journal_keeps_the_confirmed_image package_copied_again_is_installed "
+    "card_moved_to_a_second_gimbal_installs two_senders one_misread_of_the_journal "
+    "fallback_after_eight_unfinished_starts checked_image_waits_for_the_request long_run_forgives_crashes ").split()}
 SCENARIOS |= {f"cuts_while_deciding_{n}": (scenarios.cuts_while_deciding, dict(used=n)) for n in (1, 64, 128)}
 SCENARIOS |= {f"power_cuts_{n}": (scenarios.power_cuts, dict(share=n, shares=SHARDS)) for n in range(SHARDS)}
 
@@ -116,7 +131,7 @@ CONTROLS = {
     "trial_not_counted": ("crash_rolls_back", ["old", "new", "crash"], [
         (STAGE, "            s.starts++;", "")]),
     "uncounted_trial_runs": ("flash_that_refuses", ["old", "new"], [
-        (STAGE, "if (journal_write(s)) {\n                launch", "if (journal_write(s) || true) {\n                launch")]),
+        (STAGE, "if (journal_write(s, RESERVE, true)) {\n                launch", "if (journal_write(s, RESERVE, true) || true) {\n                launch")]),
     "no_fallback": ("crash_after_confirmation", ["old", "crash"], [
         (STAGE, "if ((failing || !usable) && s.previous_ok", "if ((failing || !usable) && false && s.previous_ok")]),
     "no_motor_gate": ("motors_block_updates", ["old", "new", "motors"], [
@@ -126,7 +141,7 @@ CONTROLS = {
     "stuck_flash_waits_each_time": ("flash_that_refuses", ["old", "new"], [
         (STORE, "    if (flash_busy()) {\n        return false;\n    }\n", "    flash_wait();\n")]),
     "crash_without_evidence": ("power_dips_are_not_crashes", ["old", "new"], [
-        (STAGE, "if (crashed &&", "if ((crashed || warm) &&")]),
+        (STAGE, "if (crashed && s.candidate", "if (warm && s.candidate")]),
     "no_health_gate": ("refusals", ["old", "new"], [
         (RECEIVER, "if (trial || !healthy) {", "if (false) {")]),
     "no_offset_check": ("block_rules", ["old", "new"], [
@@ -137,15 +152,32 @@ CONTROLS = {
     "rejected_build_accepted": ("crash_rolls_back", ["old", "new", "crash"], [
         (RECEIVER, "if (same_bytes(s.rejected, header.build, BUILD_ID)) {", "if (false) {")]),
     "confirmed_without_camera": ("deaf_image_rolls_back", ["old", "new", "deaf"], [
-        (RECEIVER, "if (healthy && heard_while_healthy && ", "if (healthy && ")]),
+        (RECEIVER, "if (healthy && updatable && ", "if (healthy && ")]),
     "confirmed_without_health": ("sick_image_rolls_back", ["old", "new", "sick"], [
-        (RECEIVER, "if (healthy && heard_while_healthy && now - healthy_since >= TRIAL_HEALTHY_US) {",
+        (RECEIVER, "if (healthy && updatable && now - healthy_since >= TRIAL_HEALTHY_US) {",
          "if (now > 1000000) {")]),
     "slot_image_has_loader_marker": ("loader_refuses_slot_image", ["old", "new"], [
         (STARTUP, " || SIYI_A8_SELF_UPDATE", ""),
         (STORE, "return reg32(base + MARKER_OFFSET) == 0;", "return true;")]),
+    "fallback_one_start_later": ("fallback_after_eight_unfinished_starts", ["old", "new"], [
+        (STAGE, "FALLBACK_UNFINISHED = 8", "FALLBACK_UNFINISHED = 9")]),
+    "no_reserve_in_journal": ("no_erase_with_motors_on", ["old", "motors"], [
+        (STAGE, "RESERVE = 4;", "RESERVE = 0;")]),
+    "image_read_once": ("one_misread_of_the_image", ["old"], [(STORE, "READS = 3;", "READS = 1;")]),
+    "late_crashes_forgotten": ("late_hang_falls_back", ["old", "late_hang"], [
+        (STAGE, "    count(s.failures, crashes);\n", "")]),
+    "healthy_at_once": ("power_cycles_reach_the_loader_from_any_image", ["old", "new", "eager_broken"], [
+        (RECEIVER, "if (time_us() < HEALTHY_EARLIEST_US) {", "if (false) {")]),
+    "uncounted_crashes_lost": ("crash_with_worn_journal_reaches_usb", ["old", "crash"], [
+        (STAGE, "h.uncounted = uncounted;", "h.uncounted = 0;")]),
+    "marks_ignored": ("lost_journal_keeps_the_confirmed_image", ["old", "new", "sick"], [
+        (STAGE, "slot_confirmed(slot) > slot_confirmed(best)", "false")]),
+    "partial_frame_kept": ("camera_cut_inside_a_block", ["old", "new"], [
+        (RECEIVER, "now - last_byte > FRAME_GAP_US", "false")]),
+    "sender_does_not_abort": ("arming_after_finish_releases_the_gimbal", ["old", "new"], [], [
+        ("        ask(link, ABORT, nullptr, 0, ignored);  // frees", "        (void)ignored;  // frees")]),
     "card_result_ignored": ("updates_from_card", ["old", "new", "newer"], [], [
-        ('if (previous["package_sha256"] == sha) {', "if (false) {")]),
+        ('if (previous["package_sha256"] == sha && (!answered || previous["gimbal"] == gimbal)) {', "if (false) {")]),
     "card_attempts_unlimited": ("card_rules", ["old", "new"], [], [
         ("if (attempts >= ATTEMPTS) {", "if (false) {")]),
     "sends_while_armed": ("card_rules", ["old", "new"], [], [
@@ -173,6 +205,15 @@ EXPECTED = {
     "confirmed_without_camera": "deaf was not rolled back",
     "confirmed_without_health": "sick was not rolled back",
     "slot_image_has_loader_marker": "the loader accepted a slot image",
+    "fallback_one_start_later": "False",
+    "no_reserve_in_journal": "motors active",
+    "image_read_once": "one wrong read",
+    "late_crashes_forgotten": "still on the bad image",
+    "healthy_at_once": "not in the loader",
+    "uncounted_crashes_lost": "the crash count is never kept",
+    "marks_ignored": "chose the rejected image",
+    "partial_frame_kept": "20 s later",
+    "sender_does_not_abort": "session still open",
     "card_result_ignored": "installed again",
     "card_attempts_unlimited": "'attempts': '4'",
     "sends_while_armed": "'attempts': '1'",

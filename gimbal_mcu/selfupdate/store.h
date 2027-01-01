@@ -16,9 +16,9 @@ struct State {
     uint8_t previous_ok;  // the other slot holds an image that was confirmed before
     Result result;
     uint8_t starts;       // of the candidate
-    uint8_t crashes;      // of the active image since it last ran healthily
-    uint8_t unfinished;   // starts since then
-    uint8_t reserved;
+    uint8_t crashes;      // of the active image before it was healthy, in a row
+    uint8_t unfinished;   // starts since it was last healthy
+    uint8_t failures;     // all its crashes since it last ran for a long time
     uint8_t rejected[BUILD_ID];
 };
 static_assert(sizeof(State) == 16, "");
@@ -41,6 +41,7 @@ struct Handoff {
     uint32_t warm;      // RAM kept its contents across the reset
     uint32_t check;     // XOR of the words above
     uint32_t cookie, cookie_check;
+    uint32_t uncounted;  // crashes that a worn journal could not record
 };
 constexpr uint32_t HANDOFF_ADDRESS = 0x200104C0, HANDOFF_MAGIC = 0x46464F48;
 // Siyi_A8::Retained::ending. The stage is never replaced, so this address is fixed.
@@ -66,13 +67,21 @@ bool flash_erase(uint32_t page);
 bool flash_write(uint32_t address, const void *data, size_t length);  // whole words
 
 bool journal_read(State &state);          // false if no record is valid
-bool journal_write(const State &state);   // verified
+// Verified. Keeps `reserve` records free in the page, so that a later write needs no erase.
+// Fails instead of erasing if may_erase is false: an erase stops the CPU for tens of ms.
+bool journal_write(const State &state, uint32_t reserve, bool may_erase);
 
 // Reads everything that decides whether a slot may run. progress() runs between parts.
 bool slot_header(uint32_t slot, Slot_Header &header);
 bool slot_vectors_ok(uint32_t slot, uint32_t image_size);
 void hash_flash(Sha256 &sha, uint32_t address, uint32_t length);  // whole words
 bool slot_valid(uint32_t slot, void (*progress)());
+
+// See MARK_CONFIRMED. The newer of two confirmed slots has the higher number, 0 is none.
+uint32_t slot_confirmed(uint32_t slot);
+void slot_mark_confirmed(uint32_t slot);
+bool slot_failed(uint32_t slot);
+void slot_mark_failed(uint32_t slot);
 
 // Erases the ready word and resets into the factory loader. Returns only on flash failure.
 void factory_loader();

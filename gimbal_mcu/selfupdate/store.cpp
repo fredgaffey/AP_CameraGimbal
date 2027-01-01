@@ -11,6 +11,7 @@ namespace {
 constexpr uint32_t SCB_CCR = 0xE000ED14, CCR_IGNORE_BUS_FAULTS = 1U << 8;
 static_assert(WINDOW_END == MARK_PAGE, "slots must end before the guard page");
 constexpr uint32_t RECORDS = PAGE / sizeof(Record), TOTAL = RECORDS * JOURNAL_PAGES;
+constexpr uint32_t READS = 3;  // before a wrong value in flash is believed
 uint32_t open_slots;  // the slot that may be written plus one, or zero
 
 bool flash_busy()
@@ -94,7 +95,7 @@ bool blank(const void *data, size_t length)
 uint32_t newest(Record &best)
 {
     uint32_t found = TOTAL;
-    for (uint32_t i = 0; i < TOTAL; i++) {
+    for (uint32_t i = 0, reads = 0; i < TOTAL; i++) {
         Record record;
         copy_words(&record, record_at(i), sizeof(record));
         const State &s = record.state;
@@ -104,7 +105,13 @@ uint32_t newest(Record &best)
             (found == TOTAL || record.sequence > best.sequence)) {
             best = record;
             found = i;
+        } else if (record.magic != 0xFFFFFFFF && record.sequence != 0 && reads < READS &&
+                   (found == TOTAL || record.sequence > best.sequence)) {
+            reads++;  // perhaps misread: ignoring the newest record would bring back an old state
+            i--;
+            continue;
         }
+        reads = 0;
     }
     return found;
 }
@@ -174,7 +181,7 @@ bool journal_read(State &state)
     return true;
 }
 
-bool journal_write(const State &state)
+bool journal_write(const State &state, uint32_t reserve, bool may_erase)
 {
     Record record;
     const uint32_t last = newest(record);
@@ -188,14 +195,14 @@ bool journal_write(const State &state)
     // the newest record is never erased.
     uint32_t index = last == TOTAL ? RECORDS : last + 1;
     const uint32_t home = last == TOTAL ? 1 : last / RECORDS;
-    for (; index < (home + 1) * RECORDS; index++) {
+    for (; index + reserve < (home + 1) * RECORDS; index++) {
         if (blank(record_at(index), sizeof(Record)) &&
             flash_write(reinterpret_cast<uint32_t>(record_at(index)), &record, sizeof(record))) {
             return true;
         }
     }
     const uint32_t other = 1 - home;
-    if (!flash_erase(JOURNAL_BASE + other * PAGE)) {
+    if (!may_erase || !flash_erase(JOURNAL_BASE + other * PAGE)) {
         return false;
     }
     for (uint32_t tries = 0; tries < 4; tries++) {
@@ -209,8 +216,13 @@ bool journal_write(const State &state)
 
 bool slot_header(uint32_t slot, Slot_Header &header)
 {
-    copy_words(&header, reinterpret_cast<const void *>(slot_base(slot)), sizeof(header));
-    return header_ok(header, slot);
+    for (uint32_t i = 0; i < READS; i++) {
+        copy_words(&header, reinterpret_cast<const void *>(slot_base(slot)), sizeof(header));
+        if (header_ok(header, slot)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool slot_vectors_ok(uint32_t slot, uint32_t image_size)
@@ -243,7 +255,9 @@ void hash_flash(Sha256 &sha, uint32_t address, uint32_t length)
     }
 }
 
-bool slot_valid(uint32_t slot, void (*progress)())
+namespace {
+
+bool image_ok(uint32_t slot, void (*progress)())
 {
     Slot_Header header;
     if (!slot_header(slot, header) || !slot_vectors_ok(slot, header.image_size)) {
@@ -259,6 +273,62 @@ bool slot_valid(uint32_t slot, void (*progress)())
     uint8_t digest[32];
     sha.finish(digest);
     return same_bytes(digest, header.sha256, sizeof(digest));
+}
+
+}  // namespace
+
+bool slot_valid(uint32_t slot, void (*progress)())
+{
+    for (uint32_t i = 0; i < READS; i++) {
+        if (image_ok(slot, progress)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+namespace {
+
+uint32_t mark_at(uint32_t slot, uint32_t offset)
+{
+    uint32_t value;
+    copy_words(&value, reinterpret_cast<const void *>(slot_base(slot) + offset), sizeof(value));
+    return value;
+}
+
+void set_mark(uint32_t slot, uint32_t offset, uint32_t value)
+{
+    Quiet_Reads quiet;
+    if (reg32(slot_base(slot) + offset) == 0xFFFFFFFF) {
+        program_word(slot_base(slot) + offset, value);
+    }
+}
+
+}  // namespace
+
+uint32_t slot_confirmed(uint32_t slot)
+{
+    const uint32_t sequence = mark_at(slot, MARK_CONFIRMED);
+    return mark_at(slot, MARK_CONFIRMED + 4) == ~sequence ? sequence : 0;
+}
+
+void slot_mark_confirmed(uint32_t slot)
+{
+    Record record;
+    if (newest(record) != TOTAL) {
+        set_mark(slot, MARK_CONFIRMED, record.sequence);
+        set_mark(slot, MARK_CONFIRMED + 4, ~record.sequence);
+    }
+}
+
+bool slot_failed(uint32_t slot)
+{
+    return mark_at(slot, MARK_FAILED) != 0xFFFFFFFF;
+}
+
+void slot_mark_failed(uint32_t slot)
+{
+    set_mark(slot, MARK_FAILED, 0x4C494146);
 }
 
 void factory_loader()

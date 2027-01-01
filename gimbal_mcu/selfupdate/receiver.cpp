@@ -15,16 +15,21 @@ namespace {
 constexpr uint64_t TRIAL_HEALTHY_US = 10000000;   // after the supervisor reports healthy
 constexpr uint64_t TRIAL_TIMEOUT_US = 120000000;
 constexpr uint64_t SESSION_TIMEOUT_US = 10000000;
+constexpr uint64_t STABLE_US = 600000000;         // crashes before this count against the image
+constexpr uint64_t HEALTHY_EARLIEST_US = 4000000;  // no start counts as healthy before this
+constexpr uint64_t FRAME_GAP_US = 50000;          // ends a frame that stopped in the middle
 constexpr uint64_t RESET_DELAY_US = 50000;        // lets the last reply leave
 
 static_assert(sizeof(Siyi_A8::Retained) <= HANDOFF_ADDRESS - RETAINED_ADDRESS, "handoff overlaps");
 static_assert(offsetof(Siyi_A8::Retained, ending) == ENDING_ADDRESS - RETAINED_ADDRESS, "the stage reads this");
 
+constexpr uint32_t UNIQUE_ID = 0x1FFFF7F0;        // as the USB serial number
+
 enum class Phase : uint8_t { IDLE, RECEIVING, CHECKING, READY };
 
 Phase phase;
-bool healthy, heard_while_healthy;
-uint64_t healthy_since, last_frame, reset_at;
+bool healthy, updatable, stable;
+uint64_t healthy_since, last_frame, last_byte, reset_at;
 Slot_Header incoming;
 uint32_t next_offset, checked, failed_session;
 Sha256 sha;
@@ -58,9 +63,9 @@ bool trial;
 State recorded;
 Slot_Header own;
 
-bool record_state(const State &s)
+bool record_state(const State &s, bool may_erase = true)
 {
-    const bool written = journal_write(s);
+    const bool written = journal_write(s, 0, may_erase);
     if (!journal_read(recorded)) {
         recorded = State{};
     }
@@ -95,7 +100,7 @@ uint32_t word_at(const uint8_t *p)
            static_cast<uint32_t>(p[2]) << 16 | static_cast<uint32_t>(p[3]) << 24;
 }
 
-Code begin(const uint8_t *payload, size_t length)
+Code begin(const uint8_t *payload, size_t length, uint64_t now)
 {
     Slot_Header header;
     if (length != sizeof(header)) {
@@ -105,11 +110,16 @@ Code begin(const uint8_t *payload, size_t length)
     if (!header_ok(header, spare_slot())) {
         return Code::BAD_HEADER;
     }
+    if (same_bytes(own.build, header.build, BUILD_ID)) {
+        updatable = updatable || healthy;  // the camera's probe of this path during a trial
+        return Code::ALREADY_RUNNING;
+    }
+    const Code allowed = may_update(now);
+    if (allowed != Code::OK) {
+        return allowed;
+    }
     if (phase != Phase::IDLE && same_bytes(&header, &incoming, sizeof(header))) {
         return Code::OK;  // repeated request, or a camera that restarted: carry on
-    }
-    if (same_bytes(own.build, header.build, BUILD_ID)) {
-        return Code::ALREADY_RUNNING;
     }
     State s;
     if (!journal_read(s)) {
@@ -200,49 +210,61 @@ bool check_step()
     }
     uint8_t digest[32];
     sha.finish(digest);
-    State s;
     if (!same_bytes(digest, incoming.sha256, sizeof(digest)) ||
         !slot_vectors_ok(spare_slot(), incoming.image_size) ||
-        !flash_write(slot_base(spare_slot()), &incoming, sizeof(incoming)) || !journal_read(s)) {
+        !flash_write(slot_base(spare_slot()), &incoming, sizeof(incoming))) {
         return false;
     }
-    s.candidate = spare_slot();
-    s.starts = 0;
     phase = Phase::READY;
-    return record_state(s);
+    return true;
+}
+
+// Only this request makes the next start a trial. Until then any restart runs this image.
+Code activate(uint64_t now)
+{
+    if (phase != Phase::READY) {
+        return Code::NO_SESSION;
+    }
+    if (reset_at == 0) {
+        State s;
+        if (!journal_read(s)) {
+            return Code::FLASH_FAILED;
+        }
+        s.candidate = spare_slot();
+        s.starts = 0;
+        if (!record_state(s)) {
+            return Code::FLASH_FAILED;
+        }
+        reset_at = now + RESET_DELAY_US;
+    }
+    return Code::OK;
 }
 
 Code answer(uint8_t type, const uint8_t *payload, size_t length, uint64_t now)
 {
     if (type == QUERY) {
-        heard_while_healthy = heard_while_healthy || healthy;
         return Code::OK;
     }
     if (type == ABORT) {
-        if (phase != Phase::READY) {
+        if (reset_at == 0) {
             stop_session();
         }
         return Code::OK;
+    }
+    if (type == BEGIN) {
+        return begin(payload, length, now);
     }
     const Code allowed = may_update(now);
     if (allowed != Code::OK) {
         return allowed;
     }
     switch (type) {
-    case BEGIN:
-        return begin(payload, length);
     case DATA:
         return store_block(payload, length);
     case FINISH:
         return finish(payload, length);
     case ACTIVATE:
-        if (phase != Phase::READY) {
-            return Code::NO_SESSION;
-        }
-        if (reset_at == 0) {
-            reset_at = now + RESET_DELAY_US;
-        }
-        return Code::OK;
+        return activate(now);
     default:
         return Code::BAD_REQUEST;
     }
@@ -264,6 +286,9 @@ void reply(uint8_t type, uint8_t sequence, Code code)
     __builtin_memcpy(status.version, own.version, sizeof(status.version));
     __builtin_memcpy(status.rejected, recorded.rejected, BUILD_ID);
     status.result = static_cast<uint8_t>(recorded.result);
+    const uint32_t unit[3] = {Siyi_A8::reg32(UNIQUE_ID), Siyi_A8::reg32(UNIQUE_ID + 4),
+                              Siyi_A8::reg32(UNIQUE_ID + 8)};
+    status.unit = crc32(unit, sizeof(unit));
     __builtin_memcpy(out + FRAME_HEAD, &status, sizeof(status));
     const uint32_t crc = crc32(out + 2, FRAME_HEAD - 2 + sizeof(status));
     __builtin_memcpy(out + FRAME_HEAD + sizeof(status), &crc, 4);
@@ -332,11 +357,12 @@ void confirm()
     s.active = own_slot();
     s.candidate = NO_SLOT;
     s.previous_ok = 1;
-    s.starts = s.crashes = s.unfinished = 0;
+    s.starts = s.crashes = s.unfinished = s.failures = 0;
     s.result = Result::CONFIRMED;
     if (!record_state(s)) {
         restart();  // trying again on every pass would wear the flash
     }
+    slot_mark_confirmed(own_slot());
     trial = false;
 }
 
@@ -357,6 +383,11 @@ void update_poll(uint64_t now, const uint8_t *data, size_t length)
             recorded = State{};  // replies stay empty. Updates read the journal again
         }
     }
+    if (length != 0) {
+        last_byte = now;
+    } else if (held != 0 && now - last_byte > FRAME_GAP_US) {
+        held = 0;  // the camera stopped inside a frame, so the next one starts afresh
+    }
     while (length != 0) {
         const size_t room = sizeof(frame) - held;
         const size_t count = length < room ? length : room;
@@ -370,14 +401,23 @@ void update_poll(uint64_t now, const uint8_t *data, size_t length)
         failed_session = incoming.crc;
         stop_session();
     }
-    if (phase == Phase::RECEIVING && now - last_frame > SESSION_TIMEOUT_US) {
+    if (phase != Phase::IDLE && reset_at == 0 && now - last_frame > SESSION_TIMEOUT_US) {
         stop_session();
     }
     if (trial) {
-        if (healthy && heard_while_healthy && now - healthy_since >= TRIAL_HEALTHY_US) {
+        if (healthy && updatable && now - healthy_since >= TRIAL_HEALTHY_US) {
             confirm();
         } else if (now >= TRIAL_TIMEOUT_US) {
             restart();
+        }
+    }
+    // A long good run forgives earlier crashes. It tries once, and without an erase.
+    if (!stable && !trial && healthy && now - healthy_since >= STABLE_US) {
+        stable = true;
+        State s;
+        if (journal_read(s) && s.active == own_slot() && s.failures != 0) {
+            s.failures = 0;
+            record_state(s, false);
         }
     }
     if (update_holds_motors()) {
@@ -402,9 +442,13 @@ extern "C" __attribute__((section(".guard"))) void boot_guard()
     retained.guard_status = static_cast<uint32_t>(Guard_Status::RECORDED);
 }
 
-bool boot_guard_mark_healthy(bool)
+bool boot_guard_mark_healthy(bool erase_allowed)
 {
     using namespace Self_Update;
+    if (time_us() < HEALTHY_EARLIEST_US) {
+        return false;  // too early to be true, and short power cycles must keep counting
+    }
+    handoff().uncounted = 0;
     healthy = true;
     healthy_since = time_us();
     State s;
@@ -412,7 +456,21 @@ bool boot_guard_mark_healthy(bool)
         return true;
     }
     s.crashes = s.unfinished = 0;
-    return journal_write(s);
+    return journal_write(s, 0, erase_allowed);
+}
+
+// The first stage reaches the loader without USB help from this image, so a USB fault does
+// not count against it.
+bool boot_guard_usb_proven()
+{
+    return true;
+}
+
+Boot_Counts boot_guard_counts()
+{
+    Self_Update::State s{};
+    Self_Update::journal_read(s);
+    return {1, s.unfinished, s.crashes};
 }
 
 void enter_loader()

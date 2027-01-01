@@ -58,8 +58,8 @@ class Build:
     def package(self):
         return pack.package(self.images, self.version)
 
-    def slot_bytes(self, slot):
-        return self.headers[slot].ljust(PAGE, b"\xff") + self.images[slot]
+    def slot_bytes(self, slot, confirmed=0):
+        return pack.header_page(self.headers[slot], confirmed) + self.images[slot]
 
 
 def names_of(elf, cache):
@@ -101,7 +101,7 @@ def journal_records(flash):
         if raw[:4] == b"JRN1" and zlib.crc32(raw[:28]) == struct.unpack_from("<I", raw, 28)[0]:
             fields = struct.unpack("<II8B8sII", raw)
             found.append(dict(zip(("sequence", "active", "candidate", "previous_ok", "result", "starts",
-                                   "crashes", "unfinished"), fields[1:9]), rejected=fields[10]))
+                                   "crashes", "unfinished", "failures"), fields[1:10]), rejected=fields[10]))
     return sorted(found, key=lambda r: r["sequence"])
 
 
@@ -155,6 +155,12 @@ class Rig(board_model.Machine):
         elif pc in self.hooks_at:
             self.hooks_at[pc](self)
 
+    unit = 1                # stands for the processor's unique ID
+
+    def reset(self, power_loss=False, watchdog_s=5.0):
+        super().reset(power_loss, watchdog_s)
+        self.w32(0x1FFFF7F0, self.unit)
+
     stop_at_launch = False
     launched_at = None
 
@@ -191,6 +197,8 @@ class Rig(board_model.Machine):
             return True     # only the loader and the last resort; checked by the tests
         if JOURNAL <= address < SLOTS[0]:
             return True
+        if any(base + 128 <= address < base + 140 for base in SLOTS):
+            return True     # marks after the header, also of the running slot
         return any(base <= address < end and not base <= pc < end for base, end in zip(SLOTS, SLOT_END))
 
     def _flash_write(self, u, access, a, size, value, _):
@@ -308,14 +316,14 @@ def frame(kind, payload=b"", sequence=0):
 
 def replies(data):
     found, at = [], 0
-    while (at := data.find(b"\xe7\x5c", at)) >= 0 and len(data) >= at + 62:
-        body = data[at + 2:at + 58]
-        if struct.unpack_from("<I", data, at + 58)[0] == zlib.crc32(body):
-            f = struct.unpack("<BBHBBBBII8s8sBB2x20s", body)
+    while (at := data.find(b"\xe7\x5c", at)) >= 0 and len(data) >= at + 66:
+        body = data[at + 2:at + 62]
+        if struct.unpack_from("<I", data, at + 62)[0] == zlib.crc32(body):
+            f = struct.unpack("<BBHBBBBII8s8sBB2x20sI", body)
             found.append(dict(type=f[0] & 0x7F, sequence=f[1], code=CODES[f[3]], slot=f[4], trial=f[5],
                               healthy=f[6], session=f[7], next=f[8], build=f[9], rejected=f[10],
-                              result=f[11], version=f[13].rstrip(b"\0").decode()))
-            at += 62
+                              result=f[11], version=f[13].rstrip(b"\0").decode(), unit=f[14]))
+            at += 66
         else:
             at += 1
     return found
@@ -336,7 +344,7 @@ class Camera:
         rig.advance(len(data) / 23040)      # time on the wire
         if rig.r32(0x40020094) & 1:         # the receive DMA runs
             rig.receive(5, data)
-        rig.advance(timeout, lambda m: len(m.transmitted[5]) >= 62 * want)
+        rig.advance(timeout, lambda m: len(m.transmitted[5]) >= 66 * want)
         return rig.transmitted[5]
 
     def ask(self, kind, payload=b"", timeout=0.3):
@@ -383,6 +391,8 @@ class Camera:
         self.rig.advance(0.2)
         for _ in range(queries):
             answer = self.ask(QUERY)
+            if answer and answer["trial"] and answer["healthy"]:    # as the sender does
+                self.ask(BEGIN, pack.slot_header(bytes(0x204), 1 - answer["slot"], answer["build"], ""))
             if answer and not answer["trial"]:
                 return answer
             if self.rig.where == "loader":
@@ -443,6 +453,8 @@ def result(card):
 # runs the release build with its real times.
 SHORT_TIMES = (
     ("boards/siyi_a8/main.cpp", "HEALTHY_US = 5000000;", "HEALTHY_US = 300000;"),
+    ("selfupdate/receiver.cpp", "HEALTHY_EARLIEST_US = 4000000;", "HEALTHY_EARLIEST_US = 200000;"),
+    ("selfupdate/receiver.cpp", "STABLE_US = 600000000;", "STABLE_US = 1500000;"),
     ("selfupdate/receiver.cpp", "TRIAL_HEALTHY_US = 10000000;", "TRIAL_HEALTHY_US = 300000;"),
     ("selfupdate/receiver.cpp", "TRIAL_TIMEOUT_US = 120000000;", "TRIAL_TIMEOUT_US = 2500000;"),
     ("selfupdate/receiver.cpp", "SESSION_TIMEOUT_US = 10000000;", "SESSION_TIMEOUT_US = 1000000;"),

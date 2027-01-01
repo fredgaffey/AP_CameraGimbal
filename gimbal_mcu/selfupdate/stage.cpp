@@ -19,8 +19,10 @@ __attribute__((used)) void stage_main();
 namespace {
 
 constexpr uint8_t TRIAL_STARTS = 3;
-constexpr uint8_t FALLBACK_CRASHES = 3, FALLBACK_UNFINISHED = 8;
+constexpr uint8_t FALLBACK_FAILURES = 3, FALLBACK_UNFINISHED = 8;
 constexpr uint8_t LOADER_CRASHES = 8, LOADER_UNFINISHED = 16;
+// Records the application can add with its motors on, before the stage must erase a page.
+constexpr uint32_t RESERVE = 4;
 constexpr uint32_t COOKIE = 0x2C9E51A7;
 
 using Vector = void (*)();
@@ -36,6 +38,24 @@ __attribute__((section(".marker"), used)) const uint8_t marker[4] = {0x2E, 0x73,
 void feed()
 {
     reg32(IWDG_KEY) = 0xAAAA;  // the loader started it, about 5 s
+}
+
+void count(uint8_t &counter, uint32_t events)
+{
+    counter = counter + events < 255 ? static_cast<uint8_t>(counter + events) : 255;
+}
+
+// Without a journal the marks in the slots decide. An image that failed is not started.
+uint8_t slot_without_journal()
+{
+    uint8_t best = NO_SLOT;
+    for (uint8_t slot = 0; slot < SLOT_COUNT; slot++) {
+        if (!slot_failed(slot) && slot_valid(slot, feed) &&
+            (best == NO_SLOT || slot_confirmed(slot) > slot_confirmed(best))) {
+            best = slot;
+        }
+    }
+    return best;
 }
 
 void reject_candidate(State &s, Result result)
@@ -111,11 +131,21 @@ void stage_main()
     flash_open(NO_SLOT);
 
     State s;
+    bool known = true;
     if (!journal_read(s)) {
         s = State{};
         s.candidate = NO_SLOT;
-        s.active = slot_valid(0, feed) ? 0 : 1;
+        s.active = slot_without_journal();
+        known = s.active != NO_SLOT;
+        s.active = known ? s.active : 0;
     }
+    uint32_t crashes = warm ? h.uncounted : 0;
+    h.uncounted = 0;
+    // After a trial the crash belongs to the candidate, which has its own count of starts.
+    if (crashed && s.candidate == NO_SLOT) {
+        crashes++;
+    }
+    const uint32_t uncounted = crashes;
 
     if (s.candidate != NO_SLOT) {
         if (s.starts >= TRIAL_STARTS) {
@@ -124,31 +154,43 @@ void stage_main()
             reject_candidate(s, Result::IMAGE_INVALID);
         } else {
             s.starts++;
-            if (journal_write(s)) {
+            if (journal_write(s, RESERVE, true)) {
                 launch(s.candidate, true, warm);
             }
             s.starts--;  // not counted, so it must not run
         }
     }
 
-    if (crashed && s.unfinished != 0 && s.crashes < LOADER_CRASHES) {
-        s.crashes++;
+    // A crash after the image was healthy can only lead to the previous image, not to the
+    // loader: an image that runs for a while can be updated over UART5 and USB.
+    if (s.unfinished != 0) {
+        count(s.crashes, crashes);
     }
-    const bool failing = s.crashes >= FALLBACK_CRASHES || s.unfinished >= FALLBACK_UNFINISHED;
-    bool usable = slot_valid(s.active, feed);
+    count(s.failures, crashes);
+    const bool failing = s.failures >= FALLBACK_FAILURES || s.unfinished >= FALLBACK_UNFINISHED;
+    bool usable = known && slot_valid(s.active, feed);
+    uint8_t failed = NO_SLOT;
     if ((failing || !usable) && s.previous_ok && slot_valid(1 - s.active, feed)) {
+        failed = s.active;
         s.candidate = s.active;
         reject_candidate(s, usable ? Result::FELL_BACK : Result::IMAGE_INVALID);
         s.active = 1 - s.active;
         s.crashes = 0;
+        s.failures = 0;
         usable = true;
     }
-    if (!usable || s.crashes >= LOADER_CRASHES || s.unfinished >= LOADER_UNFINISHED) {
+    if (!usable || s.crashes >= LOADER_CRASHES || uncounted >= LOADER_CRASHES || s.unfinished >= LOADER_UNFINISHED) {
         factory_loader();
     }
     if (usable) {
-        s.unfinished++;
-        journal_write(s);  // an uncounted start of a confirmed image is better than none
+        count(s.unfinished, 1);
+        // An uncounted start of a confirmed image is better than none. Its crashes are then
+        // counted in RAM, so a worn journal cannot hide an image that always crashes.
+        if (!journal_write(s, RESERVE, true)) {
+            h.uncounted = uncounted;
+        } else if (failed != NO_SLOT) {
+            slot_mark_failed(failed);
+        }
         launch(s.active, false, warm);
     }
     stage_fault();
