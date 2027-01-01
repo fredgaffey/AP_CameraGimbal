@@ -13,7 +13,7 @@ import sys
 
 import numpy as np
 
-from hardware import draw, load
+from hardware import load
 from network import AXES, ID, LIMIT, NODES, Network, junctions, limit_of
 
 VOLTS = (0.5, 1.0, 1.5, 1.9, 2.0, 4.5, 5.0)

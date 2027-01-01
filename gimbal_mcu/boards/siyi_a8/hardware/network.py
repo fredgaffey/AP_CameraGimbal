@@ -177,7 +177,7 @@ def junctions(net, t, air):
     and the motors corrected for what the network leaves out."""
     t = t.copy()
     motors = [ID[f"{p}_{a}"] for a in AXES for p in ("hot", "cool", "stator", "bracket", "bell")]
-    t[:, motors] += (net.v["model.motor_rise_factor"] - 1)[:, None] * (t[:, motors] - air)
+    t[:, motors] += (net.v["model.motor_rise_factor"] - 1)[:, None] * (t[:, motors] - np.reshape(air, (-1, 1)))
     t[:, ID["video"]] += net.v["electronics.total_w"] * net.v["electronics.soc_share"] * net.soc_rise_k_w
     return t
 
