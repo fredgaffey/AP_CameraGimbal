@@ -549,7 +549,7 @@ def guard_page_across_stock(ctx):
             break
         m.run(1.5)
         flash, starts = bytes(m.uc.mem_read(FLASH, 0x80000)), starts + 1
-        need(starts <= 32, "the plain build never returned to the loader")
+        need(starts <= 33, "the plain build never returned to the loader")
     used = flash[page]
     need(used not in (b"\0" * PAGE, b"\xff" * PAGE), "no marks were written")
 

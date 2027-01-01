@@ -205,7 +205,7 @@ EXPECTED = {
     "no_hash_at_start": "started a damaged trial image",
     "no_hash_after_transfer": "'code': 'OK'",
     "no_vector_check": "accepted",
-    "no_journal_crc": "kind 2",
+    "no_journal_crc": "a damaged record was believed",
     "journal_erases_newest_page": "choices",
     "trial_not_counted": "was not rolled back",
     "uncounted_trial_runs": "(1, True)",

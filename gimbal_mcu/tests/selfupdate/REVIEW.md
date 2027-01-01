@@ -99,6 +99,9 @@ The sections above describe e01ce07. The failing cases are now permanent scenari
 `review_cases.py` is gone. `review_mutations.py` also runs unmutated code and the store without the journal
 CRC. `torn_record_needs_its_crc` shows why the CRC is needed.
 
+The full unmutated control has not passed yet: `card_rules` failed in both runs. Mutations stopped only by
+`card_rules` in group `gsu-review-mutants-b` are therefore undecided and must be run again.
+
 ## Run it
 
 Set `A8_MCU_IMAGE`, and run any scenario with `run.py` first to make the builds.

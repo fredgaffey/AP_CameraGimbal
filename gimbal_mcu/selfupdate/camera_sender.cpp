@@ -382,6 +382,9 @@ Outcome update_from_card(const char *card_directory, const Link &link)
         return outcome;
     }
     if (attempts >= ATTEMPTS) {
+        if (previous["state"] == "gave_up") {
+            return Outcome::NOTHING_TO_DO;  // already reported
+        }
         return finish(Outcome::REJECTED, "gave_up", "three attempts did not complete");
     }
     // A newly started gimbal needs a few seconds before it accepts an update.
