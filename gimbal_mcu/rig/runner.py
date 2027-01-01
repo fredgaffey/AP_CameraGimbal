@@ -150,7 +150,7 @@ def run(gimbal, motion, gains, limits, lens, store, *, models=None, conditions=N
     if stop is None:
         try:
             result = analyse(motion, lens, b"".join(raw), frame_t, corners, gimbal.neutral)
-            info["result"] = {k: v for k, v in result.items() if k not in ("fused", "record")}
+            info["result"] = {k: v for k, v in result.items() if k not in ("fused", "record", "sines")}
         except ValueError as error:
             info["unusable"] = str(error)
     path = store.save(info, b"".join(raw), frame_t, corners)
@@ -185,4 +185,4 @@ def analyse(motion, lens, raw, frame_t, corners, neutral):
                 offset_s=timing.offset_s, offset_sigma_s=timing.offset_sigma_s, jitter_s=timing.jitter_s,
                 frames=fused.frames, seen=len(keep) / len(corners), current=float(current.mean()),
                 temperature_c=float(headers["temperature_raw"][-1] / 132.48 + 25), control_us=int(headers["control_us"].max()),
-                fused=fused, record=record)
+                fused=fused, record=record, sines=np.array(reader.sines, float))

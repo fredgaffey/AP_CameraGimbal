@@ -1,7 +1,7 @@
 """The real gimbal and its real camera. NEVER TRIED ON HARDWARE.
 
 Nothing here opens a device unless connect() is given ALLOW, which the command line only does for
-`--real-hardware "I AM PRESENT"`. Today's firmware does not know requests 73 to 76, so start() refuses it.
+`--real-hardware "I AM PRESENT"`. Today's firmware does not know requests 73 to 77, so start() refuses it.
 """
 from pathlib import Path
 import struct
@@ -60,7 +60,7 @@ class Gimbal:
             print("Move the base now, as the motion asks.")
         self.camera.take()
         wanted = stream.gains_id(gains.values())
-        payload = struct.pack("<10f", *gains.values()) + bytes(sim.limits_struct(limits))
+        payload = struct.pack("<19f", *gains.values()) + bytes(sim.limits_struct(limits))
         self.link.write(self._frame(START, payload))
         data, end = b"", self.clock() + 1.0
         while self.clock() < end:

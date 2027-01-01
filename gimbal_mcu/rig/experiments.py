@@ -69,11 +69,13 @@ def _pan(name, speed, pitch=0.0):
     return Motion(name, seconds, rate=rows, score="follow")
 
 
-def sweep(axis, volts, seconds=8.0):
-    return Motion(f"sweep_{axis}", seconds + 1, signals=((0.3, axis, 1, volts, 2.0, 80.0, seconds),), score="")
+def sines(axis, volts):
+    """One sine after the other up to 1 kHz. The gimbal itself works out the answer to each."""
+    return Motion(f"sweep_{axis}", 20.0, signals=((0.3, axis, 3, volts, 0, 0, 20.0),), score="")
 
 
-SWEEP = {axis: sweep(axis, 0.4, 4.0) for axis in ORDER}     # small: the size of the real one follows from it
+# A small quick sweep. The size of the sines follows from how much it shakes the camera.
+SWEEP = {axis: Motion(f"sweep_{axis}", 5.0, signals=((0.3, axis, 1, 0.4, 2.0, 80.0, 4.0),), score="") for axis in ORDER}
 TRAIN = {m.name: m for m in (
     Motion("hold", 5.0),
     Motion("knock", 4.5, signals=knocks(1.0)),
@@ -100,6 +102,7 @@ def score(motion, fused, record, t0):
     score    fast error, all axes together, smaller is better. Against standstill, or against the target that
              the gimbal reports. With a moving base it is per degree of base motion, so that two motions
              made by hand may be compared. This is the one place to change what "better" means.
+    blur_dps turn rate error, which smears the picture, as in tests/bench_control.h
     drift    slow error, which the gains hardly change: the horizon and gyro estimate make it
     lag_ms   how far a pan runs behind its target. Steady lag is not in the score
     """
@@ -122,7 +125,8 @@ def score(motion, fused, record, t0):
     def size(x):
         return float(np.degrees(np.sqrt((x ** 2).sum(1).mean())))
     fast = size(error - trend)
+    blur = size(np.diff(error, axis=0) * 1000)
     if motion.base:
         base = measure.euler(fused.base)[use]
         fast /= max(0.2, size(base - base.mean(0)))
-    return dict(score=fast, drift=size(trend - trend.mean(0)), lag_ms=lag * 1e3)
+    return dict(score=fast, blur_dps=blur, drift=size(trend - trend.mean(0)), lag_ms=lag * 1e3)

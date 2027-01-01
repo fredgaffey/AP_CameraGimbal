@@ -1,90 +1,125 @@
-"""The gains that are tuned, their limits, and stability margins from the identified model."""
+"""The settings that are tuned, and how close they come to instability on the measured axis.
+
+The loops, the measured response and the margins are those of core/stabiliser.h and tools/tune_axis.h.
+"""
+import ctypes as ct
 from dataclasses import dataclass, replace
+import functools
 import math
+from pathlib import Path
+import subprocess
+import tempfile
 
 import numpy as np
 
-from gimbal_mcu.tests import stabiliser_margins as margins
-
+MCU = Path(__file__).resolve().parents[1]
 ORDER = ("roll", "pitch", "yaw")
-ANGLE_LIMITS = (15.0, 90.0)         # rad/s per rad
-RATE_LIMITS = (0.3, 12.0)           # volts per rad/s
-GAIN_ROOM, PHASE_ROOM_DEG = 1.8, 20.0   # stock has 24 to 36 degrees on the plants tried here
+FIELDS = ("kp", "ki", "kd", "angle", "gyro_hz", "notch_hz")
+LIMITS = dict(kp=(0.3, 16), ki=(0, 0.8), kd=(0, 32), angle=(15, 90), gyro_hz=(150, 400), notch_hz=(0, 700))
+ROOM = 0.3      # least_margin() of tune_axis.h: distance from -1, also at 30 % less and 40 % more gain
+
+
+@functools.lru_cache
+def library():
+    """The real control code, the simulated plant and the margin calculation."""
+    folder = Path(tempfile.mkdtemp(prefix="gimbal-rig-"))
+    target = folder / "rig.so"
+    core = [p for p in (MCU / "core").glob("*.cpp") if p.stem in ("imu", "estimator", "kinematics", "profile")
+            or p.stem in CORE]
+    subprocess.run(["g++", "-std=gnu++17", "-O2", "-fPIC", "-shared", "-Wall", "-Wextra", "-o", target, *core,
+                    MCU / "sim/gimbal_plant.cpp", MCU / "drivers/pc_link.cpp", MCU / "rig/rig_sim.cpp"], check=True)
+    lib = ct.CDLL(str(target))
+    target.unlink(), folder.rmdir()
+    lib.rig_new.restype = ct.c_void_p
+    lib.rig_free.argtypes = [ct.c_void_p]
+    lib.rig_motors_on.argtypes = [ct.c_void_p]
+    lib.rig_margin.restype = ct.c_double
+    return lib
+
+
+CORE = ("sensor_guard", "stabiliser", "vehicle_aid", "vehicle_sync", "foresight", "smooth_target")
 
 
 @dataclass(frozen=True)
 class Gains:
-    angle: float
-    rate: tuple                     # (kp, ki, kd) for roll, pitch, yaw
+    improvements: int               # Gimbal::Improvement. 1, the settable loops, is always on
+    loops: tuple                    # one Axis_Loop each for roll, pitch, yaw, in the order of FIELDS
 
     def values(self):
-        return [self.angle] + [x for axis in self.rate for x in axis]
+        return [float(self.improvements)] + [x for loop in self.loops for x in loop]
 
     @staticmethod
     def of(values):
         v = [float(x) for x in values]
-        return Gains(v[0], tuple(tuple(v[1 + 3 * i:4 + 3 * i]) for i in range(3)))
+        return Gains(int(v[0]), tuple(tuple(v[1 + 6 * i:7 + 6 * i]) for i in range(3)))
 
     def scaled(self, axis, factor):
+        """The turn rate loop of one axis, stronger or weaker."""
+        return self._with(axis, lambda l: tuple(x * factor for x in l[:3]) + l[3:])
+
+    def angle_scaled(self, factor):
+        gains = self
+        for axis in ORDER:
+            gains = gains._with(axis, lambda l: l[:3] + (l[3] * factor,) + l[4:])
+        return gains
+
+    def _with(self, axis, change):
         i = ORDER.index(axis)
-        return replace(self, rate=tuple(tuple(g * factor for g in r) if k == i else r for k, r in enumerate(self.rate)))
+        return replace(self, loops=tuple(change(l) if k == i else l for k, l in enumerate(self.loops)))
 
 
-_source = margins.gains()
-STOCK = Gains(_source[1], tuple(_source[0][axis] for axis in ORDER))
+STOCK = Gains(1, ((4.0, 0.1, 1.0, 55.0, 300.0, 0.0), (2.0, 0.1, 2.8, 55.0, 300.0, 0.0), (4.0, 0.1, 1.0, 55.0, 300.0, 0.0)))
 
 
 @dataclass
 class Model:
-    """One joint: acceleration per volt, damping and delay, each with its 95 % half width for response."""
-    response: float
-    half_width: float
-    damping: float
-    delay_s: float
+    """Turn rate per volt as measured with one sine after the other: rows of hz, real, imaginary."""
+    points: np.ndarray
 
-    def extra_ticks(self):
-        """What the margin calculation must add to its own hold and winding lag."""
-        return max(0.0, (self.delay_s - 0.5 / margins.HZ - 0.0002) * margins.HZ)
+    def response(self):
+        """Joint acceleration per volt, in rad/s^2, where the axis is a plain inertia."""
+        hz, real, imaginary = self.points.T
+        return float(np.median((np.hypot(real, imaginary) * 2 * np.pi * hz)[(hz > 15) & (hz < 60)]))
+
+    def _call(self, name, *more):
+        flat = (ct.c_double * self.points.size)(*self.points.ravel())
+        return getattr(library(), name)(flat, len(self.points), *more)
+
+    def margin(self, loop):
+        """Least distance from instability, 0 when unstable."""
+        return self._call("rig_margin", (ct.c_float * 6)(*loop))
+
+    def choose(self, stock):
+        loop = (ct.c_float * 6)(*stock)
+        self._call("rig_choose", loop)
+        return tuple(loop)
 
 
-def room(gains, axis, model):
-    """(factor up to instability, factor down to instability, phase margin) at the model's response."""
-    kept = margins.gains_cache
-    try:
-        margins.gains_cache = (dict(zip(ORDER, gains.rate)), gains.angle)
-        low, high = margins.window(axis, model.extra_ticks())
-        phase = margins.phase_margin(model.response, axis, model.extra_ticks())
-    finally:
-        margins.gains_cache = kept
-    if low is None or high is None or phase is None:
-        return 0.0, 0.0, -180.0
-    return high / model.response, model.response / low, phase
+def plain_axis(response, delay_s, damping=3.0):
+    """The model of one stiff joint. For tests and for comparison."""
+    hz = np.array([4 * 1.13 ** i for i in range(30)] + [156 * 1.035 ** i for i in range(54)])
+    s = 2j * np.pi * hz
+    h = response * np.exp(-s * delay_s) / (s + damping)
+    return Model(np.stack([hz, h.real, h.imag], 1))
 
 
 def refusal(gains, models):
-    """Why these gains may not run, or None. The uncertainty of the model counts against them."""
+    """Why these gains may not run, or None. Without models only the limits count."""
     if not all(math.isfinite(x) for x in gains.values()):
         return "not a number"
-    if not ANGLE_LIMITS[0] <= gains.angle <= ANGLE_LIMITS[1]:
-        return "angle gain outside its limits"
-    for axis, rate in zip(ORDER, gains.rate):
-        if not RATE_LIMITS[0] <= rate[0] <= RATE_LIMITS[1] or not 0 <= rate[1] <= 0.1 * rate[0] or not 0 <= rate[2] <= 2 * rate[0]:
-            return f"{axis} gain outside its limits"
+    if not gains.improvements & 1 or gains.improvements & ~15:
+        return "unknown improvement"
+    for axis, loop in zip(ORDER, gains.loops):
+        for name, x in zip(FIELDS, loop):
+            if not LIMITS[name][0] <= x <= LIMITS[name][1]:
+                return f"{axis} {name} outside its limits"
         if models:
-            model = models[axis]
-            doubt = 1 + model.half_width / model.response
-            up, down, phase = room(gains, axis, model)
-            if up / doubt < GAIN_ROOM or down / doubt < GAIN_ROOM or phase < PHASE_ROOM_DEG:
-                return f"{axis} too close to instability: gain up {up:.1f}, down {down:.1f}, phase {phase:.0f} deg"
+            margin = models[axis].margin(loop)
+            if margin < ROOM:
+                return f"{axis} too close to instability: {margin:.2f}, {ROOM} needed"
     return None
 
 
-def choose(models, shape=STOCK):
-    """Gains from the model: each axis as strong as leaves a factor 2.5 up to instability."""
-    gains = shape
-    for axis in ORDER:
-        up, _, _ = room(shape, axis, models[axis])
-        factor = up / 2.5
-        kp = shape.rate[ORDER.index(axis)][0]
-        gains = gains.scaled(axis, float(np.clip(factor, RATE_LIMITS[0] / kp, RATE_LIMITS[1] / kp)))
-    return gains
+def choose(models):
+    """Stock's loop where it is safe on the measured axis, else the steadiest safe one."""
+    return Gains(STOCK.improvements, tuple(models[axis].choose(loop) for axis, loop in zip(ORDER, STOCK.loops)))

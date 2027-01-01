@@ -74,7 +74,7 @@ def main(argv=None):
         gains = store.best() or STOCK
         if a.command == "run":
             result = session.run(experiments.ALL[a.name], gains)
-            print({k: v for k, v in result.items() if k not in ("fused", "record")})
+            print({k: v for k, v in result.items() if k not in ("fused", "record", "sines")})
         elif a.command == "identify":
             session.identify(gains)
         else:

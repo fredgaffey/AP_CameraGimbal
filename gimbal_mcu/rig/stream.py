@@ -3,7 +3,7 @@ import binascii
 
 import numpy as np
 
-COMMAND = 0x73
+COMMAND, SINE = 0x73, 0x77
 RECORD = np.dtype([("gyro", "<i2", 3), ("accel", "<i2", 3), ("count", "<u2", 3), ("target", "<i2", 3),
                    ("demand_mv", "<i2", 3), ("added_mv", "<i2")])
 HEADER = np.dtype([("layout", "u1"), ("records", "u1"), ("state", "u1"), ("stop", "u1"), ("tick", "<u4"),
@@ -21,13 +21,17 @@ def gains_id(values):
 class Reader:
     def __init__(self):
         self.pending, self.expected, self.lost = b"", None, 0
-        self.headers, self.records, self.times = [], [], []
+        self.headers, self.records, self.times, self.sines = [], [], [], []
 
     def feed(self, data):
         """Returns the headers that arrived. Damaged or foreign bytes are skipped."""
         buf, i, new = self.pending + data, 0, []
         size = 11 + SIZE + 1
         while len(buf) - i >= size:
+            if buf[i] == 0xAA and buf[i + 3:i + 5] == b"\x10\x55" and buf[i + 10] == SINE and buf[i + 27] == 0x66:
+                self.sines.append(np.frombuffer(buf, "<f4", 3, i + 11))     # hz, real, imaginary
+                i += 28
+                continue
             if not (buf[i] == 0xAA and buf[i + 3] == SIZE and buf[i + 4] == 0x55 and buf[i + 10] == COMMAND
                     and buf[i + size - 1] == 0x66 and buf[i + 11] == 1 and buf[i + 12] == 5):
                 i += 1

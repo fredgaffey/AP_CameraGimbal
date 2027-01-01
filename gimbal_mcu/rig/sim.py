@@ -1,18 +1,13 @@
 """A simulated gimbal in front of a simulated camera, with the interface of hardware.Gimbal."""
 import ctypes as ct
 from dataclasses import dataclass, field
-import functools
-from pathlib import Path
-import subprocess
-import tempfile
 
 import numpy as np
 
 from .camera_sim import Camera
-from .gains import ORDER
+from .gains import ORDER, library
 from . import stream
 
-MCU = Path(__file__).resolve().parents[1]
 NEUTRAL = (1330, 1611, 1080)
 
 
@@ -25,7 +20,9 @@ class Bench_Limits(ct.Structure):
 
 class Setup(ct.Structure):
     _fields_ = [("torque", ct.c_double * 3), ("inertia", ct.c_double), ("friction", ct.c_double),
-                ("gyro_noise", ct.c_double), ("seed", ct.c_uint32), ("gains_id", ct.c_uint32), ("limits", Bench_Limits)]
+                ("gyro_noise", ct.c_double), ("arm_hz", ct.c_double), ("gains", ct.c_float * 19),
+                ("seed", ct.c_uint32),
+                ("gains_id", ct.c_uint32), ("limits", Bench_Limits)]
 
 
 class Drive(ct.Structure):
@@ -52,41 +49,6 @@ def limits_struct(limits):
                         int(limits.run_s * 1000), int(limits.silence_s * 1000))
 
 
-@functools.lru_cache
-def library():
-    """The real control code, with the ten gains made settable in a copy."""
-    folder = Path(tempfile.mkdtemp(prefix="gimbal-rig-"))
-    text = (MCU / "core/stabiliser.cpp").read_text()
-    for name in ("STABILISE_ANGLE", "STABILISE_RATE[AXIS_COUNT]"):
-        old = "constexpr Loop_Gains " + name
-        if text.count(old) != 1:
-            raise RuntimeError(f"core/stabiliser.cpp no longer has {old}")
-        text = text.replace(old, "Loop_Gains " + name)
-    text += """
-extern "C" void rig_gains(const float *g)
-{
-    using namespace Gimbal;
-    STABILISE_ANGLE.kp = g[0];
-    for (int i = 0; i < 3; i++) STABILISE_RATE[i].kp = g[1 + 3 * i], STABILISE_RATE[i].ki = g[2 + 3 * i], STABILISE_RATE[i].kd = g[3 + 3 * i];
-}
-"""
-    copy = folder / "stabiliser.cpp"
-    copy.write_text(text)
-    core = [MCU / "core" / f"{n}.cpp" for n in ("kinematics", "imu", "estimator", "sensor_guard", "vehicle_aid", "profile")]
-    target = folder / "rig.so"
-    subprocess.run(["g++", "-std=gnu++17", "-O2", "-fPIC", "-shared", "-Wall", "-Wextra", "-I", MCU / "core", "-o", target,
-                    copy, *core, MCU / "sim/gimbal_plant.cpp", MCU / "drivers/pc_link.cpp", MCU / "rig/rig_sim.cpp"], check=True)
-    lib = ct.CDLL(str(target))
-    copy.unlink(), target.unlink(), folder.rmdir()
-    lib.rig_new.restype = ct.c_void_p
-    lib.rig_new.argtypes = [ct.POINTER(Setup), ct.POINTER(Base)]
-    lib.rig_free.argtypes = [ct.c_void_p]
-    lib.rig_run.argtypes = [ct.c_void_p, ct.c_int, ct.POINTER(Drive), ct.POINTER(Fault), ct.c_int, ct.c_char_p,
-                            ct.POINTER(ct.c_double), ct.POINTER(ct.c_int)]
-    lib.rig_motors_on.argtypes = [ct.c_void_p]
-    return lib
-
-
 @dataclass
 class Plant:
     """Invented, like sim/gimbal_plant.h. torque in Nm/V for roll, pitch, yaw."""
@@ -94,11 +56,13 @@ class Plant:
     inertia: float = 1.0
     friction: float = 1.0
     gyro_noise: float = 0.08
+    arm_hz: float = 0.0             # resonance between motor and camera, 0 for a stiff arm
 
     @staticmethod
     def random(seed):
         r = np.random.default_rng(seed)
-        return Plant(tuple(3e-3 * r.uniform(0.6, 1.6, 3)), r.uniform(0.8, 1.3), r.uniform(0.4, 1.5), r.uniform(0.05, 0.12))
+        return Plant(tuple(3e-3 * r.uniform(0.6, 1.6, 3)), r.uniform(0.8, 1.3), r.uniform(0.4, 1.5), r.uniform(0.05, 0.12),
+                     r.uniform(200, 450) if seed % 2 else 0.0)
 
     def response(self):
         """True joint acceleration per volt at neutral, rad/s^2, roll, pitch, yaw."""
@@ -125,16 +89,15 @@ class Sim_Gimbal:
 
     def start(self, gains, limits, base):
         self.close()
-        self.gains = (ct.c_float * 10)(*gains.values())
         self.truth, self.ms, self.runs = [], 0, self.runs + 1
         identity = stream.gains_id(gains.values()) ^ (self.fault.kind == "wrong gains")
         setup = Setup(self.plant.torque, self.plant.inertia, self.plant.friction, self.plant.gyro_noise,
+                      self.plant.arm_hz, (ct.c_float * 19)(*gains.values()),
                       self.seed * 1000 + self.runs, identity, limits_struct(limits))
         motion = Base()
         for i, axis in enumerate(ORDER):
             for k, (amplitude, hz, phase) in enumerate(base.get(axis, ())):
                 motion.amplitude[i][k], motion.hz[i][k], motion.phase[i][k] = np.radians(amplitude), hz, phase
-        library().rig_gains(self.gains)
         self.session = library().rig_new(ct.byref(setup), ct.byref(motion))
 
     def now(self):
@@ -152,9 +115,8 @@ class Sim_Gimbal:
         f.count_shift = 700 if kind == "joint" else 0
         if kind == "throw":
             f.push_nm[2] = 0.03
-        out, truth, stop = ct.create_string_buffer(1000 + 210 * (ms // 5 + 1)), (ct.c_double * (6 * ms))(), ct.c_int()
-        library().rig_gains(self.gains)
-        n = library().rig_run(self.session, ms, ct.byref(drive), ct.byref(f), heard and kind != "cable",
+        out, truth, stop = ct.create_string_buffer(2000 + 210 * (ms // 5 + 1)), (ct.c_double * (6 * ms))(), ct.c_int()
+        n = library().rig_run(ct.c_void_p(self.session), ms, ct.byref(drive), ct.byref(f), heard and kind != "cable",
                               out, truth, ct.byref(stop))
         self.ms += ms
         self.gimbal_stop = stop.value

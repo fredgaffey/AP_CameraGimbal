@@ -249,28 +249,33 @@ class Safety(unittest.TestCase):
 
 
 class Tuning(unittest.TestCase):
-    def test_the_model_finds_the_true_response(self):
-        for seed in (1, 3):
+    def test_the_measured_axis_is_the_true_one(self):
+        for seed in (1, 2):                 # with a springy and with a stiff arm
             gimbal, store = make(seed)
             session = tune.Session(gimbal, gimbal.camera.lens, store, LIMITS, log=lambda text: None)
             models = session.identify(gains.STOCK)
             for axis, true in zip(gains.ORDER, gimbal.plant.response()):
-                self.assertLess(abs(models[axis].response - true), models[axis].half_width, axis)
-                self.assertLess(models[axis].half_width, 0.2 * true)
-                self.assertAlmostEqual(models[axis].delay_s, 0.0008, delta=0.0003)
+                self.assertAlmostEqual(models[axis].response() / true, 1, delta=0.1, msg=axis)
+            hz, real, imaginary = models["yaw"].points.T
+            inertia = np.hypot(real, imaginary) * hz
+            high = (hz > 150) & (hz < 700)
+            self.assertEqual(inertia[high].max() > 3 * np.median(inertia[hz < 60]), bool(gimbal.plant.arm_hz))
+            if gimbal.plant.arm_hz:
+                self.assertAlmostEqual(hz[high][inertia[high].argmax()] / gimbal.plant.arm_hz, 1, delta=0.05)
 
-    def test_gains_from_the_model(self):
-        """Known response in, known gains out: half the response needs twice the gain."""
-        weak, strong = ({a: gains.Model(k, 0.08 * k, 3, 0.0008) for a in gains.ORDER} for k in (60, 120))
-        for one_, two in zip(gains.choose(weak).rate, gains.choose(strong).rate):
-            np.testing.assert_allclose(np.array(one_), 2 * np.array(two), rtol=1e-3)
-        self.assertIsNone(gains.refusal(gains.choose(strong), strong))
-        self.assertIn("instability", gains.refusal(gains.choose(strong).scaled("yaw", 1.6), strong))
-        self.assertIn("limits", gains.refusal(gains.STOCK.scaled("roll", 4), None))
+    def test_gains_that_come_near_to_instability_are_refused(self):
+        models = {axis: gains.plain_axis(100, 0.0008) for axis in gains.ORDER}
+        self.assertIsNone(gains.refusal(gains.STOCK, models))
+        self.assertEqual(gains.choose(models), gains.STOCK)
+        self.assertIn("yaw too close", gains.refusal(gains.STOCK.scaled("yaw", 2.5), models))
+        self.assertIn("limits", gains.refusal(gains.STOCK.scaled("roll", 5), None))
         self.assertIn("number", gains.refusal(gains.STOCK.scaled("roll", float("nan")), None))
+        strong = {axis: gains.plain_axis(450, 0.0008) for axis in gains.ORDER}
+        self.assertIsNotNone(gains.refusal(gains.STOCK, strong))
+        self.assertIsNone(gains.refusal(gains.choose(strong), strong))
 
-    def test_a_badly_tuned_gimbal_gets_better(self):
-        gimbal, store = make(1)
+    def test_a_badly_tuned_gimbal_gets_its_known_gains_back(self):
+        gimbal, store = make(2)
         lines = []
         session = tune.Session(gimbal, gimbal.camera.lens, store, LIMITS, log=lines.append)
         bad = gains.STOCK
@@ -280,9 +285,7 @@ class Tuning(unittest.TestCase):
         best, last = session.tune(bad, motions, blocks=3, search=False)
         self.assertTrue(last.better, lines)
         self.assertLess(last.high, -0.2)
-        true = gains.choose({a: gains.Model(k, 0, 3, 0.0008) for a, k in zip(gains.ORDER, gimbal.plant.response())})
-        for found, known in zip(best.rate, true.rate):
-            self.assertAlmostEqual(found[0] / known[0], 1, delta=0.15)
+        self.assertEqual(best, gains.STOCK, "stock's gains are safe on this plant")
         self.assertEqual(store.best(), best)
         self.assertEqual(store.revert(), bad)
         # The same gains under two names must not look like progress.
@@ -315,7 +318,7 @@ class Tuning(unittest.TestCase):
     def test_a_failed_last_check_goes_back(self):
         gimbal, store = make(1)
         session = tune.Session(gimbal, gimbal.camera.lens, store, LIMITS, log=lambda text: None)
-        session.identify = lambda g: setattr(session, "models", {a: gains.Model(100, 8, 3, .0008) for a in gains.ORDER})
+        session.identify = lambda g: setattr(session, "models", {a: gains.plain_axis(450, .0008) for a in gains.ORDER})
         answers = iter((tune.Verdict(True, -.2, -.3, -.1, "better"), tune.Verdict(False, .1, 0, .2, "not proven")))
         asked = []
         session.compare = lambda a, b, motions, *_: asked.append(set(motions)) or next(answers)
@@ -375,8 +378,8 @@ class Wire:
         if self.old:
             return
         if command == hardware.START:
-            values = gains.Gains.of(np.frombuffer(payload[:40], "<f4"))
-            limits = sim.Bench_Limits.from_buffer_copy(payload[40:])
+            values = gains.Gains.of(np.frombuffer(payload[:76], "<f4"))
+            limits = sim.Bench_Limits.from_buffer_copy(payload[76:])
             assert abs(limits.run_ms - LIMITS.run_s * 1000) < 1 and abs(limits.current - LIMITS.current) < 1e-6
             self.gimbal.start(values, LIMITS, {})
             self.out += self.reply(command, stream.gains_id(values.values()).to_bytes(4, "little") + b"\0")
