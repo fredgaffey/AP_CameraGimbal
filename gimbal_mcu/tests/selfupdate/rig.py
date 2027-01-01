@@ -19,7 +19,8 @@ sys.path[:0] = [str(ROOT / "gimbal_mcu/boards/siyi_a8/tests"), str(ROOT / "gimba
 from unicorn.arm_const import (UC_ARM_REG_FAULTMASK, UC_ARM_REG_IPSR, UC_ARM_REG_LR, UC_ARM_REG_PC,  # noqa: E402
                                UC_ARM_REG_R0, UC_ARM_REG_SP, UC_ARM_REG_XPSR)
 
-import machine as board_model  # noqa: E402
+import machine as board_model
+import usb_machine  # noqa: E402
 import selfupdate_package as pack  # noqa: E402
 from machine import APP, FLASH, LOADER_LOOP, READY, STATE  # noqa: E402
 
@@ -105,7 +106,7 @@ def journal_records(flash):
     return sorted(found, key=lambda r: r["sequence"])
 
 
-class Rig(board_model.Machine):
+class Rig(usb_machine.UsbMachine):       # with USB, or the driver would restart once a second
     known = {}      # SHA-256 of an image -> its symbol addresses
 
     def __init__(self, flash, seed=1):
