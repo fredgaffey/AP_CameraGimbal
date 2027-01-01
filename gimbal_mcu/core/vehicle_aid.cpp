@@ -63,7 +63,7 @@ void Vehicle_Aid::project(const Joint_Trig &joints, bool inverted)
     vehicle_yaw_ = atan2f(north, east);
 }
 
-void Vehicle_Aid::update_yaw(bool aided, float camera_yaw_rad, float dt_s)
+void Vehicle_Aid::update_yaw(bool aided, bool current, float camera_yaw_rad, float dt_s)
 {
     constexpr float LIMIT_RADS = 0.06108652f;
     constexpr uint16_t SETTLE = 5000;
@@ -79,6 +79,11 @@ void Vehicle_Aid::update_yaw(bool aided, float camera_yaw_rad, float dt_s)
             settle_ = 3999;
         }
     }
+    if (!current) {
+        yaw_ = wrap_pi(yaw_ + yaw_rads * dt_s);
+        yaw_out_ = wrap_pi(yaw_out_ + yaw_rads * dt_s);
+        return;
+    }
     const float last = yaw_;
     float gain = 1.0f;
     if (settle_ < SETTLE) {
@@ -93,11 +98,8 @@ void Vehicle_Aid::update_yaw(bool aided, float camera_yaw_rad, float dt_s)
         integral_ = clamp(integral_ + 0.01f * error * dt_s, LIMIT_RADS);
         correction_ = clamp(integral_ + 0.1f * error, LIMIT_RADS);
     }
-    if (settle_ != 1) {
-        turns_ += yaw_ - last > PI_F ? -1 : (yaw_ - last < -PI_F ? 1 : 0);
-    }
-    const float continuous = yaw_ + 2.0f * PI_F * static_cast<float>(turns_);
-    yaw_out_ += gain * (continuous - yaw_out_);
+    // Stock counts turns here, and loses float precision over a long flight.
+    yaw_out_ = gain == 1.0f ? yaw_ : wrap_pi(yaw_out_ + gain * wrap_pi(yaw_ - yaw_out_));
 }
 
 }  // namespace Gimbal

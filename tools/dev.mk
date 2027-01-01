@@ -710,9 +710,16 @@ gimbal-mcu-test: build/gimbal_mcu/axis_pid.so build/gimbal_mcu/controller_sim_a8
 # Needs Unicorn 2 in GIMBAL_MCU_PYTHON and the Arm GCC 10 toolchain. Independent cases run
 # in parallel. CASE="motor stalls" selects by substring.
 GIMBAL_MCU_PYTHON ?= $(HOME)/gimble/.venv/bin/python
-.PHONY: gimbal-mcu-port gimbal-mcu-port-test
+.PHONY: gimbal-mcu-port gimbal-mcu-port-test gimbal-mcu-port-bench-motors
 gimbal-mcu-port:
 	$(MAKE) -f gimbal_mcu/boards/siyi_a8/build.mk OUT=build/siyi_a8/locked
+
+# BENCH ONLY: can drive the motors, once a debugger opens the gate. The loader refuses it.
+# Built only after its motor registers have been compared with stock again.
+gimbal-mcu-port-bench-motors:
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/suite.py --results build/siyi_a8/bench-results.json \
+		motor-equal motor-one-writer
+	$(MAKE) -f gimbal_mcu/boards/siyi_a8/build.mk OUT=build/siyi_a8/bench-motors DEFINES="-DSIYI_A8_MOTOR_UNLOCK=1"
 
 gimbal-mcu-port-test:
 	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/suite.py $(CASE)
@@ -721,7 +728,8 @@ gimbal-mcu-port-test:
 # vendor's 0.4.12 image (A8_VENDOR_0412). Exits 2 if anything could not be run.
 .PHONY: gimbal-mcu-usbdev-test
 gimbal-mcu-usbdev-test:
-	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/usb_suite.py $(CASE)
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/usb_suite.py $(CASE); first=$$?; \
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/usb_review.py $(CASE) && exit $$first
 
 # Findings of the independent link review, each a case. CASE=name runs one.
 .PHONY: gimbal-mcu-links-review-test
@@ -811,3 +819,15 @@ gimbal-mcu-selfupdate-test:
 .PHONY: gimbal-mcu-updater-test
 gimbal-mcu-updater-test:
 	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/tests/updater_gate.py
+
+# Motor-locked bench package for the A8 gimbal MCU, from the committed sources, in
+# build/a8-mcu-bench. The test builds it, then runs the real tools, the original loader and both
+# stock applications in Unicorn 2, and the serial code on pseudo-terminals. It never opens a real
+# port. Needs A8_DUMP and A8_VENDOR_0412 as above. Exits nonzero while anything was not run,
+# which includes everything that only hardware can show.
+.PHONY: gimbal-mcu-bench-package gimbal-mcu-bench-test
+gimbal-mcu-bench-package:
+	python3 -B gimbal_mcu/tools/a8_bench_package.py
+
+gimbal-mcu-bench-test:
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/bench_suite.py $(CASE)

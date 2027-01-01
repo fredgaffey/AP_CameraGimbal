@@ -5,6 +5,7 @@
   A8GIMBAL.TXT     the manifest that permits installing the package
 
 python3 selfupdate_package.py BUILD_DIR OUT_DIR VERSION
+python3 selfupdate_package.py layout     first and end address of both slot images, and of the window
 """
 import hashlib
 import struct
@@ -12,11 +13,16 @@ import sys
 import zlib
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from a8_loader_protocol import IMAGE_END  # noqa: E402
+
 PAGE = 2048
 STAGE, STAGE_SIZE = 0x08003800, 4 * PAGE
 JOURNAL = 0x08005800
-SLOT_SIZE = 118 * PAGE
-SLOTS = (0x08006800, 0x08006800 + SLOT_SIZE)
+SLOTS_BASE = JOURNAL + 2 * PAGE
+SLOT_SIZE = (IMAGE_END - SLOTS_BASE) // PAGE // 2 * PAGE     # the saved settings follow
+SLOTS = (SLOTS_BASE, SLOTS_BASE + SLOT_SIZE)
 IMAGE_MAX = SLOT_SIZE - PAGE
 BOARD = 0x334D3841
 NO_SLOT = 0xFF
@@ -101,6 +107,8 @@ def main(build_dir, out_dir, version):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["layout"]:
+        sys.exit(print(*[hex(base + n) for base in SLOTS for n in (PAGE, SLOT_SIZE)], hex(IMAGE_END)))
     if len(sys.argv) != 4:
         sys.exit(__doc__)
     main(*sys.argv[1:])

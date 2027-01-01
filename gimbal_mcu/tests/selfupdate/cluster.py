@@ -21,6 +21,7 @@ from rig import ROOT
 CLIENT = Path.home() / "random_stuff/load_balancer"
 NEED_STOCK = {"usb_routes", "guard_page_across_stock", "second_transfer_before_restart", "loader_refuses_slot_image",
               "slot_image_has_loader_marker"}
+LONG = {f"power_cuts_{n}" for n in range(1, 8)}      # left out of the mutation runs and their controls
 COMMAND = ("tar -xJf build.tar.xz && python3 -m pip install -q --target pylib unicorn==2.1.4 && "
            "PYTHONPATH=pylib python3 -B gimbal_mcu/tests/selfupdate/run.py ")
 
@@ -49,7 +50,8 @@ def bundle(directory, names):
                 shutil.copy(build / slot / "app.bin", target / build.name / slot)
                 found = rig.board_model.symbols(build / slot / "app.elf")
                 (target / build.name / slot / "names.json").write_text(json.dumps(
-                    {key: found[key] for key in ("delay_us", "main_loop", "flash_erase", "test_demand", "test_stuck") if key in found}))
+                    {key: found[key] for key in ("delay_us", "main_loop", "flash_erase", "settings_flash_save", "test_stuck", "motor_bench_permits",
+                                                           "motor_bench_request", "motor_bench_deadline", "motor_bench_demand_v", "ticks") if key in found}))
     # The variants are nearly the same, so xz makes them small enough to push.
     subprocess.run(["tar", "-cJf", "build.tar.xz", "build"], cwd=directory, check=True)
     shutil.rmtree(directory / "build")
@@ -61,8 +63,8 @@ def bundle(directory, names):
 def submit(directory, name, group, cases):
     command = ("export SELFUPDATE_PREBUILT=1 A8_MCU_IMAGE=$PWD/controller.bin; " + COMMAND + " ".join(cases))
     subprocess.run([sys.executable, "-m", "lb.submit", "--push", str(directory), "-n", name, "--kind",
-                    "gimbal-selfupdate", "--group", group, "--owner", "AP_CameraGimbal", "--priority", "10",
-                    "--cpu", "4000", "--mem", "1000", "--timeout", "2h", "--", "bash", "-c", command],
+                    "gimbal-selfupdate", "--group", group, "--owner", "AP_CameraGimbal", "--priority", "0",
+                    "--cpu", "4000", "--mem", "1000", "--timeout", "4h", "--", "bash", "-c", command],
                    cwd=CLIENT, check=True)
 
 
@@ -74,7 +76,7 @@ def main(out, *wanted):
     wanted = wanted or ("all",)
     suite, sweeps = [*run.CONTROLS, *run.SCENARIOS], list(run.SWEEPS)
     names = {"all": suite + sweeps, "suite": suite, "sweeps": sweeps}.get(wanted[0], list(wanted))
-    with ProcessPoolExecutor(max_workers=3) as pool:
+    with ProcessPoolExecutor(max_workers=2) as pool:
         run.prepare_all(pool, names)
     stock = [n for n in names if n in NEED_STOCK]
     release = [n for n in names if n.startswith("release_")]

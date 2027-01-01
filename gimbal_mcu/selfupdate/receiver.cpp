@@ -28,6 +28,7 @@ constexpr uint32_t UNIQUE_ID = 0x1FFFF7F0;        // as the USB serial number
 enum class Phase : uint8_t { IDLE, RECEIVING, CHECKING, READY };
 
 Phase phase;
+volatile bool hold = true;  // read by the sensor interrupt, which drives the motors only without it
 bool healthy, updatable, stable;
 uint64_t healthy_since, last_frame, last_byte, reset_at;
 Slot_Header incoming;
@@ -75,6 +76,7 @@ bool record_state(const State &s, bool may_erase = true)
 void stop_session()
 {
     phase = Phase::IDLE;
+    hold = trial;
     incoming.crc = 0;
     next_offset = 0;
     flash_open(NO_SLOT);
@@ -128,13 +130,20 @@ Code begin(const uint8_t *payload, size_t length, uint64_t now)
     if (same_bytes(s.rejected, header.build, BUILD_ID)) {
         return Code::REJECTED_BEFORE;
     }
+    stop_session();
+    // From here the motors cannot start. They may have started since the check above.
+    hold = true;
+    if (Siyi_A8::motor_active()) {
+        hold = false;
+        return Code::MOTORS_ACTIVE;
+    }
     // The spare image stops counting as a fallback before any of it is erased.
     s.previous_ok = 0;
     s.candidate = NO_SLOT;
     s.starts = 0;
     s.result = Result::NONE;
-    stop_session();
     if (!record_state(s)) {
+        hold = false;
         return Code::FLASH_FAILED;
     }
     flash_open(spare_slot());
@@ -363,14 +372,14 @@ void confirm()
         restart();  // trying again on every pass would wear the flash
     }
     slot_mark_confirmed(own_slot());
-    trial = false;
+    trial = hold = false;
 }
 
 }  // namespace
 
 bool update_holds_motors()
 {
-    return trial || phase != Phase::IDLE;
+    return hold;
 }
 
 void update_poll(uint64_t now, const uint8_t *data, size_t length)
@@ -378,7 +387,7 @@ void update_poll(uint64_t now, const uint8_t *data, size_t length)
     static bool started;
     if (!started) {
         started = true;
-        trial = on_trial();
+        hold = trial = on_trial();
         if (!slot_header(own_slot(), own) || !journal_read(recorded)) {
             recorded = State{};  // replies stay empty. Updates read the journal again
         }
@@ -456,7 +465,14 @@ bool boot_guard_mark_healthy(bool erase_allowed)
         return true;
     }
     s.crashes = s.unfinished = 0;
-    return journal_write(s, 0, erase_allowed);
+    // The motors must not start during an erase. A write alone does not hold them.
+    const bool before = hold;
+    hold = true;
+    const bool may_erase = erase_allowed && !motor_active();
+    hold = before || may_erase;
+    const bool written = journal_write(s, 0, may_erase);
+    hold = before;
+    return written;
 }
 
 // The first stage reaches the loader without USB help from this image, so a USB fault does

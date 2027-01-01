@@ -22,7 +22,7 @@ from unicorn.arm_const import (UC_ARM_REG_FAULTMASK, UC_ARM_REG_IPSR, UC_ARM_REG
 import machine as board_model
 import usb_machine  # noqa: E402
 import selfupdate_package as pack  # noqa: E402
-from machine import APP, FLASH, LOADER_LOOP, READY, STATE  # noqa: E402
+from machine import APP, FLASH, LOADER_LOOP, READY, SETTINGS, STATE  # noqa: E402
 
 PAGE = 2048
 JOURNAL = pack.JOURNAL
@@ -91,8 +91,11 @@ def put(image, address, data):
 
 
 def page_hash(flash):
-    """What no update may change: loader, first stage, spare page, guard page, saved pages."""
-    return hashlib.sha256(flash[:STAGE_END - FLASH] + flash[SLOT_END[1] - FLASH:0x7F800]).hexdigest()
+    """What no update may change: loader, first stage, spare page, guard page, saved pages.
+
+    The application keeps settings in two more pages. See _may_change()."""
+    parts = ((FLASH, STAGE_END), (SLOT_END[1], SETTINGS), (SETTINGS + 2 * PAGE, STATE))
+    return hashlib.sha256(b"".join(flash[a - FLASH:b - FLASH] for a, b in parts)).hexdigest()
 
 
 def journal_records(flash):
@@ -208,6 +211,8 @@ class Rig(usb_machine.UsbMachine):       # with USB, or the driver would restart
             return True
         if any(base + 128 <= address < base + 140 for base in SLOTS):
             return True     # marks after the header, also of the running slot
+        if SETTINGS <= address < SETTINGS + 2 * PAGE:
+            return not STAGE_END > pc       # the application's own, never the first stage's
         return any(base <= address < end and not base <= pc < end for base, end in zip(SLOTS, SLOT_END))
 
     def _flash_write(self, u, access, a, size, value, _):
@@ -220,6 +225,8 @@ class Rig(usb_machine.UsbMachine):       # with USB, or the driver would restart
             self.violations.append(("store outside the update area", hex(a), hex(pc)))
         if old != 0xFFFFFFFF and value != 0:
             self.violations.append(("programmed twice", hex(a), hex(old), hex(value)))
+        if SETTINGS <= a < SETTINGS + 2 * PAGE and self.motors() == "driven":
+            self.violations.append(("settings written while the motors are driven", hex(a)))
         mode = self._operation("program")
         new = old & value
         self.log.append(("write", a, value))
@@ -237,6 +244,10 @@ class Rig(usb_machine.UsbMachine):       # with USB, or the driver would restart
         if self.unlocked < 2 or not self._may_change(page, pc):
             self.violations.append(("erase outside the update area", hex(page), hex(pc)))
             return
+        if self.motors() == "driven":
+            self.violations.append(("erased while the motors are driven", hex(page)))
+        if SETTINGS <= page < SETTINGS + 2 * PAGE and self.next_tick is not None:
+            self.violations.append(("settings erased after the start", hex(page)))
         self.time += 20000
         mode = self._operation("erase")
         self.log.append(("erase", page))
@@ -353,7 +364,7 @@ class Camera:
         rig.advance(len(data) / 23040)      # time on the wire
         if rig.r32(0x40020094) & 1:         # the receive DMA runs
             rig.receive(5, data)
-        rig.advance(timeout, lambda m: len(m.transmitted[5]) >= 66 * want)
+        rig.advance(timeout, lambda m: len(m.transmitted[5]) >= 66 * want and len(replies(m.transmitted[5])) >= want)
         return rig.transmitted[5]
 
     def ask(self, kind, payload=b"", timeout=0.3):
@@ -361,6 +372,12 @@ class Camera:
         answer = [r for r in replies(self.raw(frame(kind, payload, self.sequence), timeout))
                   if r["sequence"] == self.sequence and r["type"] == kind]
         return answer[0] if answer else None
+
+    def until_answer(self, seconds=6):
+        """Wait for the first reply after a start."""
+        end = self.rig.time + seconds * 1e6
+        while self.rig.time < end and self.ask(QUERY, timeout=0.02) is None:
+            pass
 
     def until_healthy(self, seconds=12):
         seen = {}
@@ -406,7 +423,7 @@ class Camera:
                 return answer
             if self.rig.where == "loader":
                 return None
-            if answer is None and self.rig.launches[-1][1] and self.rig.journal()["candidate"] == pack.NO_SLOT:
+            if answer is None and self.rig.launches and self.rig.launches[-1][1] and self.rig.journal()["candidate"] == pack.NO_SLOT:
                 return None     # confirmed, yet it does not answer
             self.rig.advance(interval)
         return None

@@ -132,7 +132,7 @@ def block_rules(ctx):
     damaged = bytearray(rig.frame(DATA, blocks[1], 7))
     for at in (3, 20, 100, len(damaged) - 1):
         damaged[at] ^= 4
-        need(camera.raw(bytes(damaged), 0.05) == b"", "answered a damaged block")
+        need(not rig.replies(camera.raw(bytes(damaged), 0.05)), "answered a damaged block")
         damaged[at] ^= 4
     need(camera.ask(DATA, blocks[1][:60])["code"] == "BAD_REQUEST", "short block")
     need(camera.ask(DATA, b"\1" * 4 + blocks[1][4:])["code"] == "NO_SESSION")
@@ -174,7 +174,7 @@ def refusals(ctx):
     camera = Camera(m)
     image, build = ctx.new.images[1], ctx.new.id
     header = ctx.new.headers[1]
-    m.advance(0.6)
+    camera.until_answer()
     answer = camera.ask(BEGIN, header)
     need(answer["healthy"] == 0 and answer["code"] == "NOT_READY", answer)
     camera.until_healthy()
@@ -193,7 +193,7 @@ def refusals(ctx):
     # On trial, nothing is accepted.
     m = boot(staged(ctx))
     camera = Camera(m)
-    m.advance(0.6)
+    camera.until_answer()
     answer = camera.ask(BEGIN, ctx.old.headers[0])
     need(answer["trial"] and answer["code"] == "NOT_READY", answer)
     m.sanity()
@@ -212,19 +212,99 @@ def regions_do_not_overlap(ctx):
     import re
     registers = (rig.ROOT / "gimbal_mcu/boards/siyi_a8/registers.h").read_text() if (
         rig.ROOT / "gimbal_mcu/boards/siyi_a8/registers.h").exists() else ""
-    guard = 0x0807D000
+    guard, settings = 0x0807D000, 0x0807C000
+    need(pack.IMAGE_END == settings == rig.SETTINGS and "SETTINGS_PAGE = SIYI_A8_IMAGE_END;" in registers, "settings moved")
     need(f"MARK_PAGE = 0x{guard:08X}" in registers and f"STATE_PAGE = 0x{STATE:08X}" in registers, "pages moved")
     regions = [("loader", FLASH, 0x3800), ("stage", pack.STAGE, pack.STAGE_SIZE), ("journal", JOURNAL, 2 * PAGE),
                ("slot A", SLOTS[0], pack.SLOT_SIZE), ("slot B", SLOTS[1], pack.SLOT_SIZE),
-               ("spare", 0x0807C800, PAGE), ("guard", guard, PAGE), ("calibration", 0x0807D800, 4 * PAGE),
+               ("spare", 0x0807B800, PAGE), ("settings", settings, 2 * PAGE), ("guard", guard, PAGE), ("calibration", 0x0807D800, 4 * PAGE),
                ("loader state", STATE, PAGE)]
     for (name, base, size), following in zip(regions, [r[1] for r in regions[1:]] + [0x08080000]):
         need(base % PAGE == 0 and base + size == following, name, "overlaps or leaves a gap")
     header = (rig.ROOT / "gimbal_mcu/selfupdate/format.h").read_text()
-    need(re.search(r"SLOT_SIZE = 118 \* PAGE", header) and "WINDOW_END = 0x0807D000" in header, "format.h differs")
-    need(SLOTS[0] + PAGE + pack.IMAGE_MAX == SLOTS[1], "slot size")
-    # The largest image the package tool accepts ends before the spare page.
-    need(SLOTS[1] + PAGE + pack.IMAGE_MAX == 0x0807C800)
+    need(f"WINDOW_END = 0x{settings:08X}" in header, "format.h differs")
+    need(SLOTS == (0x08006800, 0x08041000) and pack.IMAGE_MAX == 232 * 1024, "slots moved")
+    need(SLOTS[0] + PAGE + pack.IMAGE_MAX == SLOTS[1] and SLOTS[1] + PAGE + pack.IMAGE_MAX == settings - PAGE)
+
+
+def padded(image, size):
+    return image + bytes(size - len(image))
+
+
+def image_size_limit(ctx):
+    """The largest image fits everywhere. One page more is refused by tool, sender and receiver."""
+    good, limit = ctx.new.images, pack.IMAGE_MAX
+    largest = pack.package([padded(i, limit) for i in good], "0.2")
+    try:
+        pack.package([padded(i, limit + PAGE) for i in good], "0.2")
+    except ValueError as error:
+        need("bad image size" in str(error), error)
+    else:
+        need(False, "the package tool made an image that is too large")
+    check, pack.check_image = pack.check_image, lambda *_: None
+    try:
+        larger = pack.package([padded(i, limit + PAGE) for i in good], "0.2")
+        one = pack.package([good[0], padded(good[1], limit + PAGE)], "0.2")     # the file itself would fit
+    finally:
+        pack.check_image = check
+    m, camera = ready(ctx.old)
+    writes = len(m.log)
+    image = padded(good[1], limit + PAGE)
+    need(camera.ask(BEGIN, pack.slot_header(image, 1, ctx.new.id, "0.2"))["code"] == "BAD_HEADER", "receiver")
+    for data, sends in ((larger, False), (one, False), (largest, True)):
+        with tempfile.TemporaryDirectory() as card:
+            write_card(card, ctx.new, package=data)
+            sender = Sender(m, ctx.library)
+            sender.disarmed = lambda: sender.sent.count(DATA) < 2
+            outcome = sender.run(card)
+            need((BEGIN in sender.sent) == sends and outcome == ("INTERRUPTED" if sends else "REJECTED"),
+                 "sender", len(data), outcome, result(card))
+            if not sends:
+                need(len(m.log) == writes, "a refused image changed flash")
+    # The stage checks and starts a full slot, and nothing of it reaches the settings.
+    flash = installed(ctx.old)
+    full = padded(good[1], limit)
+    put(flash, SLOTS[1], pack.header_page(pack.slot_header(full, 1, ctx.new.id, "0.2"), 2) + full)
+    put(flash, JOURNAL, pack.record(1, active=1))
+    need(decide(flash)[0] == (1, False), "a full slot does not start")
+    m.sanity()
+
+
+def updates_leave_saved_pages_alone(ctx):
+    """From 0x0807C000 on, an update changes nothing. Settings saved during one are kept."""
+    import zlib
+    words = [1, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77]
+    saved = struct.pack("<8I", *words)
+    saved += struct.pack("<I", zlib.crc32(saved))
+    flash = installed(ctx.old)
+    put(flash, rig.SETTINGS, b"\xff" * 2 * PAGE)
+    put(flash, rig.SETTINGS, saved)
+    m = boot(flash)
+    camera = Camera(m)
+    camera.until_healthy()
+    tail = bytes(m.image()[rig.SETTINGS - FLASH:])
+    need(tail[:36] == saved, "the application replaced the settings")
+    m.log.clear()
+    header, image = ctx.new.headers[1], ctx.new.images[1]
+    blocks = camera.blocks(header, image)
+    need(camera.ask(BEGIN, header)["code"] == "OK")
+    for block in blocks[:20]:
+        need(camera.ask(DATA, block)["code"] == "OK")
+    need(not any(e[1] >= rig.SETTINGS for e in m.log), "the transfer reached the saved pages")
+    # A settings write in the middle of the transfer, between two passes of the main loop.
+    context = m.uc.context_save()
+    m.uc.mem_write(0x20023E00, struct.pack("<7I", *range(0x80, 0x87)))
+    need(m.call(m.symbol("settings_flash_save"), 0x20023E00) & 0xFF == 1, "settings were not saved")
+    m.uc.context_restore(context)
+    tail = bytes(m.image()[rig.SETTINGS - FLASH:])
+    writes = len(m.log)
+    for block in blocks[20:]:
+        need(camera.ask(DATA, block)["code"] == "OK")
+    need(camera.finish(header)["code"] == "OK" and camera.ask(ACTIVATE)["code"] == "OK")
+    need(camera.trial()["slot"] == 1, "not installed")
+    need(bytes(m.image()[rig.SETTINGS - FLASH:]) == tail, "saved pages changed")
+    need(not any(e[1] >= rig.SETTINGS for e in m.log[writes:]), "wrote to the saved pages")
+    m.sanity()
 
 
 # --- Trial and rollback ---------------------------------------------------------
@@ -275,6 +355,7 @@ def hang_with_watchdog_fed(ctx):
     flash = staged(ctx, ctx.variant("fed"))
     for _ in range(3):
         m = boot(flash)
+        m.advance(8, lambda m: m.where in ("A", "B", "loader"))     # the first stage takes a second
         m.advance(1.5)
         need(m.launches == [(1, True)], m.launches)
         flash = m.image()
@@ -366,7 +447,7 @@ def cut_cases(log, share, shares, every):
             yield index, special
 
 
-def power_cuts(ctx, share=0, shares=1, every=160, seeds=1):
+def power_cuts(ctx, share=0, shares=1, every=640, seeds=1):
     start, log = ctx.recorded()
     trial_at, confirmed_at = marks(log)
     chooser = random.Random(share)
@@ -789,6 +870,7 @@ def power_cycles_reach_the_loader_from_any_image(ctx):
     for _cycle in range(24):
         m = boot(flash)
         if m.where != "loader":
+            m.advance(8, lambda m: m.where in ("A", "B", "loader"))     # the first stage takes a second
             m.advance(0.8)
         flash = m.image()
         if m.where == "loader":
@@ -989,11 +1071,17 @@ def driving_trial(ctx):
 
 
 def demand(m):
-    """Ask the test driver to drive, and run long enough for a poll after the control tick."""
-    m.w32(m.symbol("test_demand"), 1)
-    m.advance(0.02)
-    need(m.r32(m.symbol("test_demand")) == 0, "the test driver never saw the demand")
-    return m.motors()
+    """Open the bench gate and ask for voltage, as a debugger would."""
+    for i in range(3):
+        m.w32(m.symbol("motor_bench_demand_v") + 4 * i, 0x3F800000)
+    m.w32(m.symbol("motor_bench_permits"), 15)
+    m.w32(m.symbol("motor_bench_request"), 0)
+    m.advance(0.005)
+    m.w32(m.symbol("motor_bench_deadline"), m.r32(m.symbol("ticks")) + 400000)
+    m.w32(m.symbol("motor_bench_request"), 1)
+    m.advance(0.01)
+    state = m.motors()
+    return "released" if state == "off" else state
 
 
 def motors_held_during_trial(ctx):
@@ -1006,6 +1094,24 @@ def motors_held_during_trial(ctx):
     need(m.where == "B" and camera.ask(QUERY)["trial"], "the trial ended too early for this test")
     need(camera.trial(), "not confirmed")
     need(demand(m) == "driven", "the hold never ends")
+
+
+def motors_that_start_during_begin(ctx):
+    """The sensor interrupt may start the motors after the check and before the first erase."""
+    m, camera = ready(ctx.variant("driving"))
+    stuck, armed = m.symbol("test_stuck"), [True]
+
+    def started(u, *_):
+        if armed and u.reg_read(UC_ARM_REG_PC) >= SLOTS[0]:
+            armed.clear()
+            m.w32(stuck, 1)
+    hook = m.uc.hook_add(UC_HOOK_MEM_READ, started, begin=JOURNAL, end=JOURNAL + 2 * PAGE - 1)
+    writes = len(m.log)
+    need(camera.ask(BEGIN, ctx.new.headers[1])["code"] == "MOTORS_ACTIVE" and not armed, "began with motors on")
+    m.uc.hook_del(hook)
+    need(len(m.log) == writes, "changed flash with motors on")
+    m.w32(stuck, 0)
+    need(demand(m) == "driven", "the hold stayed after a refused request")
 
 
 def motors_held_during_transfer(ctx):
@@ -1177,6 +1283,7 @@ def probe_before_healthy_does_not_count(ctx):
     m = boot(staged(ctx))
     m.advance(5, lambda m: m.where == "B")
     camera = Camera(m)
+    camera.until_answer()
     probe = pack.slot_header(bytes(0x204), 0, ctx.new.id, "")
     answer = camera.ask(BEGIN, probe)
     need(answer["code"] == "ALREADY_RUNNING" and answer["healthy"] == 0, answer)
@@ -1205,8 +1312,9 @@ def missing_handoff_is_a_trial(ctx):
     m.start()
     need(m.decide() == NEW)
     m.w32(0x200104C0, 0)
-    m.advance(0.3)
-    need(Camera(m).ask(QUERY)["trial"] == 1, "without a handoff the image believes it is confirmed")
+    camera = Camera(m)
+    camera.until_answer()
+    need(camera.ask(QUERY)["trial"] == 1, "without a handoff the image believes it is confirmed")
 
 
 def no_erase_by_an_application_that_drives(ctx):

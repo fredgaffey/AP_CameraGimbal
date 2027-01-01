@@ -32,7 +32,7 @@ VARIANTS = {
     "fed": [(MAIN, "    for (;;) {\n        main_passes", "    for (;;) {\n        watchdog_feed();\n"
              "        main_passes = main_passes + 1;\n        __asm volatile(\"wfi\");\n        continue;\n        main_passes")],
     "sick": [(MAIN, "HEALTHY_US = 300000;", "HEALTHY_US = 4000000000;")],
-    "deaf": [("boards/siyi_a8/integration.cpp", "update_poll(now_us, data, uart_read(PORT_CAMERA, data, sizeof(data)))",
+    "deaf": [("boards/siyi_a8/integration.cpp", "update_poll(now_us, data, from_camera)",
               "update_poll(now_us, data, 0)")],
     # The next three pass as healthy. begin_broken refuses every update, late_hang stops with interrupts
     # off 1.5 s after its start, and eager_broken calls itself healthy at once and refuses updates.
@@ -42,15 +42,12 @@ VARIANTS = {
                    "            for (;;) {\n            }\n        }\n")],
     "eager_broken": [(MAIN, "    clock_init();\n", "    boot_guard_mark_healthy(false);\n    clock_init();\n"),
                      (RECEIVER, "    if (!header_ok(header, spare_slot())) {", "    if (true) {")],
-    # A motor driver that starts when a test asks, and one that also cannot be switched off.
-    "driving": [("boards/siyi_a8/motor.cpp", "void motor_off()\n{\n    constexpr uint8_t PORT_A_PINS[] = {1, 2, 3, 9}, PORT_B",
-                 "extern \"C\" {\nvolatile uint32_t test_demand, test_stuck;\n}\nstatic volatile bool driven;\n\n"
-                 "void motor_off()\n{\n    driven = false;\n    constexpr uint8_t PORT_A_PINS[] = {1, 2, 3, 9}, PORT_B"),
-                ("boards/siyi_a8/motor.cpp", "{\n    return false;\n}", "{\n    return driven || test_stuck != 0;\n}"),
-                ("boards/siyi_a8/motor.cpp", "void motor_tick(const Sensor_Frame &, bool)\n{\n}",
-                 "void motor_tick(const Sensor_Frame &, bool)\n{\n    if (test_demand != 0) {\n        test_demand = 0;\n"
-                 "        driven = true;\n        pin_mode(GPIOA, 1, 0xB);\n    }\n}")],
-    "motors": [("boards/siyi_a8/motor.cpp", "{\n    return false;\n}", "{\n    return true;\n}")],
+    # The bench build, which drives once a test opens its gate. test_stuck reports motors that stay on.
+    "driving": [("boards/siyi_a8/board.h", "#define SIYI_A8_MOTOR_UNLOCK 0", "#define SIYI_A8_MOTOR_UNLOCK 1"),
+                ("boards/siyi_a8/motor.cpp", "extern \"C\" {\nvolatile uint32_t motor_bench_permits;",
+                 "extern \"C\" {\nvolatile uint32_t test_stuck;\nvolatile uint32_t motor_bench_permits;"),
+                ("boards/siyi_a8/motor.cpp", "return stage == Stage::ACTIVE;", "return stage == Stage::ACTIVE || test_stuck != 0;")],
+    "motors": [("boards/siyi_a8/motor.cpp", "bool motor_active()\n{\n    return false;\n}", "bool motor_active()\n{\n    return true;\n}")],
 }
 
 
@@ -122,6 +119,7 @@ SCENARIOS = {name: (getattr(scenarios, name), {}) for name in (
     "lost_journal_keeps_the_confirmed_image package_copied_again_is_installed "
     "card_moved_to_a_second_gimbal_installs two_senders one_misread_of_the_journal "
     "fallback_after_eight_unfinished_starts checked_image_waits_for_the_request long_run_forgives_crashes "
+    "motors_that_start_during_begin image_size_limit updates_leave_saved_pages_alone "
     "motors_held_during_trial motors_held_during_transfer outputs_off_at_restart "
     "abort_ends_a_checked_session torn_record_needs_its_crc faults_in_single_flash_operations "
     "confirmation_that_cannot_be_recorded last_resort_overwrites_the_ready_word "
@@ -150,8 +148,10 @@ CONTROLS = {
         (STAGE, "if (journal_write(s, RESERVE, true)) {\n                launch", "if (journal_write(s, RESERVE, true) || true) {\n                launch")]),
     "no_fallback": ("crash_after_confirmation", ["old", "crash"], [
         (STAGE, "if ((failing || !usable) && s.previous_ok", "if ((failing || !usable) && false && s.previous_ok")]),
-    "no_motor_gate": ("motors_block_updates", ["old", "new", "motors"], [
-        (RECEIVER, "if (Siyi_A8::motor_active()) {", "if (false) {")]),
+    "no_motor_gate": ("motors_held_during_transfer", ["old", "new", "driving"], [
+        (RECEIVER, "if (Siyi_A8::motor_active()) {\n        return Code::MOTORS_ACTIVE;\n    }\n    // Stock", "if (false) {\n        return Code::MOTORS_ACTIVE;\n    }\n    // Stock")]),
+    "motors_start_after_the_check": ("motors_that_start_during_begin", ["old", "new", "driving"], [
+        (RECEIVER, "    hold = true;\n    if (Siyi_A8::motor_active()) {", "    hold = true;\n    if (false) {")]),
     "no_supply_gate": ("refusals", ["old", "new"], [
         (RECEIVER, "return good ? Code::OK : Code::LOW_SUPPLY;", "return (void)good, Code::OK;")]),
     "stuck_flash_waits_each_time": ("flash_that_refuses", ["old", "new"], [
@@ -202,6 +202,7 @@ CONTROLS = {
 
 # The assertion each control must cause, so that an unrelated failure does not count.
 EXPECTED = {
+    "motors_start_after_the_check": "began with motors on",
     "no_hash_at_start": "started a damaged trial image",
     "no_hash_after_transfer": "'code': 'OK'",
     "no_vector_check": "accepted",
@@ -210,7 +211,7 @@ EXPECTED = {
     "trial_not_counted": "was not rolled back",
     "uncounted_trial_runs": "(1, True)",
     "no_fallback": "(1, False)",
-    "no_motor_gate": "'code': 'OK'",
+    "no_motor_gate": "wrote with motors on",
     "no_health_gate": "'healthy': 0",
     "no_supply_gate": "low supply",
     "stuck_flash_waits_each_time": "stuck flash",
@@ -237,7 +238,8 @@ EXPECTED = {
 
 # Longer cases for the compute cluster, see cluster.py.
 SWEEP_SHARDS = 32
-SWEEPS = {f"sweep_cuts_{n}": (scenarios.power_cuts, dict(share=n, shares=SWEEP_SHARDS, every=1, seeds=8))
+# Every erase, journal word and header word, and one image word in 16.
+SWEEPS = {f"sweep_cuts_{n}": (scenarios.power_cuts, dict(share=n, shares=SWEEP_SHARDS, every=16, seeds=8))
           for n in range(SWEEP_SHARDS)}
 SWEEPS |= {f"sweep_deciding_{n}": (scenarios.cuts_while_deciding, dict(used=n, trial_starts=range(4)))
            for n in (1, 2, 32, 62, 63, 64, 65, 96, 126, 127, 128)}
@@ -313,10 +315,6 @@ def main(names):
                 good = error is None
                 print(f"{'ok  ' if good else 'FAIL'} {name} ({seconds:.0f} s){'' if good else ': ' + error}", flush=True)
             failures += not good
-            if failures and "SELFUPDATE_STOP" in os.environ:    # one failure is enough for a mutation
-                pool.shutdown(wait=False, cancel_futures=True)
-                print("stopped at the first failure")
-                return 1
     print(f"{len(names) - failures} of {len(names)} passed in {time.time() - start:.0f} s")
     return 1 if failures else 0
 

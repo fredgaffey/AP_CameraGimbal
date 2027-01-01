@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "../../drivers/recovery.h"
+#include "rules.h"
 
 #ifndef SIYI_A8_MOTOR_UNLOCK
 #define SIYI_A8_MOTOR_UNLOCK 0
@@ -19,6 +20,9 @@
 #ifndef SIYI_A8_HEATER
 #define SIYI_A8_HEATER 0
 #endif
+
+// TIM4 drives the heater and the yaw motor. An image with neither never touches it.
+#define SIYI_A8_TIM4 (SIYI_A8_HEATER || SIYI_A8_MOTOR_UNLOCK)
 
 // Links the USB driver, which defines usb_loader_entry(). Without it the image never
 // marks itself healthy, and the boot guard returns it to the loader after eight starts.
@@ -39,6 +43,10 @@
 namespace Siyi_A8 {
 
 using Gimbal::Link_Health;
+
+// Below every factory version, so that no host takes this for one or calls a return to
+// stock a downgrade. The top byte is the product code.
+constexpr uint32_t FIRMWARE_VERSION = 0x73000001;  // 0.0.1
 
 // Clock and time
 struct Clock_State {
@@ -79,6 +87,14 @@ inline uint32_t mask_shared()
     __asm volatile("mrs %0, basepri\n msr basepri, %1\n isb" : "=&r"(previous) : "r"(0x40) : "memory");
     return previous;
 }
+constexpr uint32_t CONTROL_PRIORITY = 0x80;  // below the sensors at 0x40, above USB at 0xC0
+// Holds back control (and USB) only. The sensor and motor interrupts go on.
+inline uint32_t hold_control()
+{
+    uint32_t previous;
+    __asm volatile("mrs %0, basepri\n msr basepri_max, %1\n isb" : "=&r"(previous) : "r"(CONTROL_PRIORITY) : "memory");
+    return previous;
+}
 inline void unmask_shared(uint32_t previous)
 {
     __asm volatile("msr basepri, %0" : : "r"(previous) : "memory");
@@ -99,12 +115,25 @@ struct Sensor_Frame {
 void sensors_init();
 // Tick interrupt. Starts a read of the IMU and all encoders. Returns false if the previous read
 // had not finished, after aborting it.
-bool sensors_start();
+void sensors_start();          // tick only
+void sensors_ready_irq();      // in main.cpp, called from the sensor interrupt for every frame
 bool sensors_running();
 const Sensor_Frame &sensors_latest();  // control tick, or under mask_shared()
-uint32_t sensors_completed();
-uint32_t sensors_timeouts();
+uint32_t sensors_completed();  // rounds, good or not
+uint32_t sensors_accepted();   // rounds that gave a frame
+uint32_t sensors_timeouts();   // rounds cut off late
+uint32_t sensors_rejected();   // rounds that could not be trusted
 bool imu_identified();
+uint8_t imu_id();
+// Encoder registers as they were at the start, read twice. A bit in same is set if both
+// reads agreed. There is no write function: the registers hold the electrical zeros.
+constexpr uint8_t ENCODER_REGISTERS = 32;
+struct Encoder_Registers {
+    uint8_t value[ENCODER_COUNT][ENCODER_REGISTERS];
+    uint32_t same[ENCODER_COUNT];
+    bool complete;  // the bus answered every transfer
+};
+const Encoder_Registers &encoder_registers();
 
 // Serial ports. A fault stays in its port: the port is restarted a few times, then marked
 // failed and retried once a second. Between retries it reads nothing and refuses writes.
@@ -120,6 +149,7 @@ void uarts_poll();
 Link_Health uart_health(Port port);
 size_t uart_read(Port port, uint8_t *data, size_t capacity);
 size_t uart_write(Port port, const uint8_t *data, size_t length);  // all or nothing
+bool uart_wants_data(Port port);  // less than one transfer is waiting
 const Port_Counters &uart_counters(Port port);
 
 // ADC
@@ -140,9 +170,23 @@ struct Joint_Calibration {
     float zero_counts;
     bool valid;
 };
+// How old a time is. An interrupt may have stored it after the caller looked at the clock.
+constexpr uint64_t age_us(uint64_t now, uint64_t then)
+{
+    return now > then ? now - then : 0;
+}
+
+constexpr uint32_t GYRO_TABLE_SIZE = 65;  // whole degrees from 0
+struct Imu_Record {
+    float gyro_table[GYRO_TABLE_SIZE][3];
+    float gyro_offset[3], accel_offset[3], accel_scale[3];
+    float gyro_about_x_rad, gyro_about_z_rad;
+    bool valid;
+};
 struct Calibration {
     Joint_Calibration joint[ENCODER_COUNT];
-    bool imu_factory_present;   // recognized, but its correction is not applied yet
+    bool imu_factory_present;
+    Imu_Record imu;
     float heater_setpoint_degc;
     bool heater_setting_valid;
 };
@@ -159,13 +203,27 @@ bool heater_output_killed();
 
 // Motors
 void motor_init();
-void motor_off();           // any context
+void motor_off();           // any context. Counts as a trip if they were driven
+void motor_stop();          // main loop, on request. Off, and no fault
 bool motor_active();
-void motor_tick(const Sensor_Frame &frame, bool healthy);  // control tick
+void motor_frame_lost();  // tick, when too many frames in a row are missing
+// Sensor interrupt, for every new frame. It interrupts control, so it uses the last complete
+// demand, and turns the drives off when that gets old. Nothing else drives a motor.
+void motor_tick(const Sensor_Frame &frame, bool healthy);
+struct Motor_Demand {
+    float voltage_v[ENCODER_COUNT];  // stock q voltage, positive towards lower counts
+    bool enabled;
+    uint32_t tick;  // tick_count() when the control step behind it began
+};
+void motor_demand(const Motor_Demand &demand);  // control, all or nothing
+enum class Motor_Follow : uint8_t { NO, ON_REQUEST, ON_COMMAND };
+Motor_Follow motor_follow();  // whether the controller may arm, and what for
+bool motor_tripped();         // the drive refused. A fault to the controller
 
-// Integration with the portable controller and protocols, in integration.cpp only
+// Integration with the portable controller (control.cpp) and protocols (integration.cpp)
 void integration_init(const Calibration &calibration);
-void integration_tick(uint64_t now_us, const Sensor_Frame &frame);  // control tick, 1 kHz
+void integration_tick(uint64_t now_us, const Sensor_Frame &frame);  // control, every frame
+uint32_t control_overruns();  // sensor frames that control was too slow for
 void integration_poll(uint64_t now_us);
 struct Controller_Status {
     uint8_t state;         // Gimbal::State, 0xFF without a controller
@@ -173,14 +231,19 @@ struct Controller_Status {
     uint32_t fault_bits;
 };
 Controller_Status integration_status();  // any context below control
+uint32_t link_frames(Port port);         // valid frames received
 
 // USB driver interface. The driver defines usb_loader_entry(), which the main loop calls on
 // every pass. It services the device, hands an update request to request_loader(USB), and
 // calls usb_entry_report() on each pass in which the device is initialized and able to take
-// that request. A connected host is not needed. The healthy mark requires recent reports.
+// that request. A connected host is not needed for that. It calls usb_host_report() once a host
+// has received the reply to a request. The healthy mark needs that, unless this image has it already.
 extern "C" void usb_loader_entry(uint64_t now_us);
 void usb_entry_report(uint64_t now_us);
 bool usb_entry_alive();
+void usb_host_report();
+bool usb_host_served();     // since this start
+bool usb_proof_recorded();  // in flash, since this image was installed
 
 // Health for the STATUS message 6B/60 in include/apcam/gimbal_mcu_link.h, on the scale of
 // its health byte. The message has room for overall only. A lost service degrades the
@@ -190,6 +253,18 @@ struct Board_Health {
     Status_Health overall, external_link, camera_link, adc, usb;  // usb unknown: no driver
 };
 void board_health_update();  // main loop, 50 Hz
+// Faults of this unit, for the installer and the camera link. Zero is good. Bits 0 to 7 are
+// the board's, the rest the controller's. In a build with locked motors the controller refuses
+// its incomplete profile on purpose, and that one is left out.
+uint32_t unit_faults();
+
+// Worst cases since the start
+struct Tick_Timing {
+    uint16_t tick_late_cycles;   // from the timer's wrap to the tick handler
+    uint16_t control_done_us;    // from the same wrap to the end of the control pass
+    uint16_t main_gap_us;        // without a pass of the main loop, in whole ticks
+};
+Tick_Timing tick_timing();
 const Board_Health &board_health_latest();
 
 // The only way for a protocol to enter the factory loader. The loader was proven to

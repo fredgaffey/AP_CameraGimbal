@@ -36,6 +36,7 @@ struct Pointing_Status {
     Stabiliser_State state;
     Mount mount;
     bool aligned;              // targets can be accepted
+    bool horizon_degraded;     // roll and pitch may be off: long without trusted gravity
     float angle_rad[AXIS_COUNT];  // roll and pitch from the horizon, yaw from the vehicle
     float rate_rads[AXIS_COUNT];  // of the joints
     Yaw_Mode yaw_mode;
@@ -72,6 +73,8 @@ private:
     bool inverted() const { return stabilised_.mount == Mount::INVERTED; }
     Command_Result frame_result(const Command &command) const;
     void apply(const Command &command);
+    void end_rates();
+    void queue(const Command &command);
     void supervise(uint64_t now_us, Output &output);
     void measure(uint64_t now_us);
     void report(const Output &output);
@@ -81,7 +84,7 @@ private:
     Stabiliser_Input input_{};
     Stabiliser_Output stabilised_{};
     Pointing_Status status_{};
-    Command pending_{};
+    Command pending_{}, stop_{};
     Output held_{};
     uint64_t last_us_{};
     float last_joint_rad_[AXIS_COUNT]{};
@@ -89,7 +92,7 @@ private:
     uint32_t tick_{}, ticks_per_ms_{1};
     uint64_t drive_fault_time_us_{};
     uint8_t drive_fault_axes_{}, uncalibrated_axes_{};  // seen since the controller last ran
-    bool has_pending_{}, moving_{};
+    bool has_pending_{}, has_stop_{}, moving_{};
 };
 
 }  // namespace Gimbal

@@ -9,8 +9,8 @@ first image flashed to a unit should not depend on it.
 * On every power-up the loader jumps to 0x08003800 if the ready word is set. It does not check the
   application. If that code is damaged while the word is set, only SWD recovers the unit.
 * The MCU has one flash bank. The CPU stops while a page is erased, so motors must be off.
-* The application window is 0x08003800 to 0x0807D7FF, 244 pages of 2 KiB. The plain build's boot guard
-  keeps its marks in the last page, 0x0807D000, so slots must end before it.
+* Images must end before 0x0807C000, which leaves 241 pages of 2 KiB. Two pages of saved settings follow,
+  then the plain build's guard page at 0x0807D000.
 * The loader keeps its ready word when a new transfer starts. Overwriting a finished image before a
   restart and then losing power leaves a unit that only SWD recovers.
 * Stock images are linked at 0x08003800 and use up to 256,552 bytes. They install over USB only.
@@ -31,7 +31,7 @@ routine that erases the lower half and copies the image there.
 | Restoring the ready word | Loader waits, or the new image runs | USB, or none |
 | First starts of the new image | New image only. The old one is gone | USB if its guard runs, otherwise **SWD** |
 
-* **Flash** — Two image areas of up to 242 KiB. There is no previous image after the copy.
+* **Flash** — Two image areas of up to 240 KiB. There is no previous image after the copy.
 * **Code** — About 1 KiB plus the receiver.
 * A copy that resumes after power loss needs code at 0x08003800 that is never erased. That is option (b).
 
@@ -45,9 +45,10 @@ firmware linked twice, once for each slot.
 | --- | ---: | --- |
 | 0x08003800 | 8 KiB | First stage, with the loader's device marker |
 | 0x08005800 | 4 KiB | Journal, two pages |
-| 0x08006800 | 236 KiB | Slot A: header page, then the image at 0x08007000 |
-| 0x08041800 | 236 KiB | Slot B: header page, then the image at 0x08042000 |
-| 0x0807C800 | 2 KiB | Spare |
+| 0x08006800 | 234 KiB | Slot A: header page, then the image at 0x08007000 |
+| 0x08041000 | 234 KiB | Slot B: header page, then the image at 0x08041800 |
+| 0x0807B800 | 2 KiB | Spare |
+| 0x0807C000 | 4 KiB | Saved settings. Both images use them, and no update step changes them |
 | 0x0807D000 | 2 KiB | Guard page of the plain build. Not used here |
 
 The running image is the *active* one. The other slot holds either the *previous known-good* image or
@@ -67,7 +68,7 @@ the *staged* one. A third slot would keep a previous image during a transfer, bu
 | Confirmation record | Old or new record | Trial continues, or the new image is active |
 | Return to the factory loader | Ready word set or cleared | First stage repeats the decision, or the loader waits |
 
-* **Flash** — 12 KiB of fixed cost. An image can be up to 234 KiB.
+* **Flash** — 12 KiB of fixed cost. An image can be up to 232 KiB.
 * **Code** — See [Results](#results).
 
 ### Decision
@@ -89,7 +90,8 @@ code that the loader jumps to.
 * Reads an image or header up to three times before it calls it damaged.
 * Clears the ready word before it enters the loader, so a transfer that is cut off can be repeated.
 * Enters the factory loader only if no image is usable, or after 8 early crashes or 16 unfinished
-  starts. A start shorter than 4 seconds is always unfinished, so sixteen of them reach the loader.
+  starts. A start that ends within 4 seconds is always unfinished, so sixteen of them reach the loader. The
+  power must stay on for about 2 seconds each time, because the start is counted after the image check.
 * Ignores data bus faults while it reads flash, in case a half-written word raises one.
 
 **Journal**
@@ -114,6 +116,17 @@ code that the loader jumps to.
   a restart before that ends the session and keeps the running image.
 * Drops an incomplete frame after 50 ms of silence.
 * Never requests the factory loader, because the loader cannot be served over UART5.
+
+* Shares UART5 with the camera link. Each side ignores the other's frames.
+
+**Motors**
+
+* One flag holds the motors from the start of a trial to its confirmation, and from BEGIN to the end of a
+  session. The sensor interrupt, which alone drives them, checks it each time.
+* BEGIN sets the flag first and then looks whether the motors run, so they cannot start before an erase.
+* Settings are erased only at start, before the motors can run. They are written only while motors are off.
+* The healthy mark and the later reset of the crash count may be written with motors running, one word at a
+  time. Neither erases a page then.
 
 **Trial**
 

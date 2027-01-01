@@ -6,7 +6,10 @@ It has only run offline, in an emulator. **Do not flash it yet**: see the open p
 ```sh
 make -f tools/dev.mk gimbal-mcu-port        # build/siyi_a8/locked/app.bin
 make -f tools/dev.mk gimbal-mcu-port-test   # all offline tests, in parallel; a blocked test is not a pass
+make -f tools/dev.mk gimbal-mcu-port-bench-motors  # bench only, build/siyi_a8/bench-motors
 make -f tools/dev.mk gimbal-mcu-usbdev-test # USB, against the original loader and stock applications
+make -f tools/dev.mk gimbal-mcu-bench-package # the motors-locked package, in build/a8-mcu-bench
+make -f tools/dev.mk gimbal-mcu-bench-test  # that package, with the owner's tools
 ```
 
 Register values cite fact IDs such as `[heater.output]` from the evidence files
@@ -16,32 +19,109 @@ Register values cite fact IDs such as `[heater.output]` from the evidence files
 
 | Build | Motors | Loader marker |
 | --- | --- | --- |
-| Default | Locked. No motor code is linked and the motor pins stay released | Valid |
+| Default | Locked. No motor code is linked, no timer is touched and the motor pins stay released | Valid |
 | `SIYI_A8_MOTOR_UNLOCK=1` | Bench only, behind a runtime gate that a debugger must open | Invalid, so the loader refuses it |
+| `SIYI_A8_FLIGHT_RULES=1` | With the unlock: the flight rules of `rules.h`. The bench rules are the default | Invalid |
 | `SIYI_A8_HEATER=1` | No change. Turns on the IMU heater, whose gains are unmeasured. Off by default | Valid |
 | `SIYI_A8_USB_LOADER_ENTRY=0` | No change. Leaves the USB driver out. It is in by default | Valid |
 | `SIYI_A8_TEST_UPDATE_ENTRY=1` | Emulator tests only | Invalid |
 
 With `SIYI_A8_OFF_DRIVES_PA9_LOW=1` the bench build also lowers PA9 when motors go off. It is off by
-default because the polarity of PA9 is unverified. The normal off state is 50 percent on all phases.
+default because the polarity of PA9 is unverified. The normal off state is compare 600 of
+1200, 50 percent, on all nine phases. The three phases of a motor are then always at the same level, so
+no winding sees a voltage and a moving motor brakes. Stock starts its timers at compare 36 on all nine,
+which is the same zero vector with another duty. Ours is deliberate: one off value from boot to reset.
+
+## How a sensor reading becomes a motor voltage
+
+| Priority | Runs | Does |
+| --- | --- | --- |
+| `0x00` | Tick, 4 kHz | Asks for a sensor round, counts lost frames, watches for stalls. Never masked |
+| `0x40` | Sensor interrupt | Reads IMU and encoders. Then `motor_tick()` turns the newest complete demand into nine compares |
+| `0x80` | Control, every frame | `control.cpp`: disarm, arming, the core's `Pointing`, new demand, status |
+| `0xC0` | USB | |
+| none | Main loop | `integration.cpp`: both serial links, settings, ADC, heater, watchdog |
+
+Stock also reads, controls and drives at 4 kHz. Neither firmware has a 10 kHz motor tick.
+
+* **Control may be late.** Motors keep following the rotor with the last demand. A frame that arrives
+  while control is busy is skipped and counted. That shows as degraded for a second. When control has
+  finished nothing for too long the motors go off, and later the board resets. The limits are in the table
+  of bench and flight rules below.
+* **Shared records** are copied whole while their most urgent user is held back. The case
+  `path-shared-data` checks this on every access.
+* **A damaged sensor round gives no frame.** Encoder replies have no parity or status that the evidence
+  shows, so a round starts with an empty receiver, counts its bytes and ends with the IMU identity.
+* **Disarm** turns the motors off at once in the main loop and is passed to control, which obeys before
+  its next step. Nothing received later overtakes it.
+* **Timing budget.** In the worst case, when every fetch waits for flash, control may take 138 us and all
+  interrupts of one 250 us tick together 203. `path-timing` fails if the estimate grows past either. It
+  counts instructions, so measure it on the part. It now gives 126 and 185. If control does miss a tick,
+  the overrun is counted, and a core that stays too slow turns the motors off.
+* **The camera must answer first.** No link can move a motor until the camera has answered message `6B/64`
+  since the last reset. An older camera build never does, so with it the motors stay off.
+
+## Where the limits and gains come from
+
+| Value | Setting | Source |
+| --- | --- | --- |
+| All gains, clamps and filters of the stabiliser | `core/stabiliser.cpp` | Stock |
+| Gains of the trial of a suspicious motor: 13, 11, 15 V/rad and 0.7, 0.5, 0.9 V per rad/s | `board_gains` | Stock's joint angle loop, without its integral |
+| Motor voltage limit 5 V, 9 V assumed supply | `board_profile`, `motor.cpp` | Stock `[max_vector]` |
+| Speed 75 deg/s, acceleration 75 deg/s2 | `board_profile` | Stock `[angle_command]` |
+| Travel: pitch -90 to 25, yaw -135 to 135 deg | `board_profile` | Stock `[angle.limits_normal]` |
+| Travel: roll -23.7 to 23.7 deg | `board_profile` | Stock's assumed stop. The real stop is not measured |
+| Signs, pole pairs, phase order, tick rate, IMU scales | `motor.cpp`, `control.cpp` | Stock |
+| Supply must exceed 10 V | `motor.cpp` | Stock's low supply level |
+| Joint neutrals, motor zeros, gyro and accelerometer corrections, heater set point | read at start | The real unit's own calibration pages |
+| Overspeed limit | `board_profile` | **Made up.** Bench 2.7 rad/s, flight rules 6 |
+| Share of full voltage at the first motion | `board_profile` | **Made up.** Bench 0.2 (1 V), flight rules 0.3 |
+| Share of full voltage for a held joint | `board_profile` | **Made up.** Bench 0.2 (1 V), flight rules 0.35 |
+| Time a joint may push while held | `board_profile` | **Made up.** Bench 5 s, flight rules 60 s |
+| Time above 38 percent of full voltage | `board_profile` | **Made up.** Bench 10 s, flight rules 174 s |
+| Limits for opposed, stalled, lagging and contradicting motion, and trial length | `board_profile` | **Made up** |
+| 3 deg beyond travel before a fault | `board_profile` | **Made up** |
+| Current reading that stops the motors, 2823 raw | `motor.cpp` | Stock `[current_monitor]`. Its value in amperes is unknown |
+| Time above that reading | `motor.cpp` | **Made up**: 100 ms. Stock allows 10 s |
+| Lost frames, missing readings | `rules.h` | **Made up** |
+| Heater gains | `heater_control` | Not measured. The heater is off by default |
+
+`build/siyi_a8/bench-motors` uses stock's gains and voltage limit, and the bench values above. Those are the
+lowest that still keep a healthy simulated gimbal working. No value was tried on a real motor.
+
+## Settings
+
+Two flash pages, `0x0807C000` and `0x0807C800`, hold numbered records with a CRC. Saving only programs
+blank words, and only with motors off and the controller at rest. Damaged or impossible records are ignored:
+the older record counts, or else the built-in values. Motors stay off either way. Pages are erased at start alone, before
+sensors and motors run. One start has room for 15 to 55 saves, after that saving fails until the next one.
 
 ## Boot guard
 
 The factory loader starts the application whenever the ready word is set, even after a crash. The
 guard runs first after reset and records each start in its own flash page, `0x0807D000`, the last of
-the application window. An image must therefore end below that address; the linker checks it.
+the application window. Settings lie below it, so an image must end at or below `0x0807C000`. That limit is
+`IMAGE_END` in `tools/a8_loader_protocol.py` and nowhere else. The linker, the firmware, the package maker
+and the installer all use it, and the case `image-end` tries one byte more on each. Neither stock version
+uses these pages, and neither an install nor a return to stock changes them.
 
 * **Three crashes in a row** return the unit to the loader. A crash needs evidence: a fault record in
   RAM, or a watchdog reset. The loader clears the reset causes only after a watchdog reset.
 * **Starts that merely ended**, by power loss or by a crash without evidence, are neutral up to a
-  limit: 32 in a row with USB loader entry, 8 without.
+  limit: 32 in a row once USB is proven, 8 before that.
+* **USB is proven by a reply.** A computer must have taken the reply to one request since this image was
+  installed. Register checks cannot show that, so a cable without a request is not enough. The healthy mark
+  is the record of it in flash, under this build's identity. Without the record no start is ever marked
+  healthy, so **every** start counts, however long, and the ninth ends in the loader. With it, the unit
+  works without a cable, and a USB fault no longer counts against the image.
 * **Healthy** means five seconds in which control, sensors and main loop all kept running. Armed
   motors are not needed, and serial, ADC and heater faults do not matter. It clears both counts.
 * **The healthy mark needs a USB driver.** Only a build with `SIYI_A8_USB_LOADER_ENTRY=1` contains it,
-  and that build does not link without the driver's `usb_loader_entry()`. The driver must also have
-  called `usb_entry_report()` within the last 0.1 s. No host needs to be connected. Once an image has
-  been marked healthy, a later USB fault no longer counts against it. Without the driver
-  the fallback after eight starts is the only way to install another image, so it stays.
+  and that build does not link without the driver's `usb_loader_entry()`. Until USB is proven the driver
+  must also have called `usb_entry_report()` within the last 0.1 s.
+* **A start that cannot be recorded goes to the loader.** A mark word that refuses is passed over, and an
+  erase writes the known count again. If even that fails, nothing could stop a crash from repeating.
+  So a unit whose mark page is worn out always waits in its loader, and only stock firmware runs on it.
 * **Recovery needs USB.** The loader does not listen on the serial links. `request_loader()` therefore
   refuses requests from them, and any request while motors run.
 * **New image, new count.** Marks follow an identity word made from the linker's build ID.
@@ -51,14 +131,16 @@ the application window. An image must therefore end below that address; the link
 A higher limit tolerates more short starts on a weak battery, but lets a crash that leaves no evidence
 repeat more often. Such a crash needs RAM loss as well, because every fault path and the watchdog leave
 evidence. 32 costs at most 32 manual power cycles in that rare case. One start that stays up for about
-six seconds clears the count. A build without USB loader entry can still be stranded by eight dips;
-that is the price of its only way back.
+six seconds clears the count. Before USB is proven, the limit is the only way to install another image if
+USB does not work, so it is small: eight starts cost a few minutes. The installer's own check supplies the
+proof, so an owner who sees `SUCCESS` never meets this limit.
 
 ### Flash writes and power loss
 
 Normal running never erases the loader's page, so a power cut cannot lose the ready word. The guard
 erases its own page about once in 240 healthy starts: after the healthy mark, with motors off and a
-fresh supply reading above 10 V. A cut there loses the count and nothing else. The loader's page is
+fresh supply reading above 10 V. A cut there, within some milliseconds, loses the count and the USB proof.
+The next reply over USB restores the proof. Without one the unit waits in its loader after eight starts. The loader's page is
 erased only when entering the loader on purpose, and a cut there also ends in the loader.
 
 ### Before the start is recorded
@@ -77,7 +159,9 @@ frames. `usb.cpp` is the driver, `usb_requests.cpp` the requests.
 | --- | --- |
 | `0x0A` identify | Application version, loader version read from flash (0 if not recognised), hardware ID |
 | `0x20` update, size `0x204` to `0x7A000` | Motors and heater off, ready word cleared, reset into the loader. As in stock there is **no reply**. A bad size gets `F3 00`, a failed flash write `E1 00` |
-| `0x70` status, read only | Build, boot counts, reset cause, health, faults: `gimbal_mcu/tools/a8_status.py` decodes it |
+| `0x70` status, read only | Build, boot counts, reset cause, health of each link, faults: `gimbal_mcu/tools/a8_status.py` decodes it |
+| `0x71` measurements, read only | Encoders, IMU, supply, currents, PA9 level, tick timing |
+| `0x72` encoder registers, read only | All 32 of each encoder, as read twice at the start. The image cannot write one |
 | `0xB0` build and health | What `a8_update.py` needs to confirm an installation |
 | Anything else | `EE 00` |
 
@@ -94,7 +178,8 @@ frames. `usb.cpp` is the driver, `usb_requests.cpp` the requests.
   loader. But the loader sets the word when a transfer *finishes* and keeps running. Starting another
   transfer in that same session and then losing power leaves a broken image that only SWD can repair.
   This image cannot prevent that; `a8_update.py` does, by requiring a restart in between.
-* **Differences from stock:** priority `0xC0` instead of `0x80`, USB interrupt 19 off.
+* **Differences from stock:** priority `0xC0` instead of `0x80`, USB interrupt 19 off,
+  packet buffers moved so that each receive buffer has 96 bytes, and data toggles that `SET_INTERFACE` resets.
 
 The test model follows the STM32F1 USB peripheral and was checked by running the stock drivers on it.
 It cannot show signal levels, the pull-up, 48 MHz accuracy, real host timing, chip errata or how long
@@ -142,22 +227,36 @@ These never reset, never withhold a feed and never count as a crash:
 | One late sensor transfer | The bench build stops its motors until a new request. Only the healthy mark is delayed |
 
 The red LED blinks while the board is degraded. `board_health_latest()` gives the overall, serial, ADC
-and USB health on the scale of the STATUS message `6B/60`. That message carries the overall byte only;
-reporting single links needs a new layout.
+and USB health on the scale of the STATUS message `6B/60`. `boot_id` differs after every reset. `version`
+is the version, `bench` or `diag`, and the start of the build ID. In `6B/60` failed means a fault of this
+unit, such as a dead encoder or a recorded crash.
 
-**Bench rules, not flight rules.** Stopping the motors after one late sensor transfer, and after 0.2 s
-without ADC readings, protects an unproven drive on a bench. A flight build must ride through a single
-late transfer. It also needs its own decision on lost current readings. Do not copy these two rules.
+**Bench and flight rules.** `SIYI_A8_FLIGHT_RULES` selects the core's `Timing_Rule` and is the only such setting.
+The profile carries it, and `rules.h` derives the board's side from it. Bench is the default.
+
+| Event | `BENCH_RULES` | `FLIGHT_RULES` |
+| --- | --- | --- |
+| One sensor frame late or damaged | Motors off, new request needed | Ride through with the last vector. Two in a row stop |
+| Control stands still for 1 to 5 ms | Motors off after 1 ms, reset after 2 | Motors follow the last demand |
+| For 5 to 50 ms | | Motors off after 5 ms, and back about 20 ms after control is |
+| For longer, or more than 100 ms added up | | Fault, motors off. A reset after 70 ms |
+| No ADC reading for 0.2 s | Motors off | Fly on without current guard, reported as degraded |
+| After a reset | Released until a debugger opens the gate and asks | Arm when somebody commands motion |
+
+Under the flight rules a fault that stopped the motors lasts until a DISARM, then new motion arms again. A
+fault while nothing was driven clears by itself after a second, under both.
+
+The flight rules are tested in the emulator only and still need the bench permits.
 
 **A reset in flight.** All phases go to 50 percent within about 2 ms of a control stall, so the axes
 brake. At the reset the motor pins float and the axes are free; what the drivers do with a floating
-NSLEEP is unknown. Control runs again 552 ms after the reset in the emulator. Of that, 550 ms are fixed
+NSLEEP is unknown. Control runs again 555 ms after the reset in the emulator. Of that, 550 ms are fixed
 sensor start-up waits. Loader run time and crystal start-up come on top and are not modelled. Motors
 then stay released: the bench build needs a new permit and request.
 
 **Still needed for flight after such a reset.** Nothing here re-arms by itself, and none of this exists:
 
-* A rule for when motors may start again without a request, and how often, so a crash loop cannot drive.
+* A limit on how often motors may start again, so a crash loop cannot drive.
 * Proof from the retained RAM that motion was active and permitted just before the reset.
 * Measured electrical offsets and winding order from storage in place of the bench permits.
 * A check that encoders, IMU, supply and currents are good again, and that the joints are within travel.
@@ -174,7 +273,6 @@ then stay released: the bench build needs a new permit and request.
 | Feature | Missing fact |
 | --- | --- |
 | Motor drive | Electrical zero in the encoders, winding order, driver part and PA9 polarity, motor supply, safe current |
-| Controller output | Roll travel, safe voltage, speed and acceleration limits, gains |
-| Applying the factory IMU calibration | The correction formula is only partly recovered. Readings are scaled, not corrected |
+| Trusting the stabiliser's limits | Motor strength and speed, protection thresholds, gains. `board_profile.cpp` uses invented values |
 | S.Bus input | Signal inversion, function of PA8 |
 | PC9 output | Its load. The bench build drives it as stock does |

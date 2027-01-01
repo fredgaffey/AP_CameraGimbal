@@ -305,7 +305,12 @@ Outcome update_from_card(const char *card_directory, const Link &link)
 {
     const std::string card = card_directory;
     Status status{};
-    const bool answered = ask(link, QUERY, nullptr, 0, status);
+    bool answered = ask(link, QUERY, nullptr, 0, status);
+    // After a common power-up the gimbal checks its image and levels first, which takes seconds.
+    for (int second = 0; second < 10 && !answered; second++) {
+        link.wait(link.context, 1000);
+        answered = ask(link, QUERY, nullptr, 0, status);
+    }
     if (answered && status.trial != 0) {
         wait_for_trial(link, status);
     }
@@ -352,6 +357,10 @@ Outcome update_from_card(const char *card_directory, const Link &link)
     }
     std::vector<uint8_t> data;
     Package package;
+    struct stat file;
+    if (stat((card + "/" + name).c_str(), &file) == 0 && file.st_size > static_cast<off_t>(PACKAGE_MAX)) {
+        return finish(Outcome::REJECTED, "rejected", "the package is larger than the gimbal can hold");
+    }
     if (!read_file(card + "/" + name, PACKAGE_MAX, data) || digest_of(data) != sha) {
         // Not final: copying the package to the card again may complete it.
         return finish(Outcome::INTERRUPTED, "package_incomplete",

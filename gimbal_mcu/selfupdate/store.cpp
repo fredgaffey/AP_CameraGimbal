@@ -9,7 +9,7 @@ using namespace Siyi_A8;
 namespace {
 
 constexpr uint32_t SCB_CCR = 0xE000ED14, CCR_IGNORE_BUS_FAULTS = 1U << 8;
-static_assert(WINDOW_END == MARK_PAGE, "slots must end before the guard page");
+static_assert(WINDOW_END == SETTINGS_PAGE, "slots must end before the saved settings");
 constexpr uint32_t RECORDS = PAGE / sizeof(Record), TOTAL = RECORDS * JOURNAL_PAGES;
 constexpr uint32_t READS = 3;  // before a wrong value in flash is believed
 uint32_t open_slots;  // the slot that may be written plus one, or zero

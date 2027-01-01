@@ -62,14 +62,14 @@ void clock_init()
     reg32(SCB_AIRCR) = AIRCR_GROUPING;
     reg32(RCC_AHB_EN) = reg32(RCC_AHB_EN) | AHB_DMA1 | AHB_DMA2 | AHB_ADC1 | AHB_ADC2;
     reg32(RCC_APB2_EN) = reg32(RCC_APB2_EN) | APB2_AFIO | APB2_GPIO_ABCD;
-    reg32(RCC_APB1_EN) = reg32(RCC_APB1_EN) | APB1_TIM4 | APB1_SPI2 | APB1_USART3 | APB1_UART5;
+    reg32(RCC_APB1_EN) = reg32(RCC_APB1_EN) | (SIYI_A8_TIM4 ? APB1_TIM4 : 0U) | APB1_SPI2 | APB1_USART3 | APB1_UART5;
     reg_touch(RCC_APB1_EN);
 }
 
 // Priorities: tick highest so that it supervises the rest, then SPI, control, and USB lowest.
 void tick_start()
 {
-    reg32(SCB_SHPR3) = (0x80U << 16) | (0x00U << 24);
+    reg32(SCB_SHPR3) = (CONTROL_PRIORITY << 16) | (0x00U << 24);
     reg32(SYST_LOAD) = clock_state.core_hz / 1000000 * clock_state.tick_us - 1;
     reg32(SYST_VAL) = 0;
     reg32(SYST_CTRL) = 7;

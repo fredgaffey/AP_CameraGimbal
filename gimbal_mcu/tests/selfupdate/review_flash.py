@@ -23,7 +23,7 @@ from unicorn import (UC_ARCH_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WR
 from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_SP
 
 FLASH, PAGE, STAGE, JOURNAL, STATE = 0x08000000, 2048, 0x08003800, 0x08005800, 0x0807F800
-SLOTS = (0x08006800, 0x08041800)
+SLOTS = (0x08006800, 0x08041000)
 MARKS_FAILED = (SLOTS[0] + 136, SLOTS[1] + 136)     # set by the stage after a fallback
 READY, NO_SLOT = 0x55AA55AA, 0xFF
 F_STS, F_CTRL, F_ADD = 0x4002200C, 0x40022010, 0x40022014
@@ -315,7 +315,7 @@ def chain(stage, prefix, entry, rng, images, tally):
         size = struct.unpack_from("<I", flash.data, base + 12 - FLASH)[0]
         body = bytes(flash.data[base + PAGE - FLASH:base + PAGE - FLASH + size])
         if hashlib.sha256(body).digest() not in images or any(
-                base <= a < base + PAGE * 118 and not base + 128 <= a < base + 140 for a in flash.weak):
+                base <= a < base + PAGE * 117 and not base + 128 <= a < base + 140 for a in flash.weak):
             return history, "started a slot with damaged or weak flash"
         if confirmed is not None and choice != confirmed:
             return history, f"left the confirmed image {confirmed} without a failure"

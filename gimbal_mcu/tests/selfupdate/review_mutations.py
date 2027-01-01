@@ -1,6 +1,6 @@
 """Mutate one rule at a time and run every scenario that needs no stock code on the cluster.
 
-review_mutations.py OUT_DIR [list | NAME ...]     submits group gsu-review-mutants
+review_mutations.py OUT_DIR [list | NAME ...]     submits group $GROUP, or gsu-mutants
 A job that passes means no test notices the mutation.
 """
 import os
@@ -9,8 +9,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+GROUP = os.environ.get("GROUP", "gsu-mutants")
 ROOT = Path(__file__).resolve().parents[3]
 STAGE, STORE, RECEIVER, SENDER = (f"selfupdate/{n}.cpp" for n in ("stage", "store", "receiver", "camera_sender"))
+MAIN = "boards/siyi_a8/main.cpp"
 M = {
     # The same runs without a change. A mutation counts as caught only if these pass.
     "unmutated_stage": (STAGE, "TRIAL_STARTS = 3", "TRIAL_STARTS = 3"),
@@ -58,20 +60,23 @@ M = {
     "store_loader_no_overwrite": (STORE, "        program_word(STATE_PAGE, 0);\n", ""),
     "store_erase_when_busy": (STORE, "    if (flash_busy()) {\n        return;\n    }\n", ""),
     "receiver_previous_stays_ok": (RECEIVER, "    s.previous_ok = 0;\n", ""),
-    "receiver_retire_failure_ignored": (RECEIVER, "    if (!record_state(s)) {\n        return Code::FLASH_FAILED;\n    }\n    flash_open", "    record_state(s);\n    flash_open"),
+    "receiver_retire_failure_ignored": (RECEIVER, "    if (!record_state(s)) {\n        hold = false;\n        return Code::FLASH_FAILED;\n    }", "    record_state(s);"),
     "receiver_confirm_without_previous": (RECEIVER, "    s.previous_ok = 1;\n", ""),
     "receiver_confirm_keeps_counts": (RECEIVER, "    s.starts = s.crashes = s.unfinished = s.failures = 0;\n", ""),
     "receiver_confirm_failure_ignored": (RECEIVER, "        restart();  // trying", "        // trying"),
     "receiver_no_session_timeout": (RECEIVER, "phase != Phase::IDLE && reset_at == 0 && now - last_frame > SESSION_TIMEOUT_US", "false && now - last_frame > SESSION_TIMEOUT_US"),
     "receiver_no_feed_before_begin_erase": (RECEIVER, "    Siyi_A8::watchdog_feed();  // one", "    // one"),
     "receiver_no_feed_before_page_erase": (RECEIVER, "        Siyi_A8::watchdog_feed();\n    }\n    if ((address", "    }\n    if ((address"),
-    "receiver_trial_allows_motors": (RECEIVER, "return trial || phase != Phase::IDLE;", "return phase != Phase::IDLE;"),
-    "receiver_session_allows_motors": (RECEIVER, "return trial || phase != Phase::IDLE;", "return trial;"),
+    "receiver_trial_allows_motors": (RECEIVER, "        hold = trial = on_trial();\n", "        trial = on_trial();\n        hold = false;\n"),
+    "main_motors_not_gated": (MAIN, "    if (!Self_Update::update_holds_motors())\n", "    if (true)\n"),
+    "receiver_session_allows_motors": (RECEIVER, "    hold = true;\n    if (Siyi_A8::motor_active()) {", "    if (Siyi_A8::motor_active()) {"),
+    "receiver_begin_no_second_look": (RECEIVER, "    hold = true;\n    if (Siyi_A8::motor_active()) {", "    hold = true;\n    if (false) {"),
+    "receiver_hold_never_ends": (RECEIVER, "    hold = trial;\n", "    hold = true;\n"),
     "receiver_motors_not_held": (RECEIVER, "    if (update_holds_motors()) {\n        Siyi_A8::motor_off();\n    }\n", ""),
     "receiver_abort_ignored_when_ready": (RECEIVER, "        if (reset_at == 0) {\n            stop_session();", "        if (phase != Phase::READY) {\n            stop_session();"),
     "receiver_abort_after_activate": (RECEIVER, "        if (reset_at == 0) {\n            stop_session();", "        if (true) {\n            stop_session();"),
     "receiver_forgives_at_once": (RECEIVER, "now - healthy_since >= STABLE_US", "true"),
-    "receiver_erase_allowed_ignored": (RECEIVER, "journal_write(s, 0, erase_allowed)", "journal_write(s, 0, erase_allowed || true)"),
+    "receiver_erase_allowed_ignored": (RECEIVER, "const bool may_erase = erase_allowed && !motor_active();", "const bool may_erase = erase_allowed || true;"),
     "receiver_mark_early": (RECEIVER, "if (time_us() < HEALTHY_EARLIEST_US) {", "if (false) {"),
     "receiver_slot_not_marked": (RECEIVER, "    slot_mark_confirmed(own_slot());\n", ""),
     "receiver_heard_before_healthy": (RECEIVER, "updatable = updatable || healthy;", "updatable = true;"),
@@ -102,7 +107,7 @@ def one(out, name):
     text = path.read_text()
     assert text.count(old) == 1, f"{name}: found {text.count(old)} times"
     path.write_text(text.replace(old, new))
-    prepare = "with ProcessPoolExecutor(max_workers=3) as pool:\n    run.prepare_all(pool, names)\n"
+    prepare = "with ProcessPoolExecutor(max_workers=2) as pool:\n    run.prepare_all(pool, names)\n"
     if file in (STAGE, SENDER):         # the slots stay as they are, so take the builds run.py made
         work = tree / "build/selfupdate_test/normal"
         shutil.copytree(ROOT / "build/selfupdate_test/normal", work)
@@ -113,7 +118,7 @@ def one(out, name):
                 shutil.copy(tree / "stage/stage.bin", target)
         prepare = "run.Context().build_sender()\nrun.Context().record()\n"
     program = ("import cluster, run, sys\nfrom pathlib import Path\nfrom concurrent.futures import ProcessPoolExecutor\n"
-               "names = [n for n in run.SCENARIOS if n not in cluster.NEED_STOCK]\n" + prepare +
+               "names = [n for n in run.SCENARIOS if n not in cluster.NEED_STOCK and n not in cluster.LONG]\n" + prepare +
                f"cluster.bundle(Path({str(tree / 'bundle')!r}), names)\n")
     done = subprocess.run([sys.executable, "-B", "-c", program], cwd=tree / "gimbal_mcu/tests/selfupdate", text=True,
                           capture_output=True)
@@ -121,17 +126,17 @@ def one(out, name):
         print(f"{name}: stopped before the scenarios: {done.stderr.strip().splitlines()[-1][:250]}", flush=True)
         shutil.rmtree(tree)
         return
-    command = ("export SELFUPDATE_PREBUILT=1 SELFUPDATE_STOP=1 A8_MCU_IMAGE=$PWD/controller.bin; tar -xJf build.tar.xz; python3 -m pip install -q --target pylib "
+    command = ("export SELFUPDATE_PREBUILT=1 A8_MCU_IMAGE=$PWD/controller.bin; tar -xJf build.tar.xz; python3 -m pip install -q --target pylib "
                "unicorn==2.1.4 && PYTHONPATH=pylib python3 -B gimbal_mcu/tests/selfupdate/run.py "
                "$(cat cases) | grep -v '^ok' | cut -c1-260")
     import json
     cases = json.loads(subprocess.run([sys.executable, "-B", "-c", "import cluster, run, json; print(json.dumps("
-                                       "[n for n in run.SCENARIOS if n not in cluster.NEED_STOCK]))"],
+                                       "[n for n in run.SCENARIOS if n not in cluster.NEED_STOCK and n not in cluster.LONG]))"],
                                       cwd=tree / "gimbal_mcu/tests/selfupdate", capture_output=True, text=True).stdout)
     (tree / "bundle/cases").write_text(" ".join(reversed(cases)))
     done = subprocess.run(["python3", "-m", "lb.submit", "--push", str(tree / "bundle"), "-n", "gsu-mutant-" + name.replace("_", "-"),
-                           "--kind", "gimbal-selfupdate-mutant", "--group", "gsu-review-mutants", "--owner",
-                           "AP_CameraGimbal", "--priority", "10", "--cpu", "4000", "--mem", "3000", "--timeout", "1h",
+                           "--kind", "gimbal-selfupdate-mutant", "--group", GROUP, "--owner",
+                           "AP_CameraGimbal", "--priority", "0", "--cpu", "4000", "--mem", "3000", "--timeout", "3h",
                            "--", "bash", "-c", command], cwd=Path.home() / "random_stuff/load_balancer",
                           capture_output=True, text=True)
     print(f"{name}: {'submitted' if done.returncode == 0 else (done.stdout + done.stderr)[-300:]}", flush=True)
