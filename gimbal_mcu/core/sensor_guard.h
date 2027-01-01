@@ -48,20 +48,28 @@ public:
     static constexpr uint16_t FOLLOW_STUCK_MS = 5000;
     static constexpr uint16_t ROLL_RANGE_MS = 50;
     static constexpr uint16_t MISMATCH_MS = 1000;
+    static constexpr uint16_t FLIGHT_MISMATCH_MS = 10000;
+    static constexpr uint16_t PROBE_MS = 1000;
+    static constexpr uint16_t GAP_COUNTS_PER_MS = 3;  // 264 deg/s over a pause
 
-    void configure(uint32_t tick_hz);
+    // In flight, evidence that healthy sensors can also give is checked further before it is a fault.
+    void configure(uint32_t tick_hz, bool flight = false);
     void reset();
 
     // Every tick, before the samples are used. Writes the counts to use, replacing a
     // failed or impossible reading by the last good one until the fault trips.
     uint32_t check_raw(bool imu_valid, const Imu_Raw &imu, const Encoder_Raw &encoder,
-                       uint16_t count[AXIS_COUNT]);
+                       uint16_t count[AXIS_COUNT], uint32_t elapsed_us);
 
     // A hard knock can exceed 500 deg/s. The gyro loops must stop, but that is no fault yet.
     bool gyro_railed() const { return gyro_saturated_ >= ticks_from_ms(GYRO_RAIL_MS); }
 
     // The controller calls yaw held, its count stands still, but the gyro says that it turns.
     bool yaw_adrift() const { return drift_rad_ > 0.0872665f || drift_rad_ < -0.0872665f; }
+
+    // The yaw joint rests in a turn, or its encoder is dead. Move it a little to find out.
+    bool probe_yaw() const { return frozen_[YAW].probe_ms != 0; }
+    bool doubtful() const { return probe_yaw() || mismatch_ms_ >= MISMATCH_MS; }
 
     bool gyro_on_rail() const { return gyro_saturated_ != 0 && !gyro_railed(); }
 
@@ -81,6 +89,7 @@ public:
         bool aided;
         Vector3 aid_gravity;
         Vector3 mean_accel_g;
+        float reference_g;  // its length at rest
     };
     uint32_t check_motion(const Motion &motion);  // 1 kHz
 
@@ -88,12 +97,13 @@ private:
     uint16_t ticks_from_ms(uint16_t ms) const { return static_cast<uint16_t>(ms * ticks_per_ms_); }
 
     struct Frozen {
-        uint16_t count, still_ms, driven_ms;
+        uint16_t count, still_ms, driven_ms, probe_ms;
         float camera_rad, last_camera_rad, driven_rad;
         float yaw_target_rad;
     };
 
     uint16_t ticks_per_ms_{4};
+    bool flight_{}, stabilising_{};
     int16_t last_word_[6]{};
     uint16_t word_ticks_[6]{};
     uint16_t dead_ticks_{}, frozen_ticks_{}, gyro_saturated_{}, accel_saturated_{};

@@ -26,21 +26,23 @@ bool saturated(int16_t word)
 
 }  // namespace
 
-void Sensor_Guard::configure(uint32_t tick_hz)
+void Sensor_Guard::configure(uint32_t tick_hz, bool flight)
 {
     *this = Sensor_Guard{};
+    flight_ = flight;
     ticks_per_ms_ = static_cast<uint16_t>(tick_hz / 1000U);
 }
 
 void Sensor_Guard::reset()
 {
-    configure(ticks_per_ms_ * 1000U);
+    configure(ticks_per_ms_ * 1000U, flight_);
 }
 
 uint32_t Sensor_Guard::check_raw(bool imu_valid, const Imu_Raw &imu, const Encoder_Raw &encoder,
-                                 uint16_t count[AXIS_COUNT])
+                                 uint16_t count[AXIS_COUNT], uint32_t elapsed_us)
 {
     uint32_t faults = 0;
+    const int32_t jump_counts = JUMP_COUNTS + static_cast<int32_t>(elapsed_us / 1000U) * GAP_COUNTS_PER_MS;
     const int16_t word[6] = {imu.accel[0], imu.accel[1], imu.accel[2], imu.gyro[0], imu.gyro[1], imu.gyro[2]};
 
     bool same = true, frozen = has_imu_, one_stuck = false;
@@ -73,7 +75,7 @@ uint32_t Sensor_Guard::check_raw(bool imu_valid, const Imu_Raw &imu, const Encod
         bool jump = false;
         if (!bad && has_count_[i]) {
             const int32_t moved = static_cast<int32_t>((raw - last_count_[i] + 6144U) % ENCODER_COUNTS) - 2048;
-            jump = moved >= JUMP_COUNTS || moved <= -int32_t{JUMP_COUNTS};
+            jump = moved >= jump_counts || moved <= -jump_counts;
         }
         if (lasted(encoder_bad_[i], bad, ticks_from_ms(READ_MS))) {
             faults |= sensor_fault_bit(Sensor_Fault::ENCODER_READ);
@@ -112,14 +114,17 @@ uint32_t Sensor_Guard::check_motion(const Motion &m)
     }
 
     bool mismatch = false;
-    if (m.aided && fabsf(gravity - 1.0f) < 0.05f) {
+    const float along = m.mean_accel_g.x * m.aid_gravity.x + m.mean_accel_g.y * m.aid_gravity.y + m.mean_accel_g.z * m.aid_gravity.z;
+    // Two signs: another direction, and less than 1 g along the vehicle's down. In a turn the
+    // force also leans away, but the part along down stays 1 g.
+    if (m.aided && fabsf(gravity - m.reference_g) < 0.05f && along < 0.96f * m.reference_g) {
         const float scale = 1.0f / gravity;
         const Vector3 error = {m.mean_accel_g.x * scale - m.aid_gravity.x,
                                m.mean_accel_g.y * scale - m.aid_gravity.y,
                                m.mean_accel_g.z * scale - m.aid_gravity.z};
-        mismatch = norm(error) > 0.35f;  // 20 degrees. A level turn at this load reaches 18.
+        mismatch = norm(error) > 0.35f;  // 20 degrees
     }
-    if (lasted(mismatch_ms_, mismatch, MISMATCH_MS)) {
+    if (lasted(mismatch_ms_, mismatch, flight_ ? FLIGHT_MISMATCH_MS : MISMATCH_MS)) {
         faults |= sensor_fault_bit(Sensor_Fault::GRAVITY_MISMATCH);
     }
 
@@ -128,6 +133,8 @@ uint32_t Sensor_Guard::check_motion(const Motion &m)
     constexpr float DRIVEN_RAD = 0.0523599f;
     // Positive voltage lowers every count. The roll joint angle is minus its count.
     constexpr float JOINT_PER_VOLT[AXIS_COUNT] = {1.0f, -1.0f, -1.0f};
+    const bool resumed = m.stabilising && !stabilising_;  // what the vehicle turned while the joints were held is no evidence
+    stabilising_ = m.stabilising;
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         Frozen &f = frozen_[i];
         const bool watched = (m.stabilising || m.centring) && !(m.near_stop_axes & axis_bit(i)) &&
@@ -137,8 +144,8 @@ uint32_t Sensor_Guard::check_motion(const Motion &m)
         if (renumbered && m.centring) {
             f.camera_rad = m.camera_rad[i];  // what the encoder loop drove so far still counts
         }
-        if (!watched || (renumbered && !m.centring) || m.count[i] != f.count) {
-            f = {m.count[i], 0, 0, m.camera_rad[i], m.camera_rad[i], 0.0f, m.yaw_target_rad};
+        if (!watched || (renumbered && !m.centring) || m.count[i] != f.count || (resumed && flight_)) {
+            f = {m.count[i], 0, 0, 0, m.camera_rad[i], m.camera_rad[i], 0.0f, m.yaw_target_rad};
             continue;
         }
         f.last_camera_rad = m.camera_rad[i];
@@ -159,6 +166,10 @@ uint32_t Sensor_Guard::check_motion(const Motion &m)
             // its target again: then it was the count that stood still.
             if (m.held_axes & axis_bit(i)) {
                 stuck = false;
+            }
+            if (follows && flight_ && stuck) {
+                f.probe_ms++;
+                stuck = f.probe_ms >= PROBE_MS;
             }
         } else {
             const float direction = m.q_v[i] * JOINT_PER_VOLT[i];
