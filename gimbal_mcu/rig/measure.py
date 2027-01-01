@@ -3,7 +3,7 @@
 Axes: "gimbal axes" are right, forward, up, as in core/. Lens axes are OpenCV's right, down, forward.
 The board gives a slow truth that does not drift. The gyro gives the fast motion between frames.
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import cv2
 import numpy as np
@@ -191,7 +191,11 @@ def align(frame_t, poses, t, rate, search_s=1.0):
         gyro_step = turn[:-1].inv() * turn[1:]
         seen = mount * step * mount.inv()
         off = (gyro_step.inv() * seen).as_rotvec() + x[5:8] * gap[:, None]
-        return off if raw else ((off * weight[:, None])[near] / 2).ravel()
+        if raw:
+            return off
+        # Two crystals agree within about 100 ppm, a lens sits within a few degrees, a gyro rests within one a second.
+        known = np.r_[x[1], x[2:5] / 0.035, x[5:8] / 0.017]
+        return np.r_[((off * weight[:, None])[near] / 2).ravel(), known]
     fit = least_squares(residual, np.zeros(8), loss="soft_l1", x_scale=[1, 1, .01, .01, .01, .01, .01, .01])
     spread = np.linalg.pinv(fit.jac.T @ fit.jac)
     scale = max(1.0, 2 * fit.cost / max(1, len(fit.fun) - 8))
@@ -218,10 +222,10 @@ class Motion:
     base: np.ndarray                # the same for the part the gimbal is bolted to
     sigma_rad: float                # of the slow part. Without errors of lens and board
     frames: int
-    extra: dict = field(default_factory=dict)
 
 
 def joints_rad(record, neutral):
+    """Roll, pitch and yaw joint angles."""
     counts = (record["count"].astype(int) - np.asarray(neutral) + 2048) % 4096 - 2048
     return counts * COUNT_RAD * np.array([-1, 1, 1])
 
@@ -254,6 +258,22 @@ def fuse(frame_t, poses, timing, t, record, neutral, smooth_s=0.5):
     joint = joints_rad(record, neutral)
     to_base = Rot.from_euler("ZYX", joint[:, [2, 0, 1]])
     return Motion(t, camera, (Rot.from_matrix(camera) * to_base.inv()).as_matrix(), float(np.median(spread)), len(used))
+
+
+def level(motion, record):
+    """The same motion seen from a level frame that looks along the base, and not from a crooked board.
+
+    Up is where the accelerometer says it is on average, so an error of that sensor does not show.
+    """
+    accel = record["accel"].astype(float)
+    force = np.einsum("nij,nj->ni", motion.camera, np.c_[accel[:, 0], -accel[:, 2], accel[:, 1]]).mean(0)
+    up = force / np.linalg.norm(force)
+    fix = Rot.from_rotvec(np.cross(up, [0, 0, 1])).as_matrix()     # small, or the board hangs wrong
+    if up[2] < np.cos(np.radians(15)):
+        raise ValueError("the board is more than 15 degrees from upright")
+    ahead = (fix @ motion.base)[:, :, 1].mean(0)
+    fix = Rot.from_euler("z", np.arctan2(ahead[0], ahead[1])).as_matrix() @ fix
+    return Motion(motion.t, fix @ motion.camera, fix @ motion.base, motion.sigma_rad, motion.frames)
 
 
 def fit_readout(frames, lens, rates, choices=np.arange(0, 0.034, 0.001)):

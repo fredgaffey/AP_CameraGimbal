@@ -28,13 +28,14 @@ struct Sim_Fault { double supply_v, extra_current, heat_cps, torque_gain, push_n
 }
 
 struct Session {
+    explicit Session(const Sim::Plant_Config &p) : plant(p) {}
     Sim::Gimbal_Plant plant;
     Stabiliser stabiliser{};
     Bench_Guard guard{};
     Bench_Stream stream{};
     Sim_Drive drive{};
     Sim_Base base{};
-    double torque[3];
+    double torque[3]{};
     uint32_t goal{}, signal{}, signal_tick{}, gains_id{};
     uint64_t tick{};
     double heat{}, current[3]{};
@@ -72,7 +73,7 @@ Session *rig_new(const Sim_Setup *c, const Sim_Base *base)
     }
     p.gyro_noise_degs = c->gyro_noise;
     p.seed = c->seed;
-    Session *s = new Session{Sim::Gimbal_Plant(p)};
+    Session *s = new Session(p);
     std::copy(c->torque, c->torque + 3, s->torque);
     s->gains_id = c->gains_id;
     s->base = *base;
@@ -142,7 +143,9 @@ int rig_run(Session *s, int ms, const Sim_Drive *drive, const Sim_Fault *f, int 
             for (int i = 0; i < 3; i++) {
                 g.current[i] = static_cast<float>(s->current[i]);
                 g.rate_rads[i] = f->nan ? NAN : static_cast<float>(in.imu.gyro[i] / 65.536 * M_PI / 180);
-                g.joint_rad[i] = o.joint_rad[i];
+                // From the raw count: the stabiliser holds on to its last good angle after a jump.
+                const int moved = ((in.encoder.count[i] - Sim::Gimbal_Plant::NEUTRAL[i] + 6144) & 4095) - 2048;
+                g.joint_rad[i] = static_cast<float>((i == ROLL ? -moved : moved) * M_PI / 2048);
             }
             if (!s->guard.step(g) && !f->no_guard) s->on = false;
             const auto e = s->plant.camera();
