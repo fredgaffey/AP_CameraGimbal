@@ -65,10 +65,15 @@ bool supply_good(uint64_t now)
 
 Gimbal::Progress progress(uint32_t steps)
 {
-    return {control_ticks, sensors_completed(), steps};
+    return {control_ticks, sensors_completed(), steps, false};
 }
 
 }  // namespace
+
+bool board_healthy()
+{
+    return supervisor.healthy();
+}
 
 }  // namespace Siyi_A8
 
@@ -100,7 +105,7 @@ void tick_irq()
     }
 }
 
-// Lowest priority, pended when all devices have been read.
+// Above USB only, pended when all devices have been read.
 void control_irq()
 {
     const Sensor_Frame frame = copy_frame();
@@ -142,9 +147,8 @@ void main_loop()
     watchdog_tighten();
     for (;;) {
         main_passes = main_passes + 1;
-        if (uarts_poll()) {
-            steps |= STEP_UARTS;
-        }
+        uarts_poll();  // a link fault is never a reason to stop feeding
+        steps |= STEP_UARTS;
         integration_poll(time_us());
         steps |= STEP_LINKS;
         adc_poll();
@@ -156,19 +160,20 @@ void main_loop()
             heater_step(now);
             steps |= STEP_HEATER;
 
-            // A late transfer counts as missing sensor progress for this check.
+            // A late transfer delays the healthy mark. Only lost sensor progress stops feeding.
             Gimbal::Progress seen = progress(steps);
             if (sensors_timeouts() != last_timeouts) {
                 last_timeouts = sensors_timeouts();
-                seen.main_steps = 0;
+                seen.disturbed = true;
             }
             const Gimbal::Verdict verdict = supervisor.check(seen, now);
             if (verdict.feed) {
                 watchdog_feed();
             }
 #if SIYI_A8_USB_LOADER_ENTRY
-            // An image that no update could reach must not be trusted.
-            const bool recoverable = usb_entry_alive();
+            // An image that no update could ever reach must not be trusted. Once this image
+            // has proved its USB path, a later USB fault does not count against it.
+            const bool recoverable = usb_entry_alive() || boot_guard_usb_proven();
             if (verdict.feed && supervisor.healthy() && recoverable && !marked) {
                 marked = true;
                 boot_guard_mark_healthy(!motor_active() && supply_good(now));
@@ -186,7 +191,8 @@ void main_loop()
             steps = 0;
 
             blink = (blink + 1) % 50;
-            const bool impaired = !clock_state.crystal_ok || !imu_identified();
+            board_health_update();
+            const bool impaired = board_health_latest().overall != Status_Health::OK;
             leds_set(impaired && blink < 25, blink < 25);
         }
         __asm volatile("wfi");

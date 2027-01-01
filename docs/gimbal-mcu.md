@@ -164,7 +164,7 @@ Each instance owns its state. Test two instances interleaved.
 
 1. Begin each tick inhibited. Snapshot complete inputs. Establish time on the first tick without enabling output.
 2. Reject stale, future, reversed or non-finite active inputs. Check time ordering before unsigned subtraction. Enforce profile timing bounds. Never integrate across a missed deadline or reboot.
-3. Apply travel, speed and acceleration limits before control. Clamp limited yaw and wrap continuous yaw only. Seed a healthy mode transition from measured pose.
+3. Apply travel, speed and acceleration limits before control. Clamp limited yaw and wrap continuous yaw only. Seed from the measured pose only when arming. While a drive is enabled, no mode change, expiry or takeover may move a demand faster than the profile's speed limit, so each continues from the present setpoint.
 4. Publish all enabled axes together. A failure on any required axis inhibits every output in that tick. Explicitly disable unused channels in the driver.
 5. Keep parsing, storage, logging and blocking operations outside the tick. Track saturation, dropped messages and overruns. Start simulation at 1 ms. Measure real board deadlines separately.
 
@@ -253,18 +253,23 @@ If mandatory behavior cannot fit, reject that build.
 | State | Entry and exit | Drive policy |
 | --- | --- | --- |
 | BOOT | Reset clears queued commands and controller memory. Enter CHECKS. | Inhibited |
-| CHECKS | Validate profile, calibration, timing and samples. Enter READY or FAULT. | Inhibited |
+| CHECKS | Validate profile, calibration, timing and samples. Enter READY or FAULT. Wait here while a joint is uncalibrated. | Inhibited |
 | READY | Accept diagnostics and explicit arm with fresh inputs. Latch the current pose before enabling control. | Inhibited |
-| ACTIVE | Hold, angle, rate or recenter. On disarm clear all setpoints and integrators. | Only validated axes |
+| ACTIVE | Hold, angle, rate or recenter. On disarm clear all setpoints and integrators, and publish one inhibited tick before the next arm. | Only validated axes |
 | FAULT | Record cause and inhibit. Require an explicit clear, repeat CHECKS, then require a new arm. | Inhibited |
-| UPDATE_PENDING | Enter only after disarm, discard motion requests and preserve diagnostics if update entry fails. | Inhibited |
+| UPDATE_PENDING | Enter only after disarm, discard motion requests and preserve diagnostics if update entry fails. Record every fault except a late tick, since flash writes pause the loop. | Inhibited |
 
 An expired rate command must stop integrating immediately. On an expired control
 lease, inhibit and require rearming. Link recovery must never replay a queued motion
-request. On healthy mode changes seed the new trajectory from the measured pose.
+request. A healthy mode change or expiry keeps the present setpoint and obeys the
+speed limit, even if the joint lags behind. After a stop, refuse other motion with the
+same receipt time. Any drive failure, also of a drive the profile does not use, latches
+and inhibits all axes.
 Disarm and fault handling outrank every control source. Use a single active source
 lease with explicit takeover, source identity and a local expiry. Reject competing
-motion requests while the lease is active. Keep camera operations independent.
+motion requests while the lease is active. An owner whose target is refused for its frame,
+missing attitude or missing heading keeps its lease, so the joints stay held. Such a message never starts
+or extends motion. If it takes control from another source, it also ends that source's motion. Keep camera operations independent.
 
 ## 5. Linux and ArduPilot compatibility
 
@@ -721,9 +726,23 @@ command to read flash, so the installer cannot copy the old image off a stock un
   cut during the commit can erase them.
 * **Attempts** — Stop after three unanswered tries. Never repeat a rejected image.
 
-The transfer code and tests are in `gimbal_mcu/tools/`. There is no USB transport
-yet, so nothing there can write to a unit. The manifest check, version check,
-disarm check and install record are still to be built with the USB updater.
+* **Finished images** — The loader does not clear its ready word when a new transfer
+  starts. Overwriting a finished image before the unit restarts can leave a broken
+  image marked ready, and then only SWD recovers it. The updater must prove that a
+  unit found in its loader has restarted before it sends the first block.
+* **Receive buffer** — 160 bytes without a start byte or a framing error block the
+  loader's receiver until its power is cycled.
+* **Identity** — The loader and stock firmware answer command 0x0A with the
+  application version, loader version and a unit number. The loader reports version 0
+  and the same unit number on every unit, so it cannot show which unit it is.
+
+`gimbal_mcu/tools/a8_update.py` is the updater. Its serial code has never been run.
+Owner steps are in [install.md](../gimbal_mcu/docs/install.md). To test it, run:
+
+```sh
+A8_MCU_IMAGE=/path/to/full-512KiB.bin A8_MCU_IMAGE_0412=/path/to/gimbal-v0.4.12.bin \
+  make -f tools/dev.mk gimbal-mcu-updater-test
+```
 
 ### Only hardware can confirm
 

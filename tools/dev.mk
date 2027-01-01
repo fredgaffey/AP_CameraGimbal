@@ -136,6 +136,14 @@ ardupilot-siyi-test:
 ardupilot-mavlink-test:
 	+tests/run_ardupilot_mavlink_test.sh
 
+# Web status, settings and motion with a simulated MCU which speaks the replacement
+# firmware's messages, and with the stock simulator. Not the replacement controller.
+.PHONY: gimbal-mcu-web-test
+gimbal-mcu-web-test:
+	$(MAKE) -C camera_app gimbal-mcu-link-test
+	$(MAKE) sitl CAMERA=a8
+	python3 sitl/test_gimbal_mcu_web.py build/a8-sitl
+
 ardupilot-optical-flow-test:
 	+tests/run_ardupilot_optical_flow_test.sh
 
@@ -685,6 +693,14 @@ build/c13/c13-overlay: tools/c13_overlay.c | c13-toolchain-check
 	@mkdir -p $(@D)
 	$(C13_UCLIBC_PREFIX)gcc -std=gnu11 -Os -Wall -Wextra -Werror -s -o $@ $< -ldl
 
+# Synthetic Cortex-M4 only. No device access.
+.PHONY: gimbal-mcu-renode-test gimbal-mcu-renode-plant-test
+gimbal-mcu-renode-test:
+	python3 -B gimbal_mcu/sim/renode/run.py 6
+
+gimbal-mcu-renode-plant-test:
+	python3 -B gimbal_mcu/sim/renode/run.py 7
+
 # Standalone, host-only controller tests. Never linked into a camera release.
 .PHONY: gimbal-mcu-test
 gimbal-mcu-test: build/gimbal_mcu/axis_pid.so build/gimbal_mcu/controller_sim_a8.so
@@ -700,6 +716,21 @@ gimbal-mcu-port:
 
 gimbal-mcu-port-test:
 	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/suite.py $(CASE)
+
+# USB port of the A8 image against the original loader and stock application. Also needs the
+# vendor's 0.4.12 image (A8_VENDOR_0412). Exits 2 if anything could not be run.
+.PHONY: gimbal-mcu-usbdev-test
+gimbal-mcu-usbdev-test:
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/usb_suite.py $(CASE)
+
+# Findings of the independent link review, each a case. CASE=name runs one.
+.PHONY: gimbal-mcu-links-review-test
+gimbal-mcu-links-review-test:
+	gimbal_mcu/tests/run_review_links.sh $(CASE)
+
+.PHONY: gimbal-mcu-protocol-test
+gimbal-mcu-protocol-test:
+	gimbal_mcu/tests/run_protocol_tests.sh
 
 build/gimbal_mcu/axis_pid.so: gimbal_mcu/axis_pid.c gimbal_mcu/axis_pid.h
 	@mkdir -p $(@D)
@@ -723,6 +754,19 @@ gimbal-mcu-profiles-test:
 
 gimbal-mcu-closed-loop-test: build/gimbal_mcu/axis_pid.so build/gimbal_mcu/controller_sim_a8.so
 	python3 -B -m gimbal_mcu.tests.run_task closed-loop
+
+# One case per defect the review found, random sequences against a model of the specification,
+# and random profiles and drive failures against invariants. All three algorithms.
+.PHONY: gimbal-mcu-review-test
+gimbal-mcu-review-test:
+	python3 -B -m gimbal_mcu.tests.review.run findings
+	python3 -B -m gimbal_mcu.tests.review.differential 0 1500
+	python3 -B -m gimbal_mcu.tests.review.run fuzz 0 3000
+
+# Estimator, kinematics and stabilising control, compared with the stock control task.
+.PHONY: gimbal-mcu-stabiliser-test
+gimbal-mcu-stabiliser-test:
+	python3 -B -m gimbal_mcu.tests.run_stabiliser
 
 # Simulation-only USB/MCU update study (task 9). The unit tests exercise the
 # recovered loader protocol, full image validation and disconnect recovery
@@ -761,3 +805,9 @@ gimbal-mcu-sd-test:
 .PHONY: gimbal-mcu-selfupdate-test
 gimbal-mcu-selfupdate-test:
 	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/tests/selfupdate/run.py
+
+# A8 USB install tool, against the original loader and stock applications in Unicorn 2.
+# Exits nonzero while anything in gimbal_mcu/tests/updater_gate.py was not run.
+.PHONY: gimbal-mcu-updater-test
+gimbal-mcu-updater-test:
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/tests/updater_gate.py

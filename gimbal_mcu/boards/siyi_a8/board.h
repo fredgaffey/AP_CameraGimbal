@@ -4,6 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "../../drivers/recovery.h"
+
 #ifndef SIYI_A8_MOTOR_UNLOCK
 #define SIYI_A8_MOTOR_UNLOCK 0
 #endif
@@ -18,10 +20,10 @@
 #define SIYI_A8_HEATER 0
 #endif
 
-// Promises a linked USB driver that defines usb_loader_entry(). Without it the image never
+// Links the USB driver, which defines usb_loader_entry(). Without it the image never
 // marks itself healthy, and the boot guard returns it to the loader after eight starts.
 #ifndef SIYI_A8_USB_LOADER_ENTRY
-#define SIYI_A8_USB_LOADER_ENTRY 0
+#define SIYI_A8_USB_LOADER_ENTRY 1
 #endif
 
 // Test builds only: stands in for the USB driver.
@@ -35,6 +37,8 @@
 #endif
 
 namespace Siyi_A8 {
+
+using Gimbal::Link_Health;
 
 // Clock and time
 struct Clock_State {
@@ -59,6 +63,8 @@ void leds_set(bool red, bool green);  // active level unknown, so use blinking o
 // Faults. Callable from any context, including before RAM is initialized.
 [[noreturn]] void fault_raise(uint32_t cause);
 bool stack_intact();
+bool fault_recorded();        // the retained record is complete
+bool board_healthy();         // the boot has passed its health check
 
 // Watchdog
 void watchdog_start();
@@ -100,15 +106,18 @@ uint32_t sensors_completed();
 uint32_t sensors_timeouts();
 bool imu_identified();
 
-// Serial ports
+// Serial ports. A fault stays in its port: the port is restarted a few times, then marked
+// failed and retried once a second. Between retries it reads nothing and refuses writes.
 enum Port : uint8_t { PORT_EXTERNAL, PORT_CAMERA, PORT_COUNT };
 struct Port_Counters {
     uint32_t receive_overflows;   // receive gaps: unread bytes were dropped
     uint32_t transmit_overflows;  // refused transmit requests
     uint32_t line_errors;
+    uint32_t restarts;            // after a stopped receiver or a stuck transmission
 };
 void uarts_init();
-bool uarts_poll();  // false while a receiver is stopped or a transmission is stuck
+void uarts_poll();
+Link_Health uart_health(Port port);
 size_t uart_read(Port port, uint8_t *data, size_t capacity);
 size_t uart_write(Port port, const uint8_t *data, size_t length);  // all or nothing
 const Port_Counters &uart_counters(Port port);
@@ -122,7 +131,8 @@ struct Adc_Frame {
     float supply_v;    // filtered
 };
 void adc_init();
-void adc_poll();
+void adc_poll();  // restarts converters that stop
+Link_Health adc_health();
 const Adc_Frame &adc_latest();
 
 // Calibration records. There is no write function.
@@ -157,6 +167,12 @@ void motor_tick(const Sensor_Frame &frame, bool healthy);  // control tick
 void integration_init(const Calibration &calibration);
 void integration_tick(uint64_t now_us, const Sensor_Frame &frame);  // control tick, 1 kHz
 void integration_poll(uint64_t now_us);
+struct Controller_Status {
+    uint8_t state;         // Gimbal::State, 0xFF without a controller
+    uint8_t config_error;
+    uint32_t fault_bits;
+};
+Controller_Status integration_status();  // any context below control
 
 // USB driver interface. The driver defines usb_loader_entry(), which the main loop calls on
 // every pass. It services the device, hands an update request to request_loader(USB), and
@@ -165,6 +181,16 @@ void integration_poll(uint64_t now_us);
 extern "C" void usb_loader_entry(uint64_t now_us);
 void usb_entry_report(uint64_t now_us);
 bool usb_entry_alive();
+
+// Health for the STATUS message 6B/60 in include/apcam/gimbal_mcu_link.h, on the scale of
+// its health byte. The message has room for overall only. A lost service degrades the
+// board but never fails it, since stabilisation goes on. Controller faults are not included.
+enum class Status_Health : uint8_t { UNKNOWN, OK, DEGRADED, FAILED };
+struct Board_Health {
+    Status_Health overall, external_link, camera_link, adc, usb;  // usb unknown: no driver
+};
+void board_health_update();  // main loop, 50 Hz
+const Board_Health &board_health_latest();
 
 // The only way for a protocol to enter the factory loader. The loader was proven to
 // listen on USB alone: entered for a request from a serial link, it would strand the

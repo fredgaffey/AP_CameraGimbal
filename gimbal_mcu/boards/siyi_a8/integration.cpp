@@ -87,6 +87,9 @@ void integration_tick(uint64_t now_us, const Sensor_Frame &frame)
         sample.angle_rad[axis] = angle;
         if (last_time_us != 0 && dt_s > 0.0f) {
             sample.rate_rads[axis] = (angle - last_angle[axis]) / dt_s;
+            if (joints.joint[joint.encoder].valid) {
+                sample.calibrated_axes |= Gimbal::axis_bit(axis);
+            }
             if (frame.encoder_valid[joint.encoder] && joints.joint[joint.encoder].valid) {
                 sample.valid_axes |= Gimbal::axis_bit(axis);
             }
@@ -99,7 +102,17 @@ void integration_tick(uint64_t now_us, const Sensor_Frame &frame)
     // motor.cpp lists as permits, and a profile that the controller accepts.
 }
 
+Controller_Status integration_status()
+{
+    return {static_cast<uint8_t>(output.state), static_cast<uint8_t>(config_error), output.fault_bits};
+}
+
 #else
+
+Controller_Status integration_status()
+{
+    return {0xFF, 0, 0};
+}
 
 void integration_init(const Calibration &)
 {

@@ -344,6 +344,8 @@ src/recording/binlog.o $(SITL_OBJDIR)/c/src/recording/binlog.o \
  build/z1mini-host/c/src/recording/binlog.o \
  src/protocol/unigcs.o $(SITL_OBJDIR)/c/src/protocol/unigcs.o \
  build/$(CAMERA_BACKEND)/c/src/protocol/unigcs.o \
+ src/backends/a8/control.o $(SITL_OBJDIR)/c/src/backends/a8/control.o \
+ build/$(CAMERA_BACKEND)/c/src/backends/a8/control.o \
  build/zt30-sitl/c/src/backends/zt30/control.o \
  build/windows-zt30/c/src/backends/zt30/control.o: build/binlog_version.h
 
@@ -1076,6 +1078,15 @@ build/c11/test_gimbal: tests/test_c11_gimbal.cpp src/backends/c11/control.cpp in
 manual-control-test: tests/test_manual_control build/c11/test_manual_control
 	./tests/test_manual_control
 	./build/c11/test_manual_control
+
+.PHONY: gimbal-mcu-link-test
+gimbal-mcu-link-test: build/a8/test_gimbal_mcu_link
+	./build/a8/test_gimbal_mcu_link
+manual-control-test: gimbal-mcu-link-test
+
+build/a8/test_gimbal_mcu_link: tests/test_gimbal_mcu_link.cpp src/protocol/manual_control.cpp include/camera_app/manual_control.h include/camera_app/gimbal_mcu_link.h include/camera_app/backend.h ../include/apcam/manual_control.h ../include/apcam/gimbal_mcu_link.h
+	mkdir -p $(@D)
+	$(HOST_CXX) -g -fsanitize=address,undefined -Wall -Wextra -Werror -std=gnu++17 -Wno-missing-field-initializers -DAPCAM_TARGET=APCAM_TARGET_A8 -I../include -Iinclude -o $@ $< -lm
 
 .PHONY: mavlink-components-test
 mavlink-components-test: host
