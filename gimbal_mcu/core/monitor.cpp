@@ -169,6 +169,11 @@ void Axis_Monitor::join_probe(uint64_t now_us, float angle_rad, float rate_rads)
 // Runs while the demand is turned around. True if the joint follows it the wrong way.
 bool Axis_Monitor::probe(uint64_t now_us, float angle_rad, float speed_rads)
 {
+    const bool pushed_out = !continuous_ && (opposed_direction_ > 0 ? angle_rad <= low_rad_ : angle_rad >= high_rad_);
+    if (known_ && pushed_out) {
+        end_probe();  // a trial is not worth a hit on the stop
+        return false;
+    }
     const uint64_t elapsed_us = now_us - probe_since_us_;
     const float back = change(angle_rad, farthest_rad_) * static_cast<float>(opposed_direction_);
     if (back < 0.0f) {
