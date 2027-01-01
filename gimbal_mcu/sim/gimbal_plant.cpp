@@ -108,6 +108,9 @@ void Gimbal_Plant::step(const float q_v[3], const Base_Motion &base)
     base_dw_ = scale(add(w, scale(base_w_, -1)), 1.0 / tick_s);
     accel_ = base.accel_mss;
 
+    const double sag = config_.sag_per_v * (std::fabs(demand[0]) + std::fabs(demand[1]) + std::fabs(demand[2]));
+    const double supply = config_.supply * std::max(0.5, 1.0 - sag), arm = 2 * M_PI * config_.arm_hz;
+
     for (unsigned n = 0; n < config_.substeps; n++) {
         const Vec rest = dynamics({0, 0, 0}, w, base_dw_);
         Mat mass{};
@@ -121,9 +124,13 @@ void Gimbal_Plant::step(const float q_v[3], const Base_Motion &base)
         for (int i = 0; i < 3; i++) {
             // Positive voltage lowers the count. The roll joint angle is minus its count.
             const double toward = (i == R ? 1.0 : -1.0) * config_.motor_sign[i];
-            torque_v_[i] += (toward * demand[i] - torque_v_[i]) * std::min(1.0, dt / config_.winding_s);
-            drive[i] = config_.torque_nm_per_v[i] * torque_v_[i] - rest[i] + outside_[i] -
-                       (config_.back_emf_nms[i] + config_.viscous_nms[i]) * speed_[i];
+            torque_v_[i] += (toward * supply * demand[i] - torque_v_[i]) * std::min(1.0, dt / config_.winding_s);
+            arm_vs_[i] += (arm * arm * (torque_v_[i] - arm_v_[i]) - 2 * config_.arm_damping * arm * arm_vs_[i]) * dt;
+            arm_v_[i] += arm_vs_[i] * dt;
+            const double gain = config_.torque_nm_per_v[i] * (1 + config_.ripple[i] * std::sin(config_.ripples_per_turn * joint_[i] + i));
+            drive[i] = gain * (arm > 0 ? arm_v_[i] : torque_v_[i]) - rest[i] + outside_[i] -
+                       (config_.back_emf_nms[i] + config_.viscous_nms[i]) * speed_[i] -
+                       config_.cogging_nm[i] * std::sin(config_.cogs_per_turn * joint_[i]);
         }
         // Dry friction opposes motion and can hold a stopped joint. Two sweeps over the
         // coupled axes are enough at this step length.
@@ -144,7 +151,8 @@ void Gimbal_Plant::step(const float q_v[3], const Base_Motion &base)
         for (int sweep = 0; sweep < 2; sweep++) {
             for (int i = 0; i < 3; i++) {
                 const double needed = friction[i] - mass[i][i] * (speed_[i] / dt + acc[i]);
-                friction[i] = std::clamp(needed, -config_.coulomb_nm[i], config_.coulomb_nm[i]);
+                const double most = config_.coulomb_nm[i] * (std::fabs(speed_[i]) < 1e-3 ? config_.stiction[i] : 1.0);
+                friction[i] = std::clamp(needed, -most, most);
                 acc = solve(add(drive, friction));
             }
         }
@@ -180,11 +188,13 @@ Gimbal::Imu_Raw Gimbal_Plant::imu()
     return samples_[(tick_ + 16 - std::min(config_.imu_delay_ticks, tick_)) % 16];
 }
 
-Gimbal::Encoder_Raw Gimbal_Plant::encoder() const
+Gimbal::Encoder_Raw Gimbal_Plant::encoder()
 {
     Gimbal::Encoder_Raw raw{};
     for (int i = 0; i < 3; i++) {
-        const long counts = NEUTRAL[i] + std::lround((i == R ? -1 : 1) * joint_[i] * 4096 / (2 * M_PI));
+        const double noise = config_.encoder_noise_counts > 0 ? config_.encoder_noise_counts * normal_(random_) : 0.0;
+        const double seen = joint_[i] + config_.encoder_error_rad[i] * std::sin(joint_[i] + i);
+        const long counts = NEUTRAL[i] + std::lround((i == R ? -1 : 1) * seen * 4096 / (2 * M_PI) + noise);
         raw.count[i] = static_cast<uint16_t>(((counts % 4096) + 4096) % 4096);
     }
     raw.valid_axes = Gimbal::ALL_AXES;
