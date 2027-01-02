@@ -6,20 +6,8 @@ namespace Gimbal {
 
 namespace {
 
-// Counts consecutive evidence and reports when it has lasted long enough.
-bool lasted(uint16_t &counter, bool evidence, uint16_t limit)
-{
-    if (!evidence) {
-        counter = 0;
-        return false;
-    }
-    if (counter < limit) {
-        counter++;
-    }
-    return counter >= limit;
-}
-
-// As lasted(), but good readings take away only what bad ones added.
+// Not Lasting: on a bad line a good reading comes now and then, and must not clear the others. So good
+// readings take away only what bad ones added.
 bool mostly(uint16_t &counter, bool evidence, uint16_t limit)
 {
     if (!evidence) {
@@ -55,6 +43,9 @@ uint32_t Sensor_Guard::check_raw(bool imu_valid, const Imu_Raw &imu, const Encod
                                  uint16_t count[AXIS_COUNT], uint32_t elapsed_us)
 {
     uint32_t faults = 0;
+    // Evidence is counted in samples, so that one sample after a late tick is not worth more.
+    const uint32_t sample_us = elapsed_us > FLIGHT_LATE_MAX_US ? elapsed_us : 1000U / ticks_per_ms_;
+    paused_ = paused_ || elapsed_us > FLIGHT_LATE_MAX_US;
     const int16_t word[6] = {imu.accel[0], imu.accel[1], imu.accel[2], imu.gyro[0], imu.gyro[1], imu.gyro[2]};
 
     bool same = true, frozen = has_imu_, one_stuck = false;
@@ -62,7 +53,7 @@ uint32_t Sensor_Guard::check_raw(bool imu_valid, const Imu_Raw &imu, const Encod
         same = same && word[i] == word[0];
         const bool unchanged = has_imu_ && word[i] == last_word_[i];
         frozen = frozen && unchanged;
-        one_stuck = lasted(word_ticks_[i], unchanged, ticks_from_ms(WORD_FROZEN_MS)) || one_stuck;
+        one_stuck = word_frozen_[i].check(unchanged, sample_us, WORD_FROZEN_MS * 1000U) || one_stuck;
         last_word_[i] = word[i];
     }
     has_imu_ = true;
@@ -70,13 +61,13 @@ uint32_t Sensor_Guard::check_raw(bool imu_valid, const Imu_Raw &imu, const Encod
     if (mostly(dead_ticks_, dead, ticks_from_ms(READ_MS))) {
         faults |= sensor_fault_bit(Sensor_Fault::IMU_READ);
     }
-    if (lasted(frozen_ticks_, frozen, ticks_from_ms(IMU_FROZEN_MS)) || one_stuck) {
+    if (all_frozen_.check(frozen, sample_us, IMU_FROZEN_MS * 1000U) || one_stuck) {
         faults |= sensor_fault_bit(Sensor_Fault::IMU_STUCK);
     }
     const bool gyro_rail = saturated(word[3]) || saturated(word[4]) || saturated(word[5]);
     const bool accel_rail = saturated(word[0]) || saturated(word[1]) || saturated(word[2]);
-    const bool gyro_lasted = lasted(gyro_saturated_, gyro_rail, ticks_from_ms(GYRO_SATURATED_MS));
-    const bool accel_lasted = lasted(accel_saturated_, accel_rail, ticks_from_ms(ACCEL_SATURATED_MS));
+    const bool gyro_lasted = gyro_saturated_.check(gyro_rail, sample_us, GYRO_SATURATED_MS * 1000U);
+    const bool accel_lasted = accel_saturated_.check(accel_rail, sample_us, ACCEL_SATURATED_MS * 1000U);
     if (gyro_lasted || accel_lasted) {
         faults |= sensor_fault_bit(Sensor_Fault::IMU_SATURATED);
     }
@@ -125,14 +116,17 @@ uint32_t Sensor_Guard::shut_off(uint32_t faults)
 uint32_t Sensor_Guard::check_motion(const Motion &m)
 {
     uint32_t faults = 0;
+    const bool paused = paused_;
+    const uint32_t sample_us = paused ? FLIGHT_LATE_MAX_US + 1U : 1000U;
+    paused_ = false;
     doubt_ms_ = doubt_ms_ ? static_cast<uint16_t>(doubt_ms_ - 1U) : uint16_t{0};
     const float gravity = norm(m.mean_accel_g);
     if (settle_ms_ < 200) {
         settle_ms_++;  // the accelerometer average is still filling
-    } else if (lasted(no_gravity_ms_, gravity < 0.3f, NO_GRAVITY_MS)) {
+    } else if (no_gravity_.check(gravity < 0.3f, sample_us, NO_GRAVITY_MS * 1000U)) {
         faults |= sensor_fault_bit(Sensor_Fault::IMU_IMPLAUSIBLE);
     }
-    if (lasted(roll_range_ms_, m.stabilising && m.roll_guarded, ROLL_RANGE_MS)) {
+    if (roll_range_.check(m.stabilising && m.roll_guarded, sample_us, ROLL_RANGE_MS * 1000U)) {
         faults |= sensor_fault_bit(Sensor_Fault::ENCODER_RANGE);
     }
 
@@ -154,7 +148,7 @@ uint32_t Sensor_Guard::check_motion(const Motion &m)
                                m.mean_accel_g.z * scale - m.aid_gravity.z};
         mismatch = norm(error) > 0.35f;  // 20 degrees
     }
-    if (lasted(mismatch_ms_, mismatch, MISMATCH_MS)) {
+    if (mismatch_.check(mismatch, sample_us, MISMATCH_MS * 1000U)) {
         faults |= sensor_fault_bit(Sensor_Fault::GRAVITY_MISMATCH);
     }
 
@@ -174,7 +168,7 @@ uint32_t Sensor_Guard::check_motion(const Motion &m)
         if (renumbered && m.centring) {
             f.camera_rad = m.camera_rad[i];  // what the encoder loop drove so far still counts
         }
-        if (!watched || (renumbered && !m.centring) || m.count[i] != f.count || (resumed && flight_)) {
+        if (!watched || (renumbered && !m.centring) || m.count[i] != f.count || ((resumed || paused) && flight_)) {
             f = {m.count[i], 0, 0, 0, m.camera_rad[i], m.camera_rad[i], 0.0f, m.yaw_target_rad};
             continue;
         }

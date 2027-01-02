@@ -155,6 +155,7 @@ struct Output {
 struct Pointing_Demand {
     Command_Result frame_result;  // verdict on the frames of this tick's command
     float voltage_v[AXIS_COUNT];
+    float ceiling_v[AXIS_COUNT];     // for the drive and for the trials of the monitors
     float error_rad[AXIS_COUNT];     // what is left to do, for the axis monitors
     float setpoint_rad[AXIS_COUNT];  // joint angle being aimed at
 };

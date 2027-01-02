@@ -38,7 +38,7 @@ NEUTRALS = ("15,4080,2048", ",".join(str(random.randrange(4096)) for _ in range(
 # it answers within 120 + 3 * 40 = 240 us of its 250 us. This limit includes flash wait states.
 TICK_BUDGET_US = 120.0
 REVIEW = ("defects", "regressions", "reversed", "loop", "longrun 0.05", "healthy_start",
-          "estimator_cases", "pointing_cases", "status", "envelope 1 60", "envelope 400 30 i", "load_cases", "audit_cases", "control_cases")
+          "estimator_cases", "pointing_cases", "status", "envelope 1 60", "envelope 400 30 i", "load_cases", "audit_cases", "control_cases", "properties")
 REVIEW2 = ("mismatch", "scale_step 1.022 0", "scale_step .978 0", "scale_step .975 1", "reject .97", "reject 1.0", "rollout 0",
            "wrong_horizon 1.0 8 0", "wrong_horizon 1.008 8 0", "wrong_horizon 1.008 8 1", "start_moving", "orbit", "pause",
            "hold_level", "queue", "opposed 1 300")
@@ -119,20 +119,29 @@ MUTATIONS = (
     ("kinds of bad readings counted apart", "sensor_guard.cpp", "encoder_bad_[i], bad || jump,", "encoder_bad_[i], bad,", None, "control_cases mixed"),
     ("load of one voltage in four", "pointing.cpp", "controller_.applied(input.time_us, applied_v_);", "if (tick_ % 4U == 0) { controller_.applied(input.time_us, applied_v_); }", None, "control_cases heat"),
     ("a probe ignores the load limit", "controller.h", "return load_.limit_v(axis, axis_[axis].monitor.undegraded_limit());", "return axis_[axis].monitor.undegraded_limit();", None, "control_cases probe"),
-    ("the last owner's heading survives a takeover", "pointing.cpp", "if (output.lease_source != owner && moving_)", "if (false)", None, "control_cases takeover"),
+    ("the last owner's heading survives a takeover", "stabiliser.cpp", "slew_yaw_ = stick_yaw_ = 0.0f;\n        heading_goal_ = false;", "slew_yaw_ = stick_yaw_ = 0.0f;", None, "control_cases takeover"),
+    ("a refused takeover leaves the old motion", "pointing.cpp", "if (command && active && output.lease_source != owner && moving_axes_)", "if (false)", None, "lease"),
     ("no supervision at 1 kHz", "stabiliser.cpp", "    if (tick_ % ticks_per_ms_ == ticks_per_ms_ - 1U) {", "    if (ticks_per_ms_ > 1 && tick_ % ticks_per_ms_ == ticks_per_ms_ - 1U) {", None, "control_cases one-khz"),
     ("a locked heading keeps whole turns", "stabiliser.cpp", "                find_heading();\n", "", None, "control_cases turns"),
+    # The five faults of the third review, and the rules that must find each of them.
+    ("a deselected axis coasts on", "stabiliser.cpp", "slew_pitch_ = stick_pitch_ = 0.0f;", "slew_pitch_ = 0.0f;", None, "properties 1 20"),
+    ("LEVEL ignores the neutral pose", "stabiliser.cpp", "        slew_in_level(mode);\n", "", None, "properties 1 100"),
+    ("no last ceiling for the state", "pointing.cpp", "return lesser(controller_.ceiling(axis), stabilised_.ceiling_v);", "return controller_.ceiling(axis);", None, "properties 1 20"),
+    ("evidence outlives its condition", "lasting.h", "            us_ = 0;\n", "", None, "properties 1 20"),
+    ("a pause leaves a trial running", "monitor.cpp", "        interrupt();\n", "", None, "properties 250 20"),
     ("strong correction for 10 s after the start", "estimator.h", "SETTLE_MS = 1000", "SETTLE_MS = 10000", None, "control_cases bank"),
     ("overload never stops", "controller.cpp", "load_.off() ? fault_bit(Fault::OVERLOAD) : 0U", "0U", None, "load_cases"),
     ("overload skips the neutral pose", "pointing.cpp", "if (output.recentre) {", "if (false) {", None, "load_cases"),
     ("still yaw is a stuck encoder", "sensor_guard.cpp", "if (follows && flight_ && stuck) {", "if (false) {", None, "review2/orbit"),
-    ("turned while held is a stuck encoder", "sensor_guard.cpp", "(resumed && flight_)", "false", None, "review2/start_moving"),
+    ("turned while held is a stuck encoder", "sensor_guard.cpp", "((resumed || paused) && flight_)", "false", None, "review2/start_moving"),
     ("accelerometer's rest value fixed", "estimator.cpp", "reference_g_ = within(reference_g_ + gain", "reference_g_ = within(reference_g_ + 0.0f * gain", None, "estimator_cases"),
     ("wrong horizon never believed wrong", "estimator.cpp", "belief_ += dt_s * (wrong - belief_);", "belief_ = 0.0f;", None, "estimator_cases"),
     ("stop forgets LEVEL's target", "stabiliser.cpp", "(limited & axis_bit(PITCH))", "(state_ != Stabiliser_State::LEVEL && (limited & axis_bit(PITCH)))", None, "review2/hold_level"),
     ("vibration pulls the horizon", "estimator.cpp", "stock_ || starting || mean_norm_ < 0.5f ? length", "true ? length", None, "estimator_cases"),
-    ("known motor tried once", "monitor.cpp", "WRONG_MAX = 4", "WRONG_MAX = 1", None, "envelope 112188 1"),
-    ("speed of a carried joint is a runaway", "controller.cpp", "if (!tolerated(now_us, i, rate > 0.0f)) {", "{", None, "regressions violent-knock"),
+    ("trials thrown against the stop", "monitor.cpp", "if (known_ && (at_limit ||", "if (false && (at_limit ||", None, "control_cases outward"),
+    ("known motor tried once", "monitor.cpp", "WRONG_MAX = 4", "WRONG_MAX = 1", None, "control_cases jerk"),
+    ("a joint at its limit is a stuck encoder", "stabiliser.cpp", "if (limited_axes_ && ((limited_axes_ & axis_bit(i)) || speed[i] < SENT_RADS)) {", "if (false) {", None, "control_cases waiting"),
+    ("speed of a carried joint is a runaway", "controller.cpp", "faults |= !carried ? beyond : runaway ? driven : 0U;", "faults |= beyond;", None, "regressions violent-knock"),
     ("lost attitude recentres", "stabiliser.cpp", "resume_ = !config_.stock_heading;", "resume_ = false;", None, "attitude-loss"),
     ("yaw during a pause lost", "stabiliser.cpp", "yaw_turned_ + yaw_step;", "yaw_step;", None, "review2/pause"),
     ("refused command wins the queue", "pointing.cpp", "return command.source == held_.lease_source ||", "return true ||", None, "review2/queue"),

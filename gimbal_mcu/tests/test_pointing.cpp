@@ -835,23 +835,29 @@ void lease()
         yes("lease counted from its receipt", f.output.state == State::READY && f.output.stop_reason == Stop_Reason::LEASE_EXPIRED);
     }
     test = "refusals during a move";
-    {
+    double turned[2];
+    for (bool refusals : {false, true}) {
         Flight f(Driver::MAVLINK, false);
         f.attitude_hz = 0;
         f.start();
+        const double from = f.joint_deg(YAW);
         result("move for 0.5 s", f.send(f.message(V, Mode::RATE, LEVEL, 0, 0.5, 500000)), Command_Result::ACCEPTED);
         f.run(0.3);
         between("moving, deg/s", -f.plant.joint_rads()[YAW] / DEG, 15, 40);
         for (int i = 0; i < 9; i++) {
-            result("refused", f.send(f.message(V, Mode::ANGLE, HEADING, 0, 1)), Command_Result::NO_HEADING);
+            if (refusals) {
+                result("refused", f.send(f.message(V, Mode::ANGLE, HEADING, 0, 1)), Command_Result::NO_HEADING);
+            }
             f.run(0.05);
         }
         const double at = f.joint_deg(YAW);
         f.run(1.0);
         below("ended at its own expiry, moved later deg", fabs(f.joint_deg(YAW) - at), 1.0);
-        // 0.5 s at 28.6 deg/s is 14.3 degrees, less 5.5 for speeding up at 75 deg/s^2.
-        below("not before, turned deg", fabs(-at - 8.9), 1.5);
+        turned[refusals] = fabs(at - from);
     }
+    // 0.5 s at 28.6 deg/s is 14.3 degrees, less 5.5 for speeding up at 75 deg/s^2.
+    below("turned without refusals, deg", fabs(turned[0] - 8.9), 1.5);
+    below("refusals neither shorten nor lengthen it, deg", fabs(turned[1] - turned[0]), 0.5);
     test = "a stop, then anything in the same millisecond";
     for (int kind = 0; kind < 3; kind++) {
         Flight f(Driver::MAVLINK, false);
