@@ -3,8 +3,8 @@
 **The gimbal steps have been tried on one real gimbal, the camera steps on none.** The camera package was built once as a trial, but it has
 not run on a camera. Do not use a gimbal you cannot afford to lose.
 
-**There is no release package for the gimbal yet.** The only one has `motors-locked` in its name and is for
-a bench test. Step 1 works with it, and then sends you to the bench test.
+**There is no gimbal firmware to fly with yet.** One package has `motors-locked` in its name and is for a bench test. Step 1
+works with it, and then sends you there. Another only [turns the motors](first-motor-test.md).
 
 The A8 mini has two firmwares. The camera's comes from a microSD card, the gimbal's over USB. The card cannot
 install the gimbal's.
@@ -16,8 +16,8 @@ install the gimbal's.
   file. The gimbal tool also accepts 0.4.12, as a start and as the way back.
 * SIYI's card file for camera v0.3.7, and SIYI's gimbal firmware. Unpack SIYI's pack and use the file named
   `A8 mini Gimbal Firmware ... .bin`. Below it is called `STOCK_FILE`.
-* **A full 512 KiB flash backup of this unit's gimbal board, read by SWD, and the probe that made it.** Until
-  someone has tried USB recovery on a real gimbal, do not start without them.
+* **A full 512 KiB flash backup of this unit's gimbal board, read by SWD, and the probe that made it.** USB
+  recovery has worked on one real gimbal, also after crashes. That is not enough to go without them.
 * A FAT32 microSD card, a USB-C cable that carries data, and a Linux or macOS computer with Python 3.9 or newer.
 
 ## Steps

@@ -6,7 +6,9 @@ firmware for that MCU. It replaces SIYI's application and keeps SIYI's loader, w
 control laws and the serial protocols are shared with other boards, in [core](../../core) and
 [protocols](../../protocols). Here is what belongs to this board: registers, pins, limits, start-up and storage.
 
-It has only run offline, in an emulator. **Do not flash it yet**: see the last section.
+**State:** it has run on one real gimbal. Installing over USB and going back to stock work, and the sensors read
+correctly. The motor test image has turned all three joints, open loop. Stabilising has only run in an emulator, and
+no image that stabilises can be installed yet. What has been seen on hardware is in the [main README](../../README.md).
 
 "Stock" is SIYI's application 0.4.9. Facts about the board come from it and from a reading of one real unit.
 
@@ -39,6 +41,7 @@ stock firmware and running it in an emulator, and are in the developers' notes.
 | Build | Motors | Loader marker |
 | --- | --- | --- |
 | Default | Locked. No motor code is linked, no timer is touched and the motor pins stay released | Valid |
+| `SIYI_A8_MOTOR_TEST=1` | Open loop, one joint at a time or live from a PC: [first motor test](../../docs/first-motor-test.md). **No software limit** on current, supply or travel | Valid, and the installer asks for `--allow-motor-test` |
 | `SIYI_A8_MOTOR_UNLOCK=1` | Bench only, behind a runtime gate that a debugger must open | Invalid, so the loader refuses it |
 | `SIYI_A8_FLIGHT_RULES=1` | With the unlock: the flight rules of `rules.h`. The bench rules are the default | Invalid |
 | `SIYI_A8_HEATER=1` | No change. Turns on the IMU heater, whose gains are unmeasured. Off by default | Valid |
@@ -46,7 +49,7 @@ stock firmware and running it in an emulator, and are in the developers' notes.
 | `SIYI_A8_TEST_UPDATE_ENTRY=1` | Emulator tests only | Invalid |
 
 With `SIYI_A8_OFF_DRIVES_PA9_LOW=1` the bench build also lowers PA9 when motors go off. It is off by
-default because the polarity of PA9 is unverified. The normal off state is compare 600 of
+default because its effect is not measured. PA9 high wakes the drivers: all three motors turned with it. The normal off state is compare 600 of
 1200, 50 percent, on all nine phases. The three phases of a motor are then always at the same level, so
 no winding sees a voltage and a moving motor brakes. Stock starts its timers at compare 36 on all nine,
 which is the same zero vector with another duty. Ours is deliberate: one off value from boot to reset.
@@ -120,7 +123,8 @@ Stock also reads, controls and drives at 4 kHz. Neither firmware has a 10 kHz mo
 Stock has two more limits, for its FPV mode, which this firmware does not have.
 
 The case `stock-limits` compares `limits.h`, `hardware/motor_load.h` and both profiles with the evidence file
-`motor-hardware/limits.json` and allows one difference, the bench time. No value was tried on a real motor.
+`motor-hardware/limits.json` and allows one difference, the bench time. It needs that file in `A8_LIMITS`, which is not in this repository. No value
+in this table was tried on a real motor: the motor test image has its own limits.
 
 ## SIYI's requests on link 11
 
@@ -362,6 +366,6 @@ then stay released: the bench build needs a new permit and request.
 
 | Feature | Missing fact |
 | --- | --- |
-| Motor drive | Electrical zero in the encoders, winding order, driver part and PA9 polarity, motor supply |
+| Closed loop motor drive | Electrical zero in the encoders, motor strength and resistance, driver part, currents in amperes. Known from the motor test: PA9 high is awake, and a rising field raises the yaw count |
 | S.Bus input | Signal inversion, function of PA8 |
 | PC9 output | Its load. The bench build drives it as stock does |

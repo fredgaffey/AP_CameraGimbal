@@ -88,9 +88,7 @@ while it runs. A power cut during such a transfer leaves an image that only SWD 
 with that restart, the power may fail at any time: the loader then waits for a new one **(U)**. The tool
 refuses to write until it has seen the loader restart. Do not write with any other tool.
 
-## Later, and not with this package: polarity at 0.5 V
+## Later, and not with this package: turning the motors
 
-This image has no motor code. Polarity needs the separate bench build, which is loaded by SWD. In short:
-check with a scope which level of PA9 wakes the drivers, and that the phases idle at 50 percent. Then, with a low
-current limit and one axis free, apply 0.5 V open loop. Raising the electrical angle by one turn should lower
-that encoder's count by 1024 **(U)**. Stop if it does not. Save the measurements of step 6 first.
+This image has no motor code. The [first motor test](first-motor-test.md) uses another one, which is also installed
+over USB. Save the measurements of step 6 first.

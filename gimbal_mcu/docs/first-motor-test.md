@@ -4,6 +4,21 @@ One motor at a time, weak and brief, started over USB. It needs its own image, `
 run on one real gimbal. The camera stays limp except during a test, which ends by itself within 2.4 seconds,
 and during [live control](#live-control).
 
+## Build and install it
+
+It needs Arm GCC 10. Run this from the repository root. `STOCK_FILE` is SIYI's gimbal firmware, which the installer wants as the way back.
+
+```sh
+make -f gimbal_mcu/boards/siyi_a8/build.mk OUT=build/siyi_a8/motor-test DEFINES=-DSIYI_A8_MOTOR_TEST=1
+python3 gimbal_mcu/tools/a8_package.py make build/siyi_a8/motor-test/app.bin build/a8-motor-test
+python3 gimbal_mcu/tools/a8_update.py install build/a8-motor-test --stock STOCK_FILE --allow-motor-test --write
+```
+
+Then do the restart that the installer asks for. To go back: `a8_update.py restore STOCK_FILE --write`. The
+[install guide](install.md) explains what can go wrong. Run the commands below in `gimbal_mcu/`.
+
+## Nudge one joint
+
 Supply 12 V, current limit 1 A. Hold the base. Leave the joint free and near the middle of its travel:
 roll within 9 degrees of centre. Wait 10 seconds after power-up.
 

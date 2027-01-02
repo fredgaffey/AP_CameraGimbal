@@ -389,7 +389,8 @@ command to read flash, so the installer cannot copy the old image off a stock un
   application version, loader version and a unit number. The loader reports version 0
   and the same unit number on every unit, so it cannot show which unit it is.
 
-`gimbal_mcu/tools/a8_update.py` is the updater. Its serial code has run on pseudo-terminals only.
+`gimbal_mcu/tools/a8_update.py` is the updater. It has installed our firmware and gone back to
+stock on one real gimbal, also from the loader after crashes.
 `make -f tools/dev.mk gimbal-mcu-bench-package` builds a first package with locked motors, and
 [first-bench-test.md](../gimbal_mcu/docs/first-bench-test.md) says how to use it.
 Owner steps are in [install.md](../gimbal_mcu/docs/install.md). To test it, run:
@@ -399,10 +400,9 @@ A8_MCU_IMAGE=/path/to/full-512KiB.bin A8_MCU_IMAGE_0412=/path/to/gimbal-v0.4.12.
   make -f tools/dev.mk gimbal-mcu-updater-test
 ```
 
-### Only hardware can confirm
+### Still to confirm on hardware
 
 * Whether the camera keeps power, and what its link does, while the MCU is in the
   loader. In simulation the loader leaves the UART5 pins unconfigured.
-* The real USB transfer, including reconnection after each reset.
 * Flash behavior on real power loss, and the physical RAM size.
-* The replacement MCU image itself.
+* Closed loop motor control and stabilizing.
