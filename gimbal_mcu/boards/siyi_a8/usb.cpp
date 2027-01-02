@@ -74,8 +74,9 @@ Usb_Counters counters;
 volatile uint32_t beats;
 volatile bool beat_wanted;
 uint32_t seen_beats, good_checks, bad_checks;
-uint64_t next_check_us;
-bool tried, started, serviced;
+constexpr uint32_t DETACHED_US = 10000;
+uint64_t next_check_us, attach_us;
+bool tried, started, attached, serviced;
 volatile bool reply_taken;  // a host acknowledged a reply to a request
 
 volatile uint32_t &endpoint(uint32_t n)
@@ -498,14 +499,23 @@ bool registers_ok()
            (reg32(NVIC_ISER) & 1U << IRQ_USB) != 0;
 }
 
-void start()
+// Both data lines low and the pull-up off. The host does not notice a restart of the MCU by itself: on a
+// real gimbal it went on with an address that the new start did not know.
+void detach(uint64_t now_us)
 {
-    // Both data lines low until the pull-up goes on, so the host sees a new device.
+    attach_us = now_us + DETACHED_US;
+    attached = false;
+    configuration = 0;  // nothing is sent meanwhile
     reg32(GPIOA + GPIO_SET) = 3U << (11 + 16);
     pin_mode(GPIOA, 11, PIN_OUTPUT);
     pin_mode(GPIOA, 12, PIN_OUTPUT);
     reg32(USB_PULL_UP) = reg32(USB_PULL_UP) & ~PULL_UP_ON;
     reg32(RCC_APB1_EN) = reg32(RCC_APB1_EN) & ~APB1_USB;
+}
+
+void attach()
+{
+    attached = true;
     reg32(RCC_CFG) = reg32(RCC_CFG) | CFG_USB_DIV3;
     reg32(RCC_APB1_EN) = reg32(RCC_APB1_EN) | APB1_USB;
     reg_touch(RCC_APB1_EN);
@@ -523,7 +533,7 @@ void start()
     reg32(USB_PULL_UP) = reg32(USB_PULL_UP) | PULL_UP_ON;
 }
 
-[[maybe_unused]] void first_start()
+[[maybe_unused]] void first_start(uint64_t now_us)
 {
     tried = true;
     if (!clock_state.crystal_ok) {
@@ -534,13 +544,23 @@ void start()
         line_coding[i] = line[i];
     }
     requests_init();
-    start();
+    detach(now_us);
     started = true;
 }
 
 [[maybe_unused]] void check(uint64_t now_us)
 {
-    if (!started || now_us < next_check_us) {
+    if (!started) {
+        return;
+    }
+    if (!attached) {
+        if (now_us < attach_us) {
+            return;
+        }
+        attach();
+        next_check_us = now_us + 20000;
+    }
+    if (now_us < next_check_us) {
         return;
     }
     next_check_us = now_us + 20000;
@@ -554,7 +574,8 @@ void start()
         counters.restarts++;
         reg32(NVIC_ISER + 0x80) = 1U << IRQ_USB;
         __asm volatile("dsb\n isb");
-        start();
+        detach(now_us);
+        return;
     }
     beat_wanted = true;
     reg32(NVIC_ISPR) = 1U << IRQ_USB;
@@ -591,7 +612,7 @@ using namespace Siyi_A8;
 extern "C" void usb_loader_entry(uint64_t now_us)
 {
     if (!tried) {
-        first_start();
+        first_start(now_us);
     }
     check(now_us);
     if (serviced) {

@@ -299,9 +299,7 @@ class Machine:
 
     def _wfi(self):
         if not hasattr(self, "_wfi_cache"):
-            start = self.names["main_loop"]
-            code = self.flash[start - FLASH:start - FLASH + 0x600]
-            self._wfi_cache = [start + i for i in range(0, len(code), 2) if code[i:i + 2] == b"\x30\xbf"][:1]
+            self._wfi_cache = [self.names["main_pause"]]
         return self._wfi_cache
 
     def _hook_code(self, address):

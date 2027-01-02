@@ -206,6 +206,14 @@ void control_irq()
     control_finished = wanted;
 }
 
+// Not a sleep instruction. On a real gimbal a core woken from wfi took the handler's address from the
+// code it had prefetched after the wfi, and crashed: seen once in a crash record after 64 s. Stock never
+// calls its own wfi. A sleeping core can also shut the debugger out. The emulator skips time here.
+__attribute__((noinline)) void main_pause()
+{
+    __asm volatile("nop\n nop");
+}
+
 void main_loop()
 {
     heater_output_kill();  // pin low before the slow part of startup
@@ -291,7 +299,7 @@ void main_loop()
             const bool impaired = board_health_latest().overall != Status_Health::OK;
             leds_set(impaired && blink < 25, blink < 25);
         }
-        __asm volatile("wfi");
+        main_pause();
     }
 }
 

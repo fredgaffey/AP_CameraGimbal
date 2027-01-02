@@ -1338,6 +1338,12 @@ def image_contract():
         need(files(variant)[0][0x200:0x202] == b"\0\0", f"{variant} build is installable")
     flash_users = sorted(p.name for p in (SOURCE / "boards/siyi_a8").glob("*.cpp") if "FLASH_CTRL" in p.read_text())
     need(flash_users == ["boot_guard.cpp", "settings_flash.cpp"], f"flash writers {flash_users}")
+    for variant in ("locked", "flightrules"):   # see main_pause() for what a sleep did to a real gimbal
+        tool = os.environ.get("A8_ARM", "/opt/gcc-arm-none-eabi-10-2020-q4-major/bin/arm-none-eabi-") + "objdump"
+        code = subprocess.run([tool, "-d", str(BUILD / variant / "app.elf")], check=True, capture_output=True, text=True).stdout
+        need("<main_pause>:" in code, "no disassembly")
+        sleeps = re.findall(r"(?m)^ *([0-9a-f]+):.*\twf[ei]\b", code)
+        need(not sleeps, f"wfi or wfe in the {variant} build at {sleeps}")
     return f"{len(app)} bytes"
 
 
