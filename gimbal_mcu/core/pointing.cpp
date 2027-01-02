@@ -82,8 +82,9 @@ void Pointing::apply(const Command &command)
     if (yaw) {
         input_.yaw_mode = lock && command.mode != Mode::RECENTER ? Yaw_Mode::LOCK : Yaw_Mode::FOLLOW;
     }
-    if (command.mode != Mode::RATE) {
-        end_rates();
+    for (uint8_t i = 0; i < AXIS_COUNT; i++) {
+        const bool turns = command.mode == Mode::RATE && (command.axes & axis_bit(i));
+        input_.rate_rads[i] = turns ? joint_sign(i) * command.rate_rads[i] : 0.0f;
     }
     switch (command.mode) {
     case Mode::ANGLE:
@@ -104,31 +105,29 @@ void Pointing::apply(const Command &command)
         break;
     }
     case Mode::RATE:
-        if (stabiliser_.pointed()) {
-            stabiliser_.stop();
-        }
-        for (uint8_t i = 0; i < AXIS_COUNT; i++) {
-            input_.rate_rads[i] = (command.axes & axis_bit(i)) ? joint_sign(i) * command.rate_rads[i] : 0.0f;
-        }
+        // An axis that goes on turning keeps its speed.
+        stabiliser_.stop(stabiliser_.pointed() ? ALL_AXES : static_cast<uint8_t>(ALL_AXES & ~command.axes));
         break;
     case Mode::HOLD:
     case Mode::KEEP_ALIVE:
         // A repeated stop keeps the pose of the first one, also if the joint limits have
         // since carried the camera away from it.
-        if (moving_) {
-            stabiliser_.hold();
+        if (moving_axes_) {
+            finish(ALL_AXES);
         }
         break;
     }
-    moving_ = command.mode != Mode::HOLD;
-    moving_axes_ = command.axes;
+    moving_axes_ = command.mode == Mode::HOLD ? uint8_t{0} : command.axes;
 }
 
-void Pointing::end_rates()
+// The motion is over. Only the given axes give up a target that is out of reach.
+void Pointing::finish(uint8_t axes)
 {
     for (float &rate : input_.rate_rads) {
         rate = 0.0f;
     }
+    stabiliser_.hold(axes);
+    moving_axes_ = 0;
 }
 
 // Joint speed from the encoders. The gyro cannot tell it from the vehicle's own turning.
@@ -173,34 +172,28 @@ void Pointing::supervise(uint64_t now_us, Output &output)
     demand.frame_result = command ? frame_result(*command) : Command_Result::NONE;
     const Source owner = held_.lease_source;
     controller_.step(now_us, sample, command, output, &demand);
-    if (output.command_result == Command_Result::ACCEPTED) {
-        if (output.lease_source != owner && moving_) {
-            // A new owner gets the axes it names, and the others stop.
-            end_rates();
-            stabiliser_.hold();
-            moving_ = false;
-        }
-        apply(*command);
-    } else if (command && output.state == State::ACTIVE && output.lease_source != owner) {
-        end_rates();  // the vehicle took control with a target that was refused
-        stabiliser_.hold();
-        moving_ = false;
-    }
     const bool active = output.state == State::ACTIVE;
-    if (moving_ && (!active || now_us >= controller_.motion_expiry_us())) {
-        moving_ = false;
-        end_rates();
-        stabiliser_.hold(moving_axes_);  // the horizon of the others is still wanted
+    if (command && active && output.lease_source != owner && moving_axes_) {
+        finish(ALL_AXES);  // a new owner starts afresh, also if its first target is refused
     }
-    if (stabilised_.state == Stabiliser_State::CENTRE) {
-        end_rates();  // the attitude was lost, which cancels the motion
+    if (output.command_result == Command_Result::ACCEPTED) {
+        apply(*command);
+    }
+    if (!active) {
+        finish(ALL_AXES);
+    } else if (moving_axes_ && now_us >= controller_.motion_expiry_us()) {
+        finish(moving_axes_);  // the horizon of the others is still wanted
+    } else if (stabilised_.state == Stabiliser_State::CENTRE) {
+        for (float &rate : input_.rate_rads) {
+            rate = 0.0f;  // the attitude was lost, which cancels the motion
+        }
     }
     if (output.recentre) {
         Command neutral{};
         neutral.mode = Mode::RECENTER;
         neutral.axes = ALL_AXES;
         apply(neutral);
-        moving_ = false;  // no lease ends it
+        moving_axes_ = 0;  // no lease ends it, and no stop
     }
     if (!active) {
         input_.yaw_mode = Yaw_Mode::FOLLOW;

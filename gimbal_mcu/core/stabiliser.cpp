@@ -122,7 +122,8 @@ void Stabiliser::restart()
     }
     mount_ = Mount::UNKNOWN;
     detect_mount_ = true;
-    holding_ = pointed_ = heading_goal_ = false;
+    holding_ = heading_goal_ = false;
+    pointed_axes_ = 0;
     target_roll_ = 0.0f;
     angle_active_ = angle_started_ = aided_ = previous_aided_ = false;
     tick_ = 0;
@@ -163,7 +164,8 @@ void Stabiliser::enter(Stabiliser_State state)
     }
     centre_start_ = true;
     yaw_turned_ = 0.0f;
-    state_ticks_ = centre_ticks_ = stall_ticks_ = stop_ticks_ = overload_ticks_ = 0;
+    state_ticks_ = centre_ticks_ = stall_ticks_ = stop_ticks_ = 0;
+    overloaded_ = Lasting{};
     overload_ = false;
     angle_tick_ = static_cast<uint16_t>(ticks_per_angle_ - 1U);  // run the slow loop in the next tick
 }
@@ -176,7 +178,8 @@ bool Stabiliser::command_angle(float pitch_rad, float yaw_rad)
     goal_pitch_ = within(pitch_rad, PITCH_MIN_RAD, PITCH_MAX_RAD);
     goal_yaw_ = clamp(yaw_rad, YAW_MAX_RAD);
     goal_roll_ = target_roll_;
-    pointed_ = heading_goal_ = returning_ = false;
+    heading_goal_ = returning_ = false;
+    pointed_axes_ = 0;
     angle_active_ = true;
     estimator_.boost();
     vehicle_.resync();
@@ -199,12 +202,11 @@ bool Stabiliser::point(const Pointing_Goal &goal)
     if (fabsf(pitch - target_pitch_) > LARGE_RAD || fabsf(roll - target_roll_) > LARGE_RAD) {
         estimator_.boost();
     }
+    stop(pointed_axes_ ? static_cast<uint8_t>(ALL_AXES & ~goal.axes) : ALL_AXES);  // a repeated goal goes on smoothly
     goal_roll_ = roll;
     goal_pitch_ = pitch;
     if (!(goal.axes & axis_bit(YAW))) {
-        if (!heading_goal_ && !returning_) {
-            goal_yaw_ = target_yaw_;
-        }
+        // stays where it stopped
     } else if (goal.yaw_is_heading) {
         heading_goal_ = true;
         returning_ = false;
@@ -213,16 +215,29 @@ bool Stabiliser::point(const Pointing_Goal &goal)
         heading_goal_ = returning_ = false;
         goal_yaw_ = within(goal.yaw_rad, config_.joint_min_rad[YAW], config_.joint_max_rad[YAW]);
     }
-    stick_pitch_ = stick_yaw_ = 0.0f;
-    pointed_ = angle_active_ = true;
+    pointed_axes_ = goal.axes;
+    angle_active_ = true;
     return true;
 }
 
-void Stabiliser::stop()
+void Stabiliser::stop(uint8_t axes)
 {
-    stick_pitch_ = stick_yaw_ = 0.0f;
-    slew_roll_ = slew_pitch_ = slew_yaw_ = roll_rads_ = 0.0f;
-    angle_active_ = pointed_ = heading_goal_ = resume_ = false;
+    if (axes & axis_bit(ROLL)) {
+        slew_roll_ = roll_rads_ = 0.0f;
+        goal_roll_ = target_roll_;
+    }
+    if (axes & axis_bit(PITCH)) {
+        slew_pitch_ = stick_pitch_ = 0.0f;
+        goal_pitch_ = target_pitch_;
+    }
+    if (axes & axis_bit(YAW)) {
+        slew_yaw_ = stick_yaw_ = 0.0f;
+        heading_goal_ = false;
+        goal_yaw_ = returning_ ? goal_yaw_ : target_yaw_;  // back to where a knock found it
+    }
+    pointed_axes_ = static_cast<uint8_t>(pointed_axes_ & ~axes);
+    angle_active_ = angle_active_ && pointed_axes_;
+    resume_ = resume_ && axes != ALL_AXES;
 }
 
 void Stabiliser::step(const Stabiliser_Input &input, Stabiliser_Output &output)
@@ -239,6 +254,7 @@ void Stabiliser::step(const Stabiliser_Input &input, Stabiliser_Output &output)
     }
     const uint32_t elapsed_us = first || input.time_us <= last_us_ ? 0U : static_cast<uint32_t>(input.time_us - last_us_);
     last_us_ = input.time_us;
+    tick_us_ = elapsed_us > FLIGHT_LATE_MAX_US ? elapsed_us : 1000U / ticks_per_ms_;
     if (!config_.stock_heading && elapsed_us > FLIGHT_LATE_MAX_US) {
         gap_ = true;
         for (uint8_t i = 0; i < AXIS_COUNT; i++) {
@@ -420,7 +436,7 @@ void Stabiliser::shape_targets(const Stabiliser_Input &input)
         roll_rads_ = ramp(roll_rads_, clamp(input.rate_rads[ROLL], config_.rate_max_rads[ROLL]), config_.accel_max_radss[ROLL] * SHAPE_S);
         target_roll_ = within(target_roll_ + roll_rads_ * SHAPE_S,
                               config_.joint_min_rad[ROLL], config_.joint_max_rad[ROLL]);
-    } else if (pointed_) {
+    } else if (pointed_axes_) {
         slew_to_point(mode);
     } else {
         slew_angles(mode);
@@ -458,7 +474,7 @@ void Stabiliser::slew_angles(Yaw_Mode mode)
 
 void Stabiliser::hold(uint8_t axes)
 {
-    stop();
+    stop(axes);
     if (state_ != Stabiliser_State::STABILISE && state_ != Stabiliser_State::LEVEL) {
         return;
     }
@@ -526,10 +542,27 @@ void Stabiliser::turn_back()
     }
 }
 
+// Something may hold a joint for as long as it likes, so a goal cannot wait for the end of LEVEL. A target may
+// come back as far as the camera, which takes the drive off. Further away would throw a joint that is let go.
+void Stabiliser::slew_in_level(Yaw_Mode mode)
+{
+    const auto come_back = [this](float &target, float goal, float &speed, uint8_t axis, float now) {
+        slew(target, within(goal, lesser(target, now), greater(target, now)), speed, axis);
+    };
+    come_back(target_roll_, goal_roll_, slew_roll_, ROLL, attitude_.roll_rad);
+    come_back(target_pitch_, goal_pitch_, slew_pitch_, PITCH, attitude_.pitch_rad);
+    if (mode == Yaw_Mode::FOLLOW && !heading_goal_ && !returning_) {  // yaw aims at a joint angle here
+        come_back(target_yaw_, goal_yaw_, slew_yaw_, YAW, joint_counts_[YAW] * RAD_PER_COUNT);
+    }
+}
+
 void Stabiliser::slew_to_point(Yaw_Mode mode)
 {
+    if (state_ == Stabiliser_State::LEVEL) {
+        slew_in_level(mode);
+    }
     if (state_ != Stabiliser_State::STABILISE) {
-        return;  // LEVEL aims yaw at a joint angle
+        return;
     }
     if (heading_goal_) {
         if (mode != Yaw_Mode::LOCK || previous_mode_ != Yaw_Mode::LOCK) {
@@ -567,7 +600,7 @@ float Stabiliser::reachable(uint8_t axis, float target_rad, float feedback_rad)
 
 void Stabiliser::lose_attitude()
 {
-    const float roll = angle_active_ && pointed_ ? goal_roll_ : target_roll_, pitch = angle_active_ ? goal_pitch_ : target_pitch_;
+    const float roll = angle_active_ && pointed_axes_ ? goal_roll_ : target_roll_, pitch = angle_active_ ? goal_pitch_ : target_pitch_;
     enter(Stabiliser_State::CENTRE);
     holding_ = true;
     returning_ = false;
@@ -755,13 +788,9 @@ void Stabiliser::rate_loops(const Camera_Trig &trig, uint8_t held_axes)
 bool Stabiliser::overloaded()
 {
     const float roll = fabsf(q_v_[ROLL]), pitch = fabsf(q_v_[PITCH]), yaw = fabsf(q_v_[YAW]);
-    if (roll > 4.5f || pitch > 4.5f || yaw > 4.5f || roll + pitch + yaw > 10.0f) {
-        if (++overload_ticks_ >= ticks_from_ms(250)) {
-            overload_ticks_ = 0;
-            overload_ = true;
-        }
-    } else {
-        overload_ticks_ = 0;
+    const bool high = roll > 4.5f || pitch > 4.5f || yaw > 4.5f || roll + pitch + yaw > 10.0f;
+    if (overloaded_.check(high, tick_us_, 250000U)) {
+        overload_ = true;
     }
     return overload_;
 }
@@ -816,7 +845,8 @@ void Stabiliser::run_level(const Stabiliser_Input &input)
         if (returning_) {
             goal_yaw_ = target_yaw_ + turn_left_;
         }
-        angle_active_ = angle_active_ || pointed_;  // finish a move that was interrupted
+        returning_ = returning_ && !heading_goal_;  // which leads there, and further
+        angle_active_ = angle_active_ || pointed_axes_;  // finish a move that was interrupted
     } else if (++stall_ticks_ > ticks_from_ms(60000) || stop_ticks_ >= ticks_from_ms(10000)) {
         enter(Stabiliser_State::CENTRE);
     }
@@ -869,7 +899,6 @@ void Stabiliser::run_centre(const Stabiliser_Input &)
 // The attitude is back. Start from where the camera was held, then ease to the old target.
 void Stabiliser::resume()
 {
-    const bool go_on = resume_;
     holding_ = false;
     enter(Stabiliser_State::LEVEL);
     estimator_.boost();
@@ -877,8 +906,12 @@ void Stabiliser::resume()
     target_roll_ = within(attitude_.roll_rad, config_.joint_min_rad[ROLL], config_.joint_max_rad[ROLL]);
     target_pitch_ = within(attitude_.pitch_rad, PITCH_MIN_RAD, PITCH_MAX_RAD);
     target_trig_ = {sinf(target_pitch_), cosf(target_pitch_), sinf(target_roll_), cosf(target_roll_)};
-    target_yaw_ = goal_yaw_ = yaw_reference_ = joint_counts_[YAW] * RAD_PER_COUNT;
-    angle_active_ = pointed_ = go_on;
+    target_yaw_ = yaw_reference_ = joint_counts_[YAW] * RAD_PER_COUNT;
+    if (!pointed_axes_) {  // no new goal since, as the neutral pose for a hot motor
+        goal_yaw_ = target_yaw_;
+        pointed_axes_ = resume_ ? ALL_AXES : uint8_t{0};
+    }
+    angle_active_ = pointed_axes_ != 0;
 }
 
 Mount Stabiliser::detect_mount() const
