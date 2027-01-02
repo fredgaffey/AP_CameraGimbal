@@ -26,10 +26,10 @@ def git(*arguments):
 def steps(base, join):
     """[{commit, subject}], oldest first. BASE must be on JOIN's first-parent line, or blame would be a guess."""
     base, join = (git("rev-parse", "--verify", f"{c}^{{commit}}") for c in (base, join))
-    line = git("rev-list", "--first-parent", "--reverse", join).split()
-    if base not in line:
+    line = git("rev-list", "--first-parent", "--reverse", f"{base}..{join}").split()    # works in a shallow clone too
+    if line and git("rev-parse", f"{line[0]}^1") != base:
         sys.exit(f"{base[:9]} is not on the first-parent line of {join[:9]}")
-    return [dict(commit=c, subject=git("log", "-1", "--format=%s", c)) for c in line[line.index(base):]]
+    return [dict(commit=c, subject=git("log", "-1", "--format=%s", c)) for c in (base, *line)]
 
 
 def present(tree, cases):
