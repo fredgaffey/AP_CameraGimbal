@@ -83,6 +83,9 @@
 #define VEHICLE_PREDICTION_MS ca_yaw_history::prediction_ms
 #define TARGET_LOCATION_INTERVAL_MS 100U
 #define TELEMETRY_INTERVAL_REQUEST_MS 5000U
+#define VEHICLE_STATE_LISTEN_MS 2000U
+#define GIMBAL_COMPLAINT_MS 2000U
+#define GIMBAL_COMPLAINT_REPEAT_MS 30000U
 #define THERMAL_DEFAULT_INTERVAL_MS 200U
 #define PI_F 3.14159265358979323846f
 
@@ -91,7 +94,7 @@ struct mavlink_client {
     struct ca_mavlink_parser parser;
 };
 
-enum route_kind { ROUTE_TCP, ROUTE_UDP, ROUTE_UART, ROUTE_MCU, ROUTE_PROXY };
+enum route_kind { ROUTE_TCP, ROUTE_UDP, ROUTE_UART, ROUTE_MCU, ROUTE_PROXY, ROUTE_KINDS };
 
 struct route {
     enum route_kind kind;
@@ -182,6 +185,10 @@ struct ca_mavlink_server {
     uint64_t last_image_tracking_ms;
     uint32_t image_tracking_interval_ms;
     uint64_t last_telemetry_request_ms;
+    struct { uint64_t since_ms; uint32_t received; } vehicle_state_rate[ROUTE_KINDS];
+#if APCAM_HAVE_GIMBAL_MCU
+    struct { const char *text; uint64_t since_ms, sent_ms; } gimbal_complaint;
+#endif
     uint64_t last_target_location_ms;
     uint64_t last_tracking_rate_ms;
     uint64_t vehicle_attitude_updated_ms;
@@ -224,6 +231,7 @@ struct ca_mavlink_server {
     bool have_vehicle_attitude;
     bool have_vehicle_position;
     bool gimbal_information_announced;
+    float announced_pitch_min;
     bool target_location_active;
     bool tracking_rate_active;
     float tracking_error[2];
@@ -231,7 +239,6 @@ struct ca_mavlink_server {
     float tracking_rate[2];
     ca_tracking_rate_pulse tracking_pulse[2];
     uint64_t config_check_ms;
-    float announced_pitch_min;
     struct stat config_stat;
     bool config_seen, config_pending;
     char config_status_path[4096];
@@ -986,6 +993,7 @@ static void broadcast_capture_status(struct ca_mavlink_server *server)
 }
 
 [[maybe_unused]] static void euler_to_quaternion(float roll, float pitch, float yaw, float q[4]);
+static void gimbal_to_quaternion(float roll, float pitch, float yaw, float q[4]);
 
 static void broadcast_image_captured(struct ca_mavlink_server *server,
                                      int32_t image_index, bool success)
@@ -993,7 +1001,6 @@ static void broadcast_image_captured(struct ca_mavlink_server *server,
     mavlink_message_t message;
     struct ca_metadata metadata;
     float q[4] = {NAN, NAN, NAN, NAN};
-static void gimbal_to_quaternion(float roll, float pitch, float yaw, float q[4]);
     mavlink_camera_image_captured_t captured = {};
     captured.time_utc = realtime_us();
     captured.time_boot_ms = boot_ms(server);
@@ -1513,13 +1520,6 @@ static bool current_vehicle_position(const struct ca_mavlink_server *server,
     return true;
 }
 
-static int request_interval(struct ca_mavlink_server *server, const struct route *route,
-                            uint32_t id, uint32_t interval_us)
-{
-    mavlink_message_t message;
-    mavlink_command_long_t command = {};
-    command.param1 = (float)id;
-    command.param2 = (float)interval_us;
 // The camera's attitude from its gimbal angles. SIYI gimbals turn in yaw, then roll, then pitch, as
 // ArduPilot's SIYI driver has it. That differs from Euler angles when the camera looks down with some roll.
 static void gimbal_to_quaternion(float roll, float pitch, float yaw, float q[4])
@@ -1537,6 +1537,13 @@ static void gimbal_to_quaternion(float roll, float pitch, float yaw, float q[4])
 #endif
 }
 
+static int request_interval(struct ca_mavlink_server *server, const struct route *route,
+                            uint32_t id, uint32_t interval_us)
+{
+    mavlink_message_t message;
+    mavlink_command_long_t command = {};
+    command.param1 = (float)id;
+    command.param2 = (float)interval_us;
     command.command = MAV_CMD_SET_MESSAGE_INTERVAL;
     command.target_system = server->autopilot_system_id;
     command.target_component = server->autopilot_component_id;
@@ -1582,6 +1589,27 @@ static void request_attitude(struct ca_mavlink_server *server, const struct rout
 }
 #endif
 
+// ArduPilot sends AUTOPILOT_STATE_FOR_GIMBAL_DEVICE at MNTx_ATT_RATE (50 Hz), and the interval is
+// one for the whole link. So listen first, and ask only for more than already arrives.
+static void request_vehicle_state(struct ca_mavlink_server *server, const struct route *route, uint64_t now)
+{
+    auto &state = server->vehicle_state_rate[route->kind];
+    uint32_t wanted_us = 100000U;
+#if APCAM_HAVE_GIMBAL_MCU
+    // The replacement firmware holds headings with it, and refuses them below 16 Hz.
+    if (route->kind == ROUTE_MCU && ca_backend_gimbal_mcu(server->backend)->fresh(now)) wanted_us = 20000U;
+#endif
+    if (!state.since_ms) {
+        state = {now, 0};
+        return;
+    }
+    const uint64_t elapsed = now - state.since_ms;
+    if (elapsed < VEHICLE_STATE_LISTEN_MS) return;
+    const bool enough = uint64_t(state.received) * wanted_us * 5U >= elapsed * 1000U * 4U; // within a fifth
+    state = {now, 0};
+    if (!enough) (void)request_interval(server, route, MAVLINK_MSG_ID_AUTOPILOT_STATE_FOR_GIMBAL_DEVICE, wanted_us);
+}
+
 static void request_telemetry_intervals(struct ca_mavlink_server *server,
                                         const struct route *route)
 {
@@ -1595,6 +1623,7 @@ static void request_telemetry_intervals(struct ca_mavlink_server *server,
     }
 #endif
     uint64_t now = monotonic_ms();
+    request_vehicle_state(server, route, now);
     if (server->last_telemetry_request_ms != 0U &&
         now - server->last_telemetry_request_ms <
         TELEMETRY_INTERVAL_REQUEST_MS) {
@@ -1605,7 +1634,6 @@ static void request_telemetry_intervals(struct ca_mavlink_server *server,
         uint32_t interval_us;
     } messages[] = {
         {MAVLINK_MSG_ID_GLOBAL_POSITION_INT, 100000U},
-        {MAVLINK_MSG_ID_AUTOPILOT_STATE_FOR_GIMBAL_DEVICE, 100000U},
         /* UTC date for recordings, including when GPS time becomes valid later. */
         {MAVLINK_MSG_ID_SYSTEM_TIME, 1000000U},
         {MAVLINK_MSG_ID_TERRAIN_REPORT, 500000U},
@@ -2210,6 +2238,17 @@ static uint8_t handle_command_long(struct ca_mavlink_server *server,
     return send_ack(server, route, server->camera_component_id, command, result, message);
 }
 
+// Yaw and pitch of a gimbal whose joints turn in yaw, then roll, then pitch. Straight down is an
+// ordinary direction for it, where Euler angles have no yaw of their own.
+static bool quaternion_to_gimbal(const float q[4], float *pitch, float *yaw)
+{
+    const float norm = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+    if (!(norm > 0.9f && norm < 1.1f)) return false;
+    *pitch = atan2f(2.0f * (q[0] * q[2] - q[1] * q[3]), norm - 2.0f * (q[1] * q[1] + q[2] * q[2]));
+    *yaw = atan2f(2.0f * (q[0] * q[3] - q[1] * q[2]), norm - 2.0f * (q[1] * q[1] + q[3] * q[3]));
+    return true;
+}
+
 static void quaternion_to_euler(const float q[4], float *roll, float *pitch,
                                 float *yaw)
 {
@@ -2221,6 +2260,11 @@ static void quaternion_to_euler(const float q[4], float *roll, float *pitch,
     *pitch = asinf(sin_pitch);
     *yaw = atan2f(2.0f * (q[0] * q[3] + q[1] * q[2]),
                   1.0f - 2.0f * (q[2] * q[2] + q[3] * q[3]));
+    if (fabsf(sin_pitch) > 0.99999f) {
+        // Nose straight up or down: only yaw and roll together have a meaning. Call it all yaw.
+        *roll = 0.0f;
+        *yaw = wrap_pi_f(copysignf(2.0f, -sin_pitch) * atan2f(q[1], q[0]));
+    }
 }
 
 static void save_vehicle_attitude(struct ca_mavlink_server *server,
@@ -2238,17 +2282,6 @@ static void save_vehicle_attitude(struct ca_mavlink_server *server,
     ca_metadata_set_vehicle_attitude_motion(roll, pitch, yaw, yaw_rate, sample_ms);
 }
 
-// Yaw and pitch of a gimbal whose joints turn in yaw, then roll, then pitch. Straight down is an
-// ordinary direction for it, where Euler angles have no yaw of their own.
-static bool quaternion_to_gimbal(const float q[4], float *pitch, float *yaw)
-{
-    const float norm = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
-    if (!(norm > 0.9f && norm < 1.1f)) return false;
-    *pitch = atan2f(2.0f * (q[0] * q[2] - q[1] * q[3]), norm - 2.0f * (q[1] * q[1] + q[2] * q[2]));
-    *yaw = atan2f(2.0f * (q[0] * q[3] - q[1] * q[2]), norm - 2.0f * (q[1] * q[1] + q[3] * q[3]));
-    return true;
-}
-
 #if APCAM_HAVE_SIYI
 static void queue_gimbal_attitude(struct ca_mavlink_server *server,
                                   float roll, float pitch, float yaw, float yaw_rate,
@@ -2260,11 +2293,6 @@ static void queue_gimbal_attitude(struct ca_mavlink_server *server,
     server->vehicle_attitude_rad[1] = pitch;
     server->vehicle_attitude_rad[2] = yaw;
     server->vehicle_yaw_rate = isfinite(yaw_rate) ? yaw_rate : 0.0f;
-    if (fabsf(sin_pitch) > 0.99999f) {
-        // Nose straight up or down: only yaw and roll together have a meaning. Call it all yaw.
-        *roll = 0.0f;
-        *yaw = wrap_pi_f(copysignf(2.0f, -sin_pitch) * atan2f(q[1], q[0]));
-    }
     server->vehicle_state_ms = sample_ms;
     server->vehicle_state_pending = true;
 }
@@ -3536,6 +3564,7 @@ static void process_message(struct ca_mavlink_server *server,
         if (!server->gimbal_information_announced || server->announced_pitch_min != pitch_min) {
             send_gimbal_information(server, route);
             server->gimbal_information_announced = true;
+            server->announced_pitch_min = pitch_min;
         }
     } else if (message->msgid == MAVLINK_MSG_ID_COMMAND_LONG) {
         log_mavlink_command(message, handle_command_long(server, route, message));
@@ -3550,6 +3579,8 @@ static void process_message(struct ca_mavlink_server *server,
         log_gimbal_setpoint(message, handle_gimbal_set_attitude(server, message));
     } else if (message->msgid ==
                MAVLINK_MSG_ID_AUTOPILOT_STATE_FOR_GIMBAL_DEVICE) {
+        if (message->sysid == server->autopilot_system_id && message->compid == server->autopilot_component_id)
+            server->vehicle_state_rate[route->kind].received++;
         handle_autopilot_state_for_gimbal(server, message);
     } else if (message->msgid == MAVLINK_MSG_ID_COMMAND_INT) {
         log_mavlink_command(message, handle_command_int(server, route, message));
@@ -3596,7 +3627,6 @@ static void close_client(struct ca_mavlink_server *server, unsigned slot)
 #if APCAM_HAVE_SIYI
     for (auto &item : server->attitude_intervals) {
         if (item.restores && item.route.kind == ROUTE_TCP && item.route.client == slot) {
-            server->announced_pitch_min = pitch_min;
             item.restores = 0;
             server->last_telemetry_request_ms = 0;
         }
@@ -4138,8 +4168,33 @@ static void update_optical_flow(struct ca_mavlink_server *server, uint64_t now)
 }
 #endif
 
+#if APCAM_HAVE_GIMBAL_MCU
+// GIMBAL_DEVICE_SET_ATTITUDE has no answer, so the pilot would not learn why the camera stays.
+static void report_gimbal_complaint(struct ca_mavlink_server *server, uint64_t now)
+{
+    ca_gimbal_mcu_link *mcu = ca_backend_gimbal_mcu(server->backend);
+    const char *text = nullptr;
+    bool lasting = true;
+    if (mcu->fresh(now)) {
+        const unsigned refusal = mcu->status().flags >> APCAM_GMCU_REFUSAL_SHIFT & APCAM_GMCU_REFUSAL_MASK;
+        if (refusal == APCAM_GMCU_NO_HEADING) text = "Gimbal refused: no heading from autopilot";
+        else if (refusal == APCAM_GMCU_NO_ATTITUDE) text = "Gimbal refused: camera is not level yet";
+        else if (mcu->health().flags & APCAM_GMCU_LIMITED) { text = "Gimbal: target is beyond its travel"; lasting = false; }
+    }
+    auto &last = server->gimbal_complaint;
+    if (text != last.text) last = {text, now, 0};
+    if (!text || now - last.since_ms < GIMBAL_COMPLAINT_MS ||
+        (last.sent_ms && (!lasting || now - last.sent_ms < GIMBAL_COMPLAINT_REPEAT_MS))) return;
+    last.sent_ms = now;
+    send_status_text(server, MAV_SEVERITY_WARNING, text);
+}
+#endif
+
 void ca_mavlink_server_periodic(struct ca_mavlink_server *server)
 {
+#if APCAM_HAVE_GIMBAL_MCU
+    report_gimbal_complaint(server, monotonic_ms());
+#endif
     if (server == NULL) return;
     mavlink_message_t incoming;
     for (unsigned i = 0; i < 128U && ca_support_mavlink_receive(server->support, &incoming); i++) {
