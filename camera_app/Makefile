@@ -1119,6 +1119,21 @@ build/tests/test_z1_overlay_race: tests/test_z1_overlay_race.cpp src/backends/z1
 	$(call progress,Linking $@)
 	$(HOST_CXX) -O2 -Wall -Wextra -Werror -std=gnu++17 -Wno-missing-field-initializers -I../include -Iinclude -o $@ $< -lpthread
 
+# MAVLink between ArduPilot and the gimbal, and the gimbal firmware's message layouts against the official headers.
+# Media and recording are left unresolved: a message that reaches them would crash the test.
+.PHONY: gimbal-mavlink-test
+test: gimbal-mavlink-test
+gimbal-mavlink-test: build/a8/test_gimbal_mavlink
+	./build/a8/test_gimbal_mavlink
+
+build/a8/test_gimbal_mavlink: tests/test_gimbal_mavlink.cpp src/protocol/mavlink_server.cpp src/protocol/survey_server.inc ../gimbal_mcu/protocols/mavlink_fields.h \
+		src/protocol/targeting.cpp src/protocol/mavlink.cpp include/camera_app/gimbal_mcu_link.h include/camera_app/backend.h $(MAVLINK_DEPS)
+	mkdir -p $(@D)
+	$(call progress,Linking $@)
+	$(HOST_CXX) -DAPCAM_TARGET=APCAM_TARGET_A8 -Ibuild -I../include -Iinclude -I$(OPTICALFLOW_ROOT)/include $(MAVLINK_CPPFLAGS) $(APP_CXXFLAGS) -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+		-ffunction-sections -fdata-sections -no-pie -Wl,--gc-sections,--unresolved-symbols=ignore-all -o $@ $< \
+		src/protocol/targeting.cpp src/protocol/mavlink.cpp -lm
+
 .PHONY: a8-zoom-test
 test: a8-zoom-test
 a8-zoom-test: build/tests/test_a8_zoom

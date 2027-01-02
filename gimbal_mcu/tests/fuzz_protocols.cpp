@@ -208,9 +208,9 @@ static size_t forge(uint8_t *out, bool camera)
     sdk[9 + n] = static_cast<uint8_t>(crc >> 8);
     if (!camera) {
         if (below(2)) {  // MAVLink 2 with a random payload for the gimbal messages
-            static const unsigned ids[][2] = {{0, 50}, {75, 158}, {76, 152}, {284, 99}};
-            const unsigned *id = ids[below(4)];
-            const size_t size = 1 + below(40);
+            static const unsigned ids[][2] = {{0, 50}, {30, 39}, {75, 158}, {76, 152}, {284, 99}, {286, 210}};
+            const unsigned *id = ids[below(6)];
+            const size_t size = 1 + below(60);
             const uint8_t header[] = {0xfd, static_cast<uint8_t>(size), 0, 0, 1, 1, 1,
                                       static_cast<uint8_t>(id[0]), static_cast<uint8_t>(id[0] >> 8), 0};
             memcpy(out, header, 10);

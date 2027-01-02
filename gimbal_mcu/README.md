@@ -228,6 +228,17 @@ capture. Regenerate them with `tests/make_protocol_vectors.py`.
   `6B/63` releases the motors whoever is in control: call `take_disarm()` before each controller step.
 - SDK `08` uses the native preset numbers. Lock and follow can be selected once stabilised. Joint
   control always answers FPV. Replies state the mode in use.
+- Upside down, use ArduPilot's MAVLink mount (`MNT1_TYPE 6`), not its SIYI one (`MNT1_TYPE 8`). Two faults:
+  - Open: in SITL, targets relative to the nose end 90 to 160 degrees from where they were asked. Targets
+    relative to north arrive. The cause is not known, and may be in our links. The case
+    `siyi-inverted` of `tests/test_ardupilot_gimbal_mcu.py` fails because of it.
+  - ArduPilot publishes a wrong direction. Its `send_target_angles()` turns our `0D` reply over for an
+    upside-down gimbal, and its `get_attitude_quaternion()` does not. Stock firmware's `0D` code knows no
+    mounting either, so we keep the reply.
+- A fixed heading needs the vehicle's attitude at 16 Hz or more. The camera asks the autopilot for 50 Hz on our
+  link, unless at least 40 Hz arrive already. Below 16 Hz the target is refused, and the pilot gets a message.
+- Travel is told as the sender sees it: pitch -90 to +25 degrees, or -25 to +90 upside down. A target beyond it
+  goes to the end, with a limit flag in `GIMBAL_DEVICE_ATTITUDE_STATUS` and a message to the pilot.
 - MAVLink stays silent for 3 s after the first autopilot heartbeat, to hear other vehicles. An autopilot
   that addresses this gimbal wins over one that does not. Only that autopilot (component 1) may steer.
   Where several vehicles are in radio range, configure the system ID.
