@@ -69,6 +69,7 @@ struct Status {
     uint8_t stop_reason;
     uint8_t link_health[APCAM_GMCU_LINKS];
     uint8_t uncalibrated_axes;
+    uint8_t limited_axes;            // the target is beyond the travel, so the camera waits at its end
 };
 
 // Settings that the camera can list, read and write. Calls are made while receiving, in
@@ -116,9 +117,22 @@ struct Config {
     const char *vendor_name = "SIYI";
     const char *model_name = "A8 mini";
     const char *siyi_hardware_id = "73";  // up to 12 characters. 73 is the A8 mini, the rest would be a serial number
+    // Travel when mounted upright, see travel_of().
     float angle_min_rad[AXES] = {-0.52359878f, -1.57079633f, -2.35619449f};
     float angle_max_rad[AXES] = {0.52359878f, 0.43633231f, 2.35619449f};
 };
+
+// The travel in canonical signs. Pitch turns over when the gimbal hangs the other way up: a camera
+// that looks down to -90 degrees and up to 25 then looks down to -25 and up to 90. Before the
+// mounting is known it is taken to be upright.
+struct Travel {
+    float min_rad, max_rad;
+};
+inline Travel travel_of(const Config &config, Mounting mounting, uint8_t axis)
+{
+    const float low = config.angle_min_rad[axis], high = config.angle_max_rad[axis];
+    return axis != ROLL_AXIS && mounting == Mounting::INVERTED ? Travel{-high, -low} : Travel{low, high};
+}
 
 // Every counter stops at its maximum.
 struct Link_Counters {

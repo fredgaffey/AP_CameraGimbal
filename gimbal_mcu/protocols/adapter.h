@@ -39,6 +39,8 @@ static_assert(static_cast<uint8_t>(State::UPDATE_PENDING) == APCAM_GMCU_UPDATE_P
                   static_cast<uint8_t>(Mode::RECENTER) == 3 && static_cast<uint8_t>(Stop_Reason::DISARMED) == 1 &&
                   static_cast<uint8_t>(Stop_Reason::LEASE_EXPIRED) == 2 && static_cast<uint8_t>(Stop_Reason::FAULT) == 3 &&
                   static_cast<uint8_t>(Stop_Reason::UPDATE) == 4 &&
+                  static_cast<uint8_t>(Command_Result::NO_ATTITUDE) == APCAM_GMCU_NO_ATTITUDE &&
+                  static_cast<uint8_t>(Command_Result::NO_HEADING) == APCAM_GMCU_NO_HEADING &&
                   static_cast<uint8_t>(Command_Result::NO_HEADING) <= APCAM_GMCU_REFUSAL_MASK,
               "6B/60 uses the controller's own numbers");
 
@@ -70,6 +72,7 @@ inline void add_pointing(const Pointing_Status &in, uint64_t pose_us, Status &ou
     out.pose_valid = in.aligned;
     out.mounting = static_cast<Mounting>(in.mount);
     out.horizon_degraded = in.horizon_degraded;
+    out.limited_axes = in.limited_axes;
     if (in.horizon_degraded && out.health == HEALTH_OK) {
         out.health = HEALTH_DEGRADED;
     }
