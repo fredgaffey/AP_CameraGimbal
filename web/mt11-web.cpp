@@ -3804,7 +3804,7 @@ static bool send_local_command(const apcam_manual_packet &packet, apcam_manual_p
 }
 
 #if APCAM_HAVE_SIYI && APCAM_HAVE_CALIBRATION
-static bool read_gyro_temperature(float &value)
+static bool read_gyro_temperature(float &value, uint8_t &heater)
 {
     const apcam_manual_packet query{.magic=APCAM_MANUAL_MAGIC, .action=APCAM_GYRO_TEMPERATURE};
     apcam_manual_packet reply{};
@@ -3816,6 +3816,7 @@ static bool read_gyro_temperature(float &value)
         if (reply.result != -EAGAIN) break;
     }
     value = reply.value;
+    heater = reply.token[0];
     return !reply.result && isfinite(value);
 }
 
@@ -3837,6 +3838,7 @@ static void send_gyro_result(int fd, bool start)
     case APCAM_GYRO_ENABLED: message = S_GYRO_ENABLED; break;
     case APCAM_GYRO_TIMEOUT: message = S_GYRO_TIMEOUT; break;
     case APCAM_GYRO_RESTORE_FAILED: message = S_GYRO_RESTORE; break;
+    case -ENOTSUP: message = S_GYRO_UNSUPPORTED; break;
     case -EPERM: message = S_GYRO_ARMED; break;
     case -EBUSY:
     case APCAM_GYRO_BUSY: message = S_GYRO_BUSY; break;
@@ -5614,10 +5616,24 @@ static char *render_page(const char *message, bool message_is_error, size_t *pag
 #if APCAM_HAVE_SIYI && APCAM_HAVE_CALIBRATION
     float gyro_temperature;
     page.appendf("<tr><th>%s</th><td>", T(S_GYRO_TEMP));
-    if (read_gyro_temperature(gyro_temperature))
+    uint8_t gyro_heater;
+    if (read_gyro_temperature(gyro_temperature, gyro_heater)) {
         page.appendf("%.2f &deg;C", (double)gyro_temperature);
-    else
+        constexpr string_id heaters[] = {S_GYRO_HEATER_OFF, S_GYRO_HEATER_WARMING, S_GYRO_HEATER_NO_RISE, S_GYRO_HEATER_HOLDING, S_GYRO_HEATER_OUTSIDE};
+        if (gyro_heater < sizeof(heaters) / sizeof(heaters[0])) {
+            page.append(", ");
+            page.append_html(T(heaters[gyro_heater]));
+        }
+    } else {
         page.append_html(T(S_UNAVAILABLE));
+#if APCAM_HAVE_GIMBAL_MCU
+        // A pose without our status comes from SIYI's gimbal firmware.
+        apcam_gmcu_ipc gimbal{};
+        gimbal.action = APCAM_GMCU_IPC_STATUS;
+        if (gimbal_exchange(gimbal) == 0 && !gimbal.mismatched && gimbal.status_age_ms == UINT32_MAX &&
+            gimbal.pose_age_ms <= APCAM_GMCU_FRESH_MS) page.append_html(T(S_GYRO_TEMP_STOCK));
+#endif
+    }
     page.append("</td></tr>");
 #endif
     page.appendf("<tr><th>%s</th><td>", T(S_STATUS_MEMORY));

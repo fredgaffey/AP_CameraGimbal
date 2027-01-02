@@ -206,6 +206,13 @@ enum string_id {
     S_CAL_ERROR,
     S_GYRO_TEMP,
     S_GYRO_BUTTON,
+    S_GYRO_HEATER_OFF,
+    S_GYRO_HEATER_WARMING,
+    S_GYRO_HEATER_NO_RISE,
+    S_GYRO_HEATER_HOLDING,
+    S_GYRO_HEATER_OUTSIDE,
+    S_GYRO_TEMP_STOCK,
+    S_GYRO_UNSUPPORTED,
     S_GYRO_PROMPT,
     S_GYRO_RUNNING,
     S_GYRO_SAVED,
@@ -1146,6 +1153,13 @@ static constexpr Translations translations = [] {
     result[S_CAL_LOAD] = {"Load calibration file", "加载标定文件", "較正ファイルを読み込む"};
     result[S_CAL_CLEAR] = {"Clear", "清除", "クリア"};
     result[S_GYRO_TEMP] = {"Gyro temperature", "陀螺仪温度", "ジャイロ温度"};
+    result[S_GYRO_HEATER_OFF] = {"heater inactive", "加热器未工作", "ヒーター停止中"};
+    result[S_GYRO_HEATER_WARMING] = {"heater warming", "加热器升温中", "ヒーター加熱中"};
+    result[S_GYRO_HEATER_NO_RISE] = {"heater on, but no temperature rise", "加热器已开启，但温度未上升", "ヒーター作動中ですが温度が上がりません"};
+    result[S_GYRO_HEATER_HOLDING] = {"heater holding", "加热器保温中", "ヒーター保温中"};
+    result[S_GYRO_HEATER_OUTSIDE] = {"temperature outside the heater band", "温度超出加热器控制范围", "温度がヒーターの制御範囲外です"};
+    result[S_GYRO_TEMP_STOCK] = {": SIYI's A8 gimbal firmware did not send it", "：SIYI A8 云台固件未发送此数据", "：SIYI A8 のジンバルファームウェアから届いていません"};
+    result[S_GYRO_UNSUPPORTED] = {"This gimbal firmware has no gyro calibration. Nothing was changed.", "此云台固件不支持陀螺仪校准，未作任何更改。", "このジンバルのファームウェアにジャイロ校正はありません。何も変更していません。"};
     result[S_GYRO_BUTTON] = {"Calibrate Gyro", "校准陀螺仪", "ジャイロを校正"};
     result[S_GYRO_PROMPT] = {"Disarm and keep the camera completely still. The gimbal will go limp, save new gyro offsets and re-enable its motors. Keep the axes clear. Start calibration?", "请先解除武装并保持相机完全静止。云台将松开，保存新的陀螺仪偏移量，然后重新启用电机。请保持各轴周围无障碍物。开始校准？", "機体をディスアームし、カメラを静止させてください。ジンバルの力が抜け、ジャイロ補正値の保存後にモーターが再起動します。軸の周囲を空けてください。校正を開始しますか？"};
     result[S_GYRO_RUNNING] = {"Calibrating gyro. Keep the camera still.", "正在校准陀螺仪。请保持相机静止。", "ジャイロ校正中。カメラを動かさないでください。"};

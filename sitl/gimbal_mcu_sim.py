@@ -126,6 +126,13 @@ class ReplacementGimbal(stock.Gimbal):
     def handle_private(self, data):
         self.read_control()
         _flags, _sequence, source, destination, link, command, payload = stock.parse_a8_private(data)
+        if link == 0x11 and destination == stock.GIMBAL_MCU and command in (0x78, 0x79, 0x7A):
+            self.log(gimbal=command, payload=payload.hex())
+            if command != 0x79 or self.control.get("imu_invalid"):
+                return None
+            self.sequence = (self.sequence + 1) & 0xFFFF
+            return stock.a8_private_frame(0x0A, self.sequence, command, self.mt11_imu()[:-1] + bytes((self.control.get("heater", 3),)),
+                                          destination=source, link=link)
         if (link != stock.PRIVATE_LINK or command not in (PARAM_READ, PARAM_WRITE, DISARM, HEALTH) or
                 source != stock.A8_CAMERA_CPU or destination != stock.GIMBAL_MCU):
             return super().handle_private(data)

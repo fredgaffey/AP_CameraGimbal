@@ -636,7 +636,31 @@ def test_soc_temperature(rig):
         assert f"<th>SoC temperature</th><td>{shown}</td>" in page, (text, page[:3000])
 
 
+def gyro_row(rig):
+    return re.search(r"<th>Gyro temperature</th><td>(.*?)</td>", status_page(rig))[1]
+
+
+def test_gyro_temperature(rig):
+    for heater, text in ((3, "heater holding"), (1, "heater warming"), (0, "heater inactive"),
+                         (4, "temperature outside the heater band"), (2, "heater on, but no temperature rise")):
+        rig.control(heater=heater)
+        wait_for(lambda: gyro_row(rig) == f"55.00 &deg;C, {text}", f"heater state {heater} not shown")
+        time.sleep(1.6)  # the camera keeps a reading for 1.5 seconds
+    rig.control(imu_invalid=True)
+    wait_for(lambda: gyro_row(rig) == "unavailable", "an old temperature is shown as new")
+    rig.control()
+    wait_for(lambda: gyro_row(rig).startswith("55.00"), "the temperature did not come back")
+    # A calibration is refused before anything reaches the gimbal.
+    try:
+        web_form(rig.port, "/gyro/calibrate", rig.status()["csrf"], {})
+        raise AssertionError("calibration was not refused")
+    except urllib.error.HTTPError as error:
+        assert error.code == 409 and b"no gyro calibration" in error.read()
+    assert not [item for item in rig.journal("gimbal") if item["gimbal"] != 0x79], "sent to the gimbal"
+
+
 def test_stock(rig, browser):
+    assert gyro_row(rig) == "unavailable: SIYI&#39;s A8 gimbal firmware did not send it", gyro_row(rig)
     wait_for(lambda: rig.status()["pose"]["freshness"] == "fresh", "no pose from the stock gimbal")
     data = rig.status()
     assert data["camera_running"] and data["freshness"] == "unavailable", data
@@ -691,7 +715,7 @@ def main():
                 test_soc_temperature(rig)
                 test_stock(rig, not args.no_browser)
                 continue
-            for test in (test_status, test_parameters, test_motion, test_motors_off, test_reconnection):
+            for test in (test_status, test_gyro_temperature, test_parameters, test_motion, test_motors_off, test_reconnection):
                 test(rig)
                 print("PASS", test.__name__, flush=True)
             if not args.no_browser:

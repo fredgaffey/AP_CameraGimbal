@@ -209,8 +209,12 @@ static int run_command(struct ca_manual_control *c, struct apcam_manual_packet *
         const auto &gyro = ca_backend_gyro(c->backend);
         if (gyro.temperature_ms && now - gyro.temperature_ms <= 1500) {
             p->value = gyro.temperature;
+            p->token[0] = gyro.heater;
             return 0;
         }
+#if APCAM_HAVE_GIMBAL_MCU
+        if (ca_backend_gimbal_mcu(c->backend)->mismatched()) return -EPROTO;
+#endif
         if (!c->temp_request_ms || now - c->temp_request_ms >= 250) {
             c->temp_request_ms = now;
             if (ca_backend_gyro_command(c->backend, CA_IMU_SNAPSHOT, 0) < 0) return -EIO;
@@ -225,6 +229,8 @@ static int run_command(struct ca_manual_control *c, struct apcam_manual_packet *
     }
     if (c->gyro_phase != ca_manual_control::Idle) return -EBUSY;
     if (p->action == APCAM_GYRO_CALIBRATE) {
+        // Replacement firmware has no calibration, so its motors are not released for one.
+        if (ca_backend_replacement_gimbal(c->backend)) return -ENOTSUP;
         if (ca_mavlink_server_armed(c->mavlink)) return -EPERM;
         if (c->active || ca_mavlink_server_survey_owns_gimbal(c->mavlink)) return -EBUSY;
         if (token_create(p->token) < 0 || stop_motion(c) < 0) return -EIO;

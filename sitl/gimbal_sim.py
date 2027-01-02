@@ -410,6 +410,9 @@ class Gimbal:
             if self.backend == "a8" and command in (0x9A, 0x9B):
                 # A8 firmware needs camera-originated 6b/06,07 translations.
                 return None
+            if self.backend == "a8" and command in (0x78, 0x79, 0x7A):
+                # A8 gimbal firmware 0.4.9 and 0.4.12 have no such commands on this link.
+                return None
             # Native commands share the stock MCU's SDK motion handlers.
             # See docs/unigcs.md for capture and firmware evidence.
             reply = None

@@ -14,8 +14,9 @@ bool ca_mavlink_server_armed(const ca_mavlink_server *) { return false; }
 uint64_t ca_binlog_time_us(void) { return 0; }
 void ca_binlog_emit(uint8_t, const void *, size_t) {}
 static ca_siyi_gyro gyro;
+static unsigned gyro_commands;
 ca_siyi_gyro &ca_backend_gyro(ca_backend *) { return gyro; }
-int ca_backend_gyro_command(ca_backend *, uint8_t, uint8_t) { return 0; }
+int ca_backend_gyro_command(ca_backend *, uint8_t, uint8_t) { gyro_commands++; return 0; }
 void ca_mavlink_server_suspend_gimbal(ca_mavlink_server *) {}
 bool ca_backend_gimbal_attitude(const ca_backend *, ca_gimbal_attitude *) { return false; }
 int ca_backend_set_gimbal_rates(ca_backend *, float, float) { rate_commands++; return 0; }
@@ -404,6 +405,34 @@ static void test_lease()
     assert(!c.active && !c.stop_ms && !rate_commands && send(APCAM_MANUAL_RENEW) == -EACCES);
 }
 
+static void test_gyro()
+{
+    mcu m; m.link = &link_state;
+    ca_manual_control c{}; c.fd = -1;
+    const auto send = [&](apcam_manual_action action, apcam_manual_packet &p) {
+        p = {};
+        p.action = action;
+        return command(&c, &p);
+    };
+    apcam_manual_packet p;
+    m.now = now_ms();
+    status(m);
+    // Refused before anything is sent: no motion check, no release of the motors.
+    gyro_commands = rate_commands = 0;
+    assert(send(APCAM_GYRO_CALIBRATE, p) == -ENOTSUP && !gyro_commands && !rate_commands && !c.active);
+    assert(send(APCAM_GYRO_STATUS, p) == APCAM_GYRO_IDLE);
+
+    assert(send(APCAM_GYRO_TEMPERATURE, p) == -EAGAIN && gyro_commands == 1);  // asks
+    uint8_t reply[38]{};
+    reply[32] = 4713 & 255; reply[33] = 4713 >> 8; reply[36] = 1; reply[37] = 3;
+    gyro.receive(CA_IMU_SNAPSHOT, reply, sizeof(reply) - 1, now_ms());
+    assert(!gyro.temperature_ms);
+    gyro.receive(CA_IMU_SNAPSHOT, reply, sizeof(reply), now_ms());
+    assert(send(APCAM_GYRO_TEMPERATURE, p) == 0 && fabsf(p.value - 47.13f) < 0.001f && p.token[0] == 3);
+    gyro.temperature_ms = now_ms() - 1600;
+    assert(send(APCAM_GYRO_TEMPERATURE, p) == -EAGAIN);
+}
+
 int main()
 {
     test_parameters();
@@ -411,5 +440,6 @@ int main()
     test_flags();
     test_health();
     test_lease();
+    test_gyro();
     puts("PASS gimbal MCU settings, retries, freshness and web lease");
 }
