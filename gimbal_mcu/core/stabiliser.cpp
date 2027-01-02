@@ -409,6 +409,9 @@ void Stabiliser::shape_targets(const Stabiliser_Input &input)
             const float turn = target_yaw_ - yaw_feedback_, joint = joint_rad_[YAW];
             move_at_rate(target_yaw_, stick_yaw_, target_yaw_ - (joint + turn - config_.joint_min_rad[YAW]),
                          target_yaw_ + (config_.joint_max_rad[YAW] - joint - turn));
+            if (!config_.stock_heading) {
+                find_heading();
+            }
             turn_back();
         } else {
             move_at_rate(target_yaw_, stick_yaw_, -YAW_MAX_RAD, YAW_MAX_RAD);
@@ -474,6 +477,26 @@ void Stabiliser::hold(uint8_t axes)
     }
 }
 
+// A locked heading that stays out of reach falls behind by whole turns as the vehicle goes round.
+// Once it can be reached on the other side, go there as to a commanded heading.
+void Stabiliser::find_heading()
+{
+    constexpr float TURN = 2.0f * PI_F, BEHIND = PI_F + 0.17f;
+    const float left = target_yaw_ - yaw_feedback_;
+    if (!(limited_axes_ & axis_bit(YAW)) || state_ != Stabiliser_State::STABILISE || fabsf(left) < BEHIND) {
+        return;
+    }
+    const float nearest = wrap_pi(left), joint = joint_rad_[YAW] + nearest;
+    if (joint >= config_.joint_min_rad[YAW] && joint <= config_.joint_max_rad[YAW]) {
+        goal_yaw_ = yaw_feedback_ + nearest;
+        target_yaw_ = yaw_feedback_;
+        slew_yaw_ = 0.0f;
+        returning_ = true;
+    } else if (fabsf(left) > TURN) {
+        target_yaw_ -= copysignf(TURN, left);
+    }
+}
+
 // The turn that puts the camera on goal_heading_, as a target in the frame of target_yaw_.
 float Stabiliser::heading_goal() const
 {
@@ -514,6 +537,9 @@ void Stabiliser::slew_to_point(Yaw_Mode mode)
         }
         if (previous_aided_) {  // the yaw loop is on the vehicle's heading
             goal_yaw_ = heading_goal();
+            if (limited_axes_ & axis_bit(YAW)) {
+                target_yaw_ = yaw_feedback_ + wrap_pi(target_yaw_ - yaw_feedback_);  // without the turns it waited
+            }
         }
     }
     slew(target_roll_, goal_roll_, slew_roll_, ROLL);
