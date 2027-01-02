@@ -1896,8 +1896,6 @@ def mutate(folder, path, old, new):
     for part in ("boards/siyi_a8", "drivers") + (("core", "protocols") if path.startswith("core/") else ()):
         shutil.copytree(SOURCE / part, source / part, ignore=shutil.ignore_patterns("tests"))
     if path.startswith("core/"):
-        for file in SOURCE.glob("axis_pid.*"):
-            shutil.copy(file, source)
     text = (source / path).read_text()
     need(text.count(old) == 1 or old.startswith("#if"), f"defect no longer applies to {path}")
     (source / path).write_text(text.replace(old, new))

@@ -24,7 +24,7 @@ ARM = os.environ.get("GIMBAL_ARM_PREFIX", "/opt/gcc-arm-none-eabi-10-2020-q4-maj
 BOARDS = MCU / "boards"
 BOOT = BOARDS / "renode_cortex_m"
 CORE = [MCU / "core/controller.cpp", MCU / "core/profile.cpp", MCU / "core/trajectory.cpp",
-        MCU / "core/monitor.cpp", MCU / "core/pid_min.cpp", MCU / "axis_pid.c"]
+        MCU / "core/monitor.cpp", MCU / "core/pid_min.cpp"]
 CPP = ["-std=gnu++17", "-fno-exceptions", "-fno-rtti", "-fno-math-errno", "-DGIMBAL_ALGORITHM_PID_MIN"]
 DIAG = [BOARDS / "siyi_a8_diag" / name for name in ("main.cpp", "uart.cpp", "profile.cpp")]
 SIM = [BOARDS / "sim_a8_renode/main.cpp", BOARDS / "sim_a8/profile.cpp"]
@@ -78,7 +78,7 @@ def locate_renode():
 
 
 def fingerprint():
-    files = [ROOT / "tools/dev.mk", ROOT / "sitl/gimbal_sim.py", ROOT / "sitl/target_properties.py", MCU / "simulation.py", MCU / "axis_pid.c", MCU / "axis_pid.h"]
+    files = [ROOT / "tools/dev.mk", ROOT / "sitl/gimbal_sim.py", ROOT / "sitl/target_properties.py", MCU / "simulation.py", MCU / "sim/axis_pid_abi.cpp"]
     for directory in (BOARDS, HERE.parent, MCU / "core", MCU / "hal"):
         files.extend(p for p in directory.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
     hashes = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -124,11 +124,8 @@ def execute(task, work, report, log):
         objects = []
         for source in sources:
             target = f"{source.parent.name}_{source.stem}.o"
-            if source.suffix == ".c":
-                tool("gcc", *flags, "-std=c11", "-c", source, "-o", target)
-            else:
-                # Mutants are compiled from the work directory with the board's relative includes.
-                tool("g++", *flags, *CPP, "-iquote", spec["sources"][0].parent, "-c", source, "-o", target)
+            # Mutants are compiled from the work directory with the board's relative includes.
+            tool("g++", *flags, *CPP, "-iquote", spec["sources"][0].parent, "-c", source, "-o", target)
             objects.append(target)
         tool("g++", *flags, "-nostdlib", "-T", BOOT / "image.ld", f"-Wl,-Map,{name}.map",
              *objects, "-lm", "-lc", "-lgcc", "-o", name + ".elf")
@@ -163,11 +160,10 @@ def execute(task, work, report, log):
     # Keep the target optimized and instrument a separate host executable.
     host = ["-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
             "-fno-sanitize-recover=all", "-fno-omit-frame-pointer", "-no-pie"]
-    for compiler in ("gcc", "g++"):
+    for compiler in ("g++",):
         versions[compiler] = run(compiler, "--version").stdout.splitlines()[0]
     if task == 6:
-        run("gcc", *host, "-std=c11", "-c", MCU / "axis_pid.c", "-o", "host_pid.o")
-        run("g++", *host, *CPP, HERE / "host_test.cpp", DIAG[2], *CORE[:-1], "host_pid.o", "-o", "host_test")
+        run("g++", *host, *CPP, HERE / "host_test.cpp", DIAG[2], *CORE, "-o", "host_test")
         host_check = run("./host_test", check=False)
         report["host_sanitizers_exit"] = host_check.returncode
         if host_check.returncode:
@@ -175,9 +171,8 @@ def execute(task, work, report, log):
     else:
         # The independent native side of RN-09, and the library the offline tuner needs.
         native = ["-O2", "-Wall", "-Wextra", "-Werror", "-fPIC"]
-        run("gcc", *native, "-std=c11", "-c", MCU / "axis_pid.c", "-o", "native_pid.o")
-        run("g++", *native, *CPP, "-shared", *CORE[:-1], BOARDS / "sim_a8/profile.cpp",
-            MCU / "sim/controller_abi.cpp", "native_pid.o", "-lm", "-o", "controller_sim_a8.so")
+        run("g++", *native, *CPP, "-shared", *CORE, BOARDS / "sim_a8/profile.cpp",
+            MCU / "sim/controller_abi.cpp", "-lm", "-o", "controller_sim_a8.so")
         run("make", "-C", ROOT, "-f", "tools/dev.mk", "build/gimbal_mcu/axis_pid.so")
 
     header = dict(schema_version=1, profile=spec["machine"]["profile"], configuration=spec["machine"],

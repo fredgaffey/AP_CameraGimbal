@@ -722,23 +722,23 @@ void test_saturation()
     }
 }
 
-// The controller must hand its error, rate and interval to the C11 reference unchanged.
+// The controller must hand its error, rate and interval to the reference PID unchanged.
 void test_reference_pid()
 {
     Rig rig(bench_profile(), bench_gains(0.7f, 3.0f, 0.02f));
     rig.activate();
-    axis_pid reference = {0.7f, 3.0f, 0.02f, 0.5f, 0.0f};
+    Axis_Pid reference = {0.7f, 3.0f, 0.02f, 0.5f, 0.0f};
     unsigned wrong = 0;
     for (int i = 0; i < 400; i++) {
         rig.sample.angle_rad[ROLL] = 0.3f * sinf(static_cast<float>(i) * 0.05f);
         rig.sample.rate_rads[ROLL] = 2.0f * cosf(static_cast<float>(i) * 0.03f);
         rig.tick();
         float torque_nm = 0.0f;
-        axis_pid_step(&reference, 0.0f - rig.sample.angle_rad[ROLL], rig.sample.rate_rads[ROLL],
-                      0.001f, &torque_nm);
+        reference.step(0.0f - rig.sample.angle_rad[ROLL], rig.sample.rate_rads[ROLL],
+                       0.001f, torque_nm);
         wrong += rig.output.axis[ROLL].torque_nm != torque_nm;
     }
-    equal("ticks differing from axis_pid.c", wrong, 0U);
+    equal("ticks differing from axis_pid.h", wrong, 0U);
 
     // 10 ticks of 0.1 rad at 3 N m/(rad s) accumulate 0.003 N m.
     Rig integral(bench_profile(), bench_gains(0.0f, 3.0f));

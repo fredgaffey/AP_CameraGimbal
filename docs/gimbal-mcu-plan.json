@@ -49,7 +49,7 @@
         "Test explicit arm and clear, lease expiry, fault priority and reset",
         "Invalid time or sample inhibits all axes in the same tick",
         "Identical input replays identically on one build",
-        "Run strict GNU C++17 host tests with sanitizers and link the C11 PID through a C ABI",
+        "Run strict GNU C++17 host tests with sanitizers and use the reference PID",
         "Verify section 2 unit conventions, signed SIYI counts, angular rate integration and time conversion"
       ],
       "summary": "Test controller timing, arming, fault handling and deterministic replay."
@@ -385,7 +385,7 @@
       "-fno-rtti"
     ],
     "style": "https://ardupilot.org/dev/docs/style-guide.html",
-    "baseline": "C11 axis_pid.c with C linkage",
+    "baseline": "gimbal_mcu/core/axis_pid.h",
     "unit_suffixes": {
       "angle": "_rad",
       "angular_velocity": "_rads",
