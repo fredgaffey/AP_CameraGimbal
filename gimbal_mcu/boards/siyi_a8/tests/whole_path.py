@@ -92,10 +92,10 @@ class Flight:
         self.sequence += 1
         self.m.receive(EXTERNAL, siyi_frame(1, self.sequence & 0xFFFF, opcode, payload))
 
-    def private(self, command, payload, flags=9):
+    def private(self, command, payload, flags=9, link=0x6B):
         self.sequence += 1
         self.m.receive(CAMERA, a8_private_frame(flags, self.sequence & 0xFFFF, command, payload, source=A8_CAMERA_CPU,
-                                                destination=GIMBAL_MCU))
+                                                destination=GIMBAL_MCU, link=link))
 
     def read(self):
         for port in (EXTERNAL, CAMERA):
@@ -108,7 +108,7 @@ class Flight:
                         if len(data) < at + size:
                             break
                         fields = parse_a8_private(data[at:at + size])
-                        self.replies.append((port, fields[5] if fields[4] == 0x6B else None, fields[6]))
+                        self.replies.append((port, fields[5] if fields[4] == 0x6B else (fields[4], fields[5]), fields[6]))
                     else:
                         size = struct.unpack_from("<H", data, at + 3)[0] + 10
                         fields = parse_siyi(data[at:at + size])
@@ -136,6 +136,15 @@ class Flight:
         result = dict(zip(keys, v[:12]), links=h[1:5], uncalibrated=h[5], horizon=h[6])
         self.boot_id = result["boot_id"]
         return result
+
+    def imu(self):
+        """The answer to 11/79 as Linux reads it, or None."""
+        self.read()
+        self.private(0x79, b"", link=0x11)
+        need(self.m.run(0.05) is None, "reset")
+        found = [p for port, command, p in self.read() if port == CAMERA and command == (0x11, 0x79)]
+        need(len(found) < 2 and all(len(p) == 38 for p in found), f"replies {found}")
+        return struct.unpack("<9i2B", found[0]) if found else None
 
     def answer(self, seconds=0.25):
         """What a camera does that knows 6B/64. No motion before it."""
@@ -258,7 +267,18 @@ def locked_never_arms():
     status = flight.status()
     need(status["state"] == READY and status["links"] == (1, 1, 1, 0), status)
     need(m.heater_on() == 0, "heater")
-    S.clean(m)
+    for degc in (30, 0, -12.5):
+        m.temperature = degc
+        m.run(0.05)
+        imu = flight.imu()
+        need(imu and abs(imu[8] - 100 * degc) <= 2 and imu[9:] == (1, 0), f"{degc} degC: 11/79 {imu}")
+        need(abs(imu[7] - 100) <= 3 and all(abs(rate) <= 5 for rate in imu[:4]), f"at rest: 11/79 {imu}")
+    flight.private(0x78, b"\2", link=0x11)
+    flight.private(0x7A, b"\1", link=0x11)
+    m.run(0.05)
+    need(not [c for _, c, _ in flight.read() if isinstance(c, tuple)], "an answer that promises a calibration")
+    m.imu = type("Dead", (dict,), {"get": lambda *_: 0})()
+    need(m.run(0.3) is None and flight.imu() is None, "an old temperature sent as new")
 
 
 def calibrated_axes():
@@ -310,6 +330,7 @@ def disarm():
         replies = [p for port, c, p in flight.read() if c == DISARM]
         need(replies and struct.unpack("<2IB", replies[0]) == (77, flight.boot_id, 0), f"replies {replies}")
         for _ in range(4):
+            flight.private(0x7A, b"\1", link=0x11)
             flight.siyi(0x0E, struct.pack("<2h", 200, -300))
             need(x.run(0.05) is None and x.motors() == "off", "motors back after a disarm")
         need(flight.status()["state"] == READY, "not disarmed")
@@ -335,10 +356,18 @@ def disarm():
     def other_boot(x):
         x.flight.private(DISARM, struct.pack("<2I", 79, x.flight.boot_id ^ 1))
         need(x.run(0.05) is None and x.motors() == "driven", "obeyed a disarm for another boot")
+    def release(x):
+        flight = x.flight
+        flight.private(0x7A, b"\0", link=0x11)
+        flight.until(lambda: x.motors() == "off", 0.01, "motors off")
+        flight.private(0x7A, b"\1", link=0x11)
+        need(x.run(0.5) is None and x.motors() == "off", "enable started the motors")
+        status = flight.status()
+        need(status["state"] == READY and not status["horizon"] & 2, f"a release is no DISARM: {status}")
     m = board()
     m.flight = start(m)
     m.flight.status()
-    return S.each_forked(m, [("disarm", run), ("disarm before the step", order), ("another boot", other_boot)])
+    return S.each_forked(m, [("release", release), ("disarm", run), ("disarm before the step", order), ("another boot", other_boot)])
 
 
 def overrun():

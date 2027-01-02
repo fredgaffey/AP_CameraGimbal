@@ -214,6 +214,13 @@ void heater_output_init();
 void heater_output_set(uint32_t on_counts);
 void heater_output_kill();  // any context, permanent until reset
 bool heater_output_killed();
+// The newest IMU temperature and what the heater does. Main loop only
+struct Heater_Report {
+    bool valid;
+    float temperature_degc;
+    uint8_t state;  // Protocol::Imu_Snapshot::heater
+};
+const Heater_Report &heater_report();
 
 // Motors
 void motor_init();

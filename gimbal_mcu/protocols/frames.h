@@ -137,7 +137,7 @@ private:
 
 // Builders return the frame length, or 0 if it does not fit.
 size_t build_a8(uint8_t *out, size_t capacity, uint8_t flags, uint16_t sequence, uint8_t command,
-                const uint8_t *payload, size_t size);
+                const uint8_t *payload, size_t size, uint8_t link = 0x6B, uint8_t destination = 0x2C);
 size_t build_siyi(uint8_t *out, size_t capacity, uint8_t control, uint16_t sequence,
                   uint8_t opcode, const uint8_t *payload, size_t size);
 size_t build_mavlink2(uint8_t *out, size_t capacity, uint8_t sequence, uint8_t system,

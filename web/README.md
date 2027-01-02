@@ -398,7 +398,8 @@ config, Users, Files, Live, Photos and Debug pages against the A8 layout:
 `camera-app` and this server under `/customer/camera-app`, the live
 `camera.ini` and `web.pass` under `/config/camera-app`, login sessions in
 `/tmp/a8-web-sessions`, media on `/mnt/mmc` and logs in `/tmp`. The MT11-only features are compiled out: LiDAR and
-thermal readouts, SSH key management and the SoC temperature. Camera restarts use the A8 package supervisor's request counter. A failed camera
+thermal readouts and SSH key management. The SoC temperature is read from the SigmaStar
+`TEMP_R` node, which has not been checked on an A8. Without it the page says so. Camera restarts use the A8 package supervisor's request counter. A failed camera
 leaves the web service available for diagnosis and restart. Vendor switching
 and automatic fallback are no longer supported.
 Firmware upload accepts `A8_FW_*.bin` and writes it to the card as

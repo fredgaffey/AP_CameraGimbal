@@ -137,7 +137,7 @@ int run(int external, int camera, bool inverted, int &autopilot, double wanted[3
             input.aircraft = P::aircraft_attitude(link.attitude());
             P::Motion_Command request;
             Command command{};
-            if (link.take_disarm()) pointing.disarm();
+            if (link.take_disarm() || link.take_release()) pointing.disarm();
             const bool any = i == 1 && link.take_command(now_us, request);
             if (any) command = P::controller_command(request);
             // As boards/siyi_a8/control.cpp: only motion starts the motors, once the checks have passed for a while.

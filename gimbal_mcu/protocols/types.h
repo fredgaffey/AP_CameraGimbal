@@ -46,6 +46,15 @@ struct Vehicle_Attitude {
 enum class Mounting : uint8_t { UNKNOWN = 0, UPRIGHT = 1, INVERTED = 2 };  // 6B/17 values
 
 // Supplied by the caller. Nothing is reported from a pose that is invalid or old.
+// Answer to 11/79. In the axes of the IMU part, filtered, and with the stored corrections if there are any.
+struct Imu_Snapshot {
+    bool valid;                 // a recent good reading. Without it the request is not answered
+    float rate_degs[3];
+    float accel_g[3];
+    float temperature_degc;
+    uint8_t heater;             // as SIYI: 0 inactive, 1 warming, 2 no rise, 3 holding, 4 outside its band
+};
+
 struct Status {
     uint64_t pose_us;
     float angle_rad[AXES];
@@ -70,6 +79,7 @@ struct Status {
     uint8_t link_health[APCAM_GMCU_LINKS];
     uint8_t uncalibrated_axes;
     uint8_t limited_axes;            // the target is beyond the travel, so the camera waits at its end
+    Imu_Snapshot imu;
 };
 
 // Settings that the camera can list, read and write. Calls are made while receiving, in

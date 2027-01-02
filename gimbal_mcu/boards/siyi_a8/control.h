@@ -20,6 +20,7 @@ void control_disarm();
 bool control_disarmed();  // that step has been taken
 
 Gimbal::Protocol::Status control_status();
+bool control_imu(Gimbal::Protocol::Imu_Snapshot &out);  // rates and acceleration. False if they are not worked out
 
 // Between a true answer and control_apply() the controller does not start. False while it
 // is active or about to start, and in fault unless that is allowed.

@@ -59,7 +59,7 @@ struct Mcu {
         move_joints(Motor::WORKING, output, sample);
         Motion_Command request;
         Gimbal::Command command{};
-        if (link.take_disarm()) controller.disarm();
+        if (link.take_disarm() || link.take_release()) controller.disarm();
         const bool any = link.take_command(now_us, request);
         if (any) command = controller_command(request);
         controller.step(now_us, sample, any ? &command : nullptr, output);
@@ -774,6 +774,63 @@ static void latched_without_pose()
     CHECK(count(true) >= 17);
 }
 
+// 11/78, 79 and 7A as the camera sends them for SIYI's firmware.
+static void gimbal_link()
+{
+    Link link(Mcu::config());
+    Status status{};
+    uint64_t now = 1000000;
+    uint16_t sequence = 1;
+    const auto ask = [&](uint8_t source, uint8_t command, const uint8_t *p, size_t n, uint8_t (&reply)[64]) -> size_t {
+        uint8_t f[A8_FRAME_MAX], out[1024];
+        const size_t size = build_a8(f, sizeof(f), 0x09, sequence++, command, p, n, 0x11);
+        f[7] = source; f[8] = 0x2E;
+        put_u16(f + size - 2, crc16_xmodem(f, size - 2));
+        for (size_t i = 0; i < size; i++) link.receive_camera(f[i], now);
+        size_t got = 0;  // at the speed of the wire
+        for (int ms = 0; ms < 20; ms++) {
+            now += 1000;
+            link.update(now, status);
+            got += link.pull_camera(out + got, sizeof(out) - got, now);
+        }
+        for (size_t at = 0; at + 13 <= got; at++) {
+            const Scan found = scan_a8(out + at, got - at);
+            if (found.result == Scan::Result::COMPLETE && out[at + 9] == 0x11 && found.size <= sizeof(reply)) {
+                CHECK(out[at + 1] == 0x0A && out[at + 7] == 0x2E && out[at + 8] == source && out[at + 10] == command);
+                memcpy(reply, out + at + 11, found.size - 13);
+                return found.size - 13;
+            }
+        }
+        return size_t{0};
+    };
+    const auto value = [](const uint8_t *r, int i) { return static_cast<int32_t>(get_u32(r + 4 * i)); };
+    uint8_t r[64];
+    const uint8_t zero = 0, one = 1, two = 2;
+    CHECK(ask(0x2C, 0x79, nullptr, 0, r) == 0);  // nothing measured yet
+    status.imu = {true, {6.5f, -13.0f, 0.0f}, {0.0f, 0.5f, -1.0f}, 47.13f, 3};
+    link.update(now, status);
+    for (uint8_t source : {0x2C, 0x34}) {
+        CHECK(ask(source, 0x79, nullptr, 0, r) == 38);
+        CHECK(value(r, 0) == 32 && value(r, 1) == -65 && value(r, 2) == 0 && value(r, 3) == 73);
+        CHECK(value(r, 4) == 0 && value(r, 5) == 50 && value(r, 6) == -100 && value(r, 7) == 111);
+        CHECK(abs(value(r, 8) - 4713) <= 1 && r[36] == 1 && r[37] == 3);
+    }
+    CHECK(ask(0x2C, 0x79, &zero, 1, r) == 0 && ask(0x55, 0x79, nullptr, 0, r) == 0);
+    for (float bad : {NAN, INFINITY, -INFINITY}) {
+        status.imu.temperature_degc = bad;
+        link.update(++now, status);
+        CHECK(ask(0x2C, 0x79, nullptr, 0, r) == 0);
+    }
+    status.imu.temperature_degc = 0.0f;  // a real reading
+    link.update(++now, status);
+    CHECK(ask(0x2C, 0x79, nullptr, 0, r) == 38 && value(r, 8) == 0);
+    for (const uint8_t *action : {&zero, &one, &two}) CHECK(ask(0x2C, 0x78, action, 1, r) == 0);
+    CHECK(!link.take_release());
+    CHECK(ask(0x2C, 0x7A, &one, 1, r) == 0 && !link.take_release());
+    CHECK(ask(0x2C, 0x7A, &two, 1, r) == 0 && !link.take_release());
+    CHECK(ask(0x2C, 0x7A, &zero, 1, r) == 0 && link.take_release() && !link.take_release() && !link.take_disarm());
+}
+
 int main(int argc, char **argv)
 {
     const struct { const char *name; void (*run)(); } cases[] = {
@@ -784,7 +841,7 @@ int main(int argc, char **argv)
         C(replay_after_eight), C(reorder_after_stop), C(write_number_reuse), C(write_number_reuse_linux), C(write_retry_refused),
         C(write_after_corruption), C(write_after_failure), C(stop_from_other_source),
         C(takeover_rules), C(camera_stop_in_flight), C(disarm_everyone), C(adoption_rules),
-        C(reply_is_the_decision), C(latched_without_pose),
+        C(reply_is_the_decision), C(latched_without_pose), C(gimbal_link),
     };
     unsigned bad = 0, ran = 0;
     for (const auto &item : cases) {
