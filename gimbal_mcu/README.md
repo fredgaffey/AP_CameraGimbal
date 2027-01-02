@@ -63,13 +63,6 @@ Control (`gimbal-mcu-audit-fixes` has a case for each)
 * Centring can exceed its 2 V limit, up to 3.4 V for 20 ms.
 * A pitch rate goes on after the same sender has changed to a yaw-only command.
 
-A8 board (`gimbal-mcu-audit-storage`)
-
-* An impossible heater setting gives full heat. The heater is off in the default build.
-* A newer settings record with values out of range replaces a valid older one.
-* Every 12.4 days, one lost sensor reading at the counter's rollover does not stop the motors.
-* A user trim that takes the accelerometer scale out of range prevents the start.
-
 Links
 
 * Camera side (`gimbal-mcu-audit-camera`): with SIYI's own gimbal firmware mounted upside down, pitch is limited to the
