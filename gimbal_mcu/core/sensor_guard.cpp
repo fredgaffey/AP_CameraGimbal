@@ -67,7 +67,7 @@ uint32_t Sensor_Guard::check_raw(bool imu_valid, const Imu_Raw &imu, const Encod
     }
     has_imu_ = true;
     const bool dead = !imu_valid || (same && (word[0] == 0 || word[0] == -1));
-    if (lasted(dead_ticks_, dead, ticks_from_ms(READ_MS))) {
+    if (mostly(dead_ticks_, dead, ticks_from_ms(READ_MS))) {
         faults |= sensor_fault_bit(Sensor_Fault::IMU_READ);
     }
     if (lasted(frozen_ticks_, frozen, ticks_from_ms(IMU_FROZEN_MS)) || one_stuck) {
@@ -90,8 +90,9 @@ uint32_t Sensor_Guard::check_raw(bool imu_valid, const Imu_Raw &imu, const Encod
             const int32_t moved = static_cast<int32_t>((raw - last_count_[i] + 6144U) % ENCODER_COUNTS) - 2048;
             jump = moved >= JUMP_COUNTS || moved <= -JUMP_COUNTS;
         }
-        // A good reading now and then does not clear a line on which most are wrong.
-        if (mostly(encoder_bad_[i], bad, ticks_from_ms(READ_MS))) {
+        // Counts readings of no use for any reason. A good one now and then does not clear a line on
+        // which most are wrong.
+        if (mostly(encoder_bad_[i], bad || jump, ticks_from_ms(READ_MS))) {
             faults |= sensor_fault_bit(Sensor_Fault::ENCODER_READ);
         }
         // Keeps counting while the reading stays away from the last good one.

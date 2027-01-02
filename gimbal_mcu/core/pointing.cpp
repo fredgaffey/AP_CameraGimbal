@@ -262,6 +262,7 @@ void Pointing::step(const Pointing_Input &input, const Command *command, Output 
     input_.encoder = input.encoder;
     input_.aircraft = input.aircraft;
     tick_++;
+    controller_.applied(input.time_us, applied_v_);  // since the last tick
     stabiliser_.step(input_, stabilised_);
     if (input.drive_fault_axes && !drive_fault_axes_) {
         const bool known = input.drive_fault_time_us && input.drive_fault_time_us <= input.time_us;
@@ -294,6 +295,11 @@ void Pointing::step(const Pointing_Input &input, const Command *command, Output 
     }
     if (inhibit) {
         held_.enabled_axes = 0;
+    }
+    // The last word on every voltage, wherever it came from.
+    for (uint8_t i = 0; i < AXIS_COUNT; i++) {
+        held_.axis[i].voltage_v = clamp(held_.axis[i].voltage_v, controller_.ceiling(i));
+        applied_v_[i] = held_.axis[i].voltage_v;
     }
     copy_record(output, held_);
 }

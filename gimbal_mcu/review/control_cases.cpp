@@ -1,0 +1,302 @@
+// Faults that a review of the control core found, and their siblings. control_cases [case]
+#include "rig.h"
+
+namespace {
+constexpr uint8_t P = axis_bit(PITCH), Y = axis_bit(YAW);
+
+void require(bool ok, const char *what)
+{
+    if (!ok) {
+        check(what, false, 0);
+    }
+}
+
+bool live(const Rig &r)
+{
+    return r.out.state == State::ACTIVE && !r.out.fault_bits && r.out.enabled_axes == ALL_AXES;
+}
+
+void start(Rig &r, bool aided = false)
+{
+    r.aided = aided;
+    r.fly(3);
+    const auto &s = r.pointing.status();
+    require(r.armed && live(r) && s.aligned && s.state == Stabiliser_State::STABILISE &&
+            !s.sensor_faults && !s.limited_axes && (!aided || s.heading_valid), "steady armed rig");
+}
+
+void send(Rig &r, Command c)
+{
+    r.last = Command_Result::NONE;
+    r.send(c);
+    require(r.last == Command_Result::ACCEPTED && r.out.lease_source == c.source, "accepted command");
+}
+
+// Additional positive controls in the combined run.
+void mounts()
+{
+    for (bool inverted : {false, true}) {
+        Rig r(inverted);
+        r.aided = true;
+        r.plant.joint = {10 * D, -35 * D, 65 * D};
+        r.fly(6);
+        require(live(r) && r.pointing.status().heading_valid &&
+                r.pointing.status().mount == (inverted ? Mount::INVERTED : Mount::UPRIGHT) &&
+                fabs(r.plant.elevation()) < D && fabs(r.plant.heading()) < D, "off-centre startup");
+        r.fly(4, order(Mode::ANGLE, ALL_AXES, ALL_AXES, 0, -15 * D, 45 * D));
+        printf("%s, pitch %.2f deg, heading %.2f deg\n",
+               inverted ? "inverted" : "upright", r.plant.elevation() / D, r.plant.heading() / D);
+        require(live(r) && r.last == Command_Result::ACCEPTED &&
+                fabs(r.plant.elevation() / D + 15) < 1 && fabs(r.plant.heading() / D - 45) < 1,
+                "aided physical pointing in both mounts");
+    }
+}
+
+bool heat()
+{
+    Rig r(false, Timing_Rule::BENCH);
+    start(r);
+    r.plant.outside[ROLL] = 1.995 * r.plant.gain[ROLL];
+    r.fly(61);
+    const auto before = r.pointing.motor_load();
+    require(live(r) && before.hot_us[ROLL] > 86000000 && before.hot_us[ROLL] < 87000000,
+            "ordinary drive up to just below bench cutoff");
+
+    // Compare identical rules starting at the same time and load. Replay each
+    // enabled output for the 250 us it is actually applied, including probes.
+    Motor_Load replay;
+    replay.configure(sim_a8_voltage_profile.motor_load, Timing_Rule::BENCH);
+    replay.restore(before);
+    r.tamper = [](Rig &x) {
+        constexpr int signal[] = {1800, 0, -1800, 0}; // 1 kHz, 27.5 deg/s gyro vibration
+        x.in.imu.gyro[2] += signal[x.tick % 4];
+    };
+    int hot = 0, trip = 0;
+    for (int i = 1; i <= 8000; ++i) {
+        replay.step(r.volts, 250);
+        hot += fabs(r.volts[ROLL]) > 1.9f;
+        if (!trip && replay.off()) trip = i;
+        r.step();
+    }
+    const auto after = r.pointing.motor_load().hot_us[ROLL];
+    printf("hot %d/8000, replay off at %.4f s, controller %.4f -> %.4f s, enabled %u\n",
+           hot, trip / 4000., before.hot_us[ROLL] * 1e-6, after * 1e-6, r.out.enabled_axes);
+    return trip && hot > 4000 && live(r) && after < before.hot_us[ROLL];
+}
+
+// An encoder stops while another joint waits at its limit, and its own joint is sent away.
+bool frozen()
+{
+    bool fault = false;
+    for (bool inverted : {false, true}) for (int axis : {PITCH, YAW}) for (int limited : {-1, int(ROLL), int(PITCH)}) for (double to : {45., -45.}) for (bool rate : {false, true}) {
+        if (limited == axis) continue;
+        Rig r(inverted);
+        start(r);
+        if (limited == PITCH) {
+            r.vehicle = [](double t) { return Own::Vehicle{{0, -15 * D * fmin(1., t - 3), 0}, {}}; };
+            r.fly(2, order(Mode::ANGLE, P, P, 0, 20 * D, 0));
+        } else if (limited == ROLL) {
+            r.vehicle = [](double t) { return Own::Vehicle{{32 * D * fmin(1., t - 3), 0, 0}, {}}; };
+            r.fly(2);
+        }
+        if (limited >= 0 && !(r.pointing.status().limited_axes & axis_bit(limited))) { printf("    not limited: %d %d %x\n", inverted, limited, r.pointing.status().limited_axes); continue; }
+        const auto count = r.in.encoder.count[axis];
+        const double from = r.plant.joint[axis] / D;
+        r.tamper = [=](Rig &x) { x.in.encoder.count[axis] = count; };
+        if (rate) send(r, order(Mode::RATE, 1 << axis, axis == PITCH ? P : 0, 0, to * D, to * D, 4));
+        else send(r, axis == YAW ? order(Mode::ANGLE, Y, 0, 0, 0, to * D, 4) : order(Mode::ANGLE, P, P, 0, (to > 0 ? 15 : -60) * D, 0, 4));
+        double most = 0;
+        for (int i = 0; i < 12000 && live(r); ++i) { r.step(); most = std::fmax(most, fabs(r.plant.joint[axis] / D - from)); }
+        r.run(.001);
+        printf("%s, axis %d frozen, axis %d limited, %s: turned %.2f deg, sensor bits %#x\n", inverted ? "inverted" : "upright", axis, limited, rate ? "speed" : "angle", most, r.pointing.status().sensor_faults);
+        fault |= live(r) ? most > 20 : most > 45;
+    }
+    return fault;
+}
+
+bool probe()
+{
+    Rig r(false, Timing_Rule::BENCH);
+    start(r);
+    r.tamper = [](Rig &x) {
+        x.plant.outside[ROLL] = 3.5 * x.plant.gain[ROLL] * fmin(1., x.t() - 3);
+    };
+    const auto keep = order(Mode::KEEP_ALIVE, 0, 0, 0, 0, 0);
+    for (int i = 0; i < 130 && !r.pointing.motor_load().reduced[ROLL]; ++i) {
+        send(r, keep);
+        for (int j = 0; j < 395 && !r.pointing.motor_load().reduced[ROLL]; ++j) r.step();
+    }
+    const auto &c = r.pointing.controller();
+    require(live(r) && r.pointing.motor_load().reduced[ROLL] && c.demand_limit(ROLL) == 2 &&
+            r.volts[ROLL] < -1.9 && r.volts[ROLL] >= -2, "bench load reduction applied");
+    for (int i = 0; i < 400 && !r.out.probing; ++i) r.step();
+    printf("probe %d, load cap %.1f V, output %+.2f V\n", r.out.probing, c.demand_limit(ROLL), r.volts[ROLL]);
+    return live(r) && r.out.probing && r.pointing.motor_load().reduced[ROLL] &&
+           r.volts[ROLL] > c.demand_limit(ROLL);
+}
+
+// Missing and impossible readings in any order, and an IMU that answers once in four times.
+bool mixed()
+{
+    bool fault = false;
+    for (int axis = 0; axis < 3; axis++) for (int order_of : {1, 2, 3, 5}) {
+        Rig r;
+        start(r);
+        const auto impossible = r.in.encoder.count[axis] ^ 512;
+        r.tamper = [=](Rig &x) {
+            if (x.tick / order_of % 2) x.in.encoder.valid_axes &= uint8_t(~(1 << axis));
+            else x.in.encoder.count[axis] = uint16_t(impossible);
+        };
+        r.run(.1);
+        printf("axis %d, kinds change every %d ticks: sensor bits %#x, enabled %u\n", axis, order_of, r.pointing.status().sensor_faults, r.out.enabled_axes);
+        fault |= r.out.enabled_axes != 0;
+    }
+    Rig r;
+    start(r);
+    r.tamper = [](Rig &x) { x.in.imu_valid = x.tick % 4 == 0; };
+    r.run(.1);
+    return fault || r.out.enabled_axes;
+}
+
+bool takeover()
+{
+    Rig r;
+    start(r, true);
+    auto camera = order(Mode::ANGLE, Y, Y, 0, 0, 100 * D, .6, Source::CAMERA);
+    camera.takeover = true;
+    send(r, camera);
+    r.run(.4);
+    const double before = r.plant.heading() / D;
+    require(live(r) && r.pointing.status().heading_held && before > 3 && before < 10,
+            "camera heading slew underway");
+    auto vehicle = order(Mode::ANGLE, P, P, 0, -10 * D, 0, 4);
+    vehicle.takeover = true;
+    send(r, vehicle);
+    r.run(3);
+    printf("vehicle selected pitch only, pitch %.2f deg, yaw %.2f -> %.2f deg\n",
+           r.plant.elevation() / D, before, r.plant.heading() / D);
+    return live(r) && r.out.lease_source == Source::VEHICLE &&
+           fabs(r.plant.elevation() / D + 10) < 1 && fabs(r.plant.heading() / D - 100) < 1;
+}
+
+bool turns()
+{
+    Rig r;
+    start(r, true);
+    send(r, order(Mode::HOLD, Y, Y, 0, 0, 0));
+    // Two smooth 360 degree vehicle turns. Rest facing north for four seconds.
+    r.vehicle = [](double t) {
+        const double a = fmax(0., fmin(t - 3.1, 20.));
+        return Own::Vehicle{{0, 0, 36 * D * (a - sin(a * M_PI / 5) * 5 / M_PI)}, {}};
+    };
+    r.fly(24);
+    require(live(r) && r.pointing.status().heading_valid && r.pointing.status().yaw_mode == Yaw_Mode::LOCK &&
+            fabs(wrap(r.plant.now.rpy[YAW])) < .001, "locked and aided after two turns");
+    const double before = r.plant.heading() / D;
+    send(r, order(Mode::ANGLE, Y, Y, 0, 0, 0, 5));
+    require(r.pointing.status().heading_held, "fresh north goal");
+    double moved = 0;
+    r.fly(5, order(Mode::KEEP_ALIVE, 0, 0, 0, 0, 0), [&] {
+        moved = fmax(moved, fabs(r.plant.heading() / D - before));
+    });
+    printf("north requested, yaw %.2f -> %.2f deg, peak change %.2f deg\n",
+           before, r.plant.heading() / D, moved);
+    return live(r) && r.pointing.status().heading_valid && before < -130 && moved < 1;
+}
+
+bool bank()
+{
+    // A level camera turning right at 20 m/s. Specific force is rightward
+    // and up. Gyro z is positive about up. No noise or bias.
+    for (int warm : {20, 2}) {
+        Attitude_Estimator e;
+        e.reset();
+        for (int i = 0; i < warm * 1000; ++i) e.update({0, 0, 1}, {}, .001f, nullptr);
+        require(e.status() == Attitude_Status::VALID && fabs(e.attitude().roll_rad) < .001,
+                "correct, trusted horizon before turn");
+        const float lateral = tan(10 * D);
+        double least = 180;
+        bool trusted = true;
+        for (int i = 0; i < 120000; ++i) {
+            const float a = lateral * fmin(1., i / 3000.);
+            e.update({a, 0, 1}, {0, 0, -9.81f * a / 20}, .001f, nullptr);
+            if (i >= 110000) {
+                least = fmin(least, fabs(e.attitude().roll_rad / D));
+                trusted &= e.status() == Attitude_Status::VALID && !e.degraded();
+            }
+        }
+        printf("turn after %d s, final roll %.2f deg, last 10 s min error %.2f, trusted %d\n",
+               warm, e.attitude().roll_rad / D, least, trusted);
+        if (warm == 20) require(e.degraded() && fabs(e.attitude().roll_rad / D) < 3, "late turn comparison");
+        else return trusted && least > 9;
+    }
+    return false;
+}
+
+bool one_khz()
+{
+    // Rig assumes 4 kHz. Drive the same plant at each configured frequency.
+    for (int hz : {4000, 1000}) {
+        Pointing p{};
+        Stabiliser_Config c{};
+        c.tick_hz = hz;
+        c.imu.accel_scale = {1, 1, 1};
+        c.imu.gyro_alignment = gyro_alignment(0, 0);
+        for (int j = 0; j < 3; ++j) c.neutral_count[j] = Sim::neutral_count(j);
+        require(p.init(sim_a8_voltage_profile, sim_a8_voltage_gains, c), "accepted tick frequency");
+        Own::Plant plant;
+        plant.hz = hz;
+        Pointing_Input in{};
+        Output out{};
+        float volts[3]{};
+        in.imu_valid = true;
+        in.encoder.valid_axes = in.calibrated_axes = ALL_AXES;
+        for (int i = 1; i <= 4 * hz; ++i) {
+            plant.step(volts, {});
+            plant.imu(in.imu.accel, in.imu.gyro);
+            for (int j = 0; j < 3; ++j) {
+                in.encoder.count[j] = plant.count(j, c.neutral_count[j]);
+                if (i > 2 * hz) in.imu.accel[j] %= 10; // near zero with changing words
+            }
+            in.time_us = i * (1000000 / hz);
+            if (out.state == State::READY) require(p.arm(Source::VEHICLE), "arm");
+            p.step(in, nullptr, out);
+            for (int j = 0; j < 3; ++j) volts[j] = Pointing::q_voltage(j, out.axis[j].voltage_v);
+            if (i == 2 * hz) {
+                require(out.state == State::ACTIVE && out.enabled_axes == ALL_AXES && !out.fault_bits &&
+                        p.stabiliser().estimator().status() == Attitude_Status::VALID &&
+                        p.stabiliser().estimator().mean_norm_g() > .95f, "armed with trusted 1 g");
+            }
+        }
+        const double gravity = p.stabiliser().estimator().mean_norm_g();
+        printf("%d Hz, mean %.4f g, sensor bits %#x, enabled %u\n",
+               hz, gravity, p.status().sensor_faults, out.enabled_axes);
+        require(gravity < .01, "near-zero gravity presented");
+        if (hz == 4000) {
+            require(!out.enabled_axes && (p.status().sensor_faults & sensor_fault_bit(Sensor_Fault::IMU_IMPLAUSIBLE)),
+                    "bench gravity check at 4 kHz");
+        } else return out.state == State::ACTIVE && !out.fault_bits && out.enabled_axes == ALL_AXES;
+    }
+    return false;
+}
+
+struct Case { const char *name; bool (*run)(); };
+constexpr Case cases[] = {
+    {"frozen", frozen}, {"mixed", mixed}, {"heat", heat}, {"probe", probe}
+};
+} // namespace
+
+int main(int argc, char **argv)
+{
+    bool match = false;
+    if (argc > 2) return 2;
+    if (argc == 1) mounts();
+    for (const auto &test : cases) {
+        if (argc == 2 && strcmp(argv[1], test.name)) continue;
+        match = true;
+        printf("[%s]\n", test.name);
+        const bool seen = test.run();
+        check(test.name, !seen, seen);
+    }
+    return !match ? 2 : failures != 0;
+}

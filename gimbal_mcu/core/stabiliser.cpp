@@ -920,8 +920,17 @@ uint32_t Stabiliser::supervise(const Stabiliser_Input &input)
         motion.near_stop_axes |= axis_bit(YAW);
     }
     if (config_.timing == Timing_Rule::FLIGHT) {
-        // A joint that waits at its limit turns the whole target with the vehicle.
-        motion.near_stop_axes |= limited_axes_ ? uint8_t{7} : uint8_t{0};
+        // A joint that waits at its limit turns the whole target with the vehicle. The others may then
+        // rest as the camera turns, unless they are being sent somewhere.
+        constexpr float SENT_RADS = 0.0523599f;
+        const float speed[AXIS_COUNT] = {greater(fabsf(slew_roll_), fabsf(roll_rads_)),
+                                         greater(fabsf(slew_pitch_), fabsf(stick_pitch_) * (RATE_MAX_RADS / STICK_FULL)),
+                                         greater(fabsf(slew_yaw_), fabsf(stick_yaw_) * (RATE_MAX_RADS / STICK_FULL))};
+        for (uint8_t i = 0; i < AXIS_COUNT; i++) {
+            if (limited_axes_ && ((limited_axes_ & axis_bit(i)) || speed[i] < SENT_RADS)) {
+                motion.near_stop_axes |= axis_bit(i);
+            }
+        }
     }
     motion.stabilising = state_ == Stabiliser_State::STABILISE || state_ == Stabiliser_State::LEVEL;
     motion.centring = state_ == Stabiliser_State::CENTRE;

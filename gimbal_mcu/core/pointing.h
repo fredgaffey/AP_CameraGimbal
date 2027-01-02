@@ -91,6 +91,7 @@ private:
     Pointing_Status status_{};
     Command pending_{}, stop_{};
     Output held_{};
+    float applied_v_[AXIS_COUNT]{};
     uint64_t last_us_{};
     float last_joint_rad_[AXIS_COUNT]{};
     float joint_rads_[AXIS_COUNT]{};
