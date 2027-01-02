@@ -1383,6 +1383,7 @@ def motor_equal(part):
         for axis, word in enumerate((0x20001C14, 0x20001C10, 0x20001C0C)):
             stock.uc.mem_write(word, struct.pack("<f", demand))
             m.w32(m.names["latest"] + 4 * axis, struct.unpack("<I", struct.pack("<f", demand))[0])
+        m.uc.mem_write(m.names["encoder_guard"], bytes(3 * 20))  # the counts start somewhere else
         for count in range(4096):
             raw = struct.pack("<3H", count, count + 1365 & 4095, count + 2730 & 4095)
             stock.uc.mem_write(0x20002770, raw)
@@ -1693,6 +1694,10 @@ MUTANTS = {
     "limit-raised": ("stock-limits", "locked", B + "limits.h", "OUTPUT_MAX_V = 5.0f", "OUTPUT_MAX_V = 5.04f"),
     "flight-times-halved": ("stock-limits", "locked", B + "limits.h", "Timing_Rule::BENCH ? 2 : 1", "Timing_Rule::BENCH ? 2 : 2"),
     "start-demand-raised": ("stock-limits", "locked", B + "board_profile.cpp", "startup_demand = START_V / OUTPUT_MAX_V", "startup_demand = 0.5f"),
+    "encoder-not-judged": ("encoder-jumps", "unlocked", B + "motor.cpp", "Gimbal::commutate(count[i], demand_v[i])", "Gimbal::commutate(frame.encoder_raw[i], demand_v[i])"),
+    "encoder-jumps-for-ever": ("encoder-jumps", "unlocked", B + "motor.cpp", " || !encoder_guard[i].good()", ""),
+    "encoder-jumps-in-a-row": ("encoder-jumps", "unlocked", D + "encoder_guard.h", "errors_ == 0 ? 0 : errors_ - 1", "0"),
+    "encoder-last-count-held": ("encoder-jumps", "unlocked", D + "encoder_guard.h", "(position_ + speed_ * steps)", "(position_)"),
     "fixed-in-fault": ("fixed-limits", "unlocked", B + "motor.cpp", "!frame.imu_valid || control_unsafe()", "false"),
     "fixed-between-faults": ("fixed-limits", "unlocked", B + "control.cpp", "? 1500 :", "? 1 :"),
     "fixed-uncalibrated-2v": ("fixed-limits", "unlocked", B + "motor.cpp", "control_calibrated() ? FIXED_MAX_V : FIXED_UNCALIBRATED_V", "FIXED_MAX_V"),

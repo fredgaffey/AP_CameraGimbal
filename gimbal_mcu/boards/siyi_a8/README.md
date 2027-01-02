@@ -72,6 +72,10 @@ Stock also reads, controls and drives at 4 kHz. Neither firmware has a 10 kHz mo
   `path-shared-data` checks this on every access.
 * **A damaged sensor round gives no frame.** Encoder replies have no parity or status that the evidence
   shows, so a round starts with an empty receiver, counts its bytes and ends with the IMU identity.
+* **A count that no joint can reach is not used.** `drivers/encoder_guard.h` compares each count with the last good one
+  and the joint's speed. More than 20 counts away, 1.8 degrees, the expected count turns the field instead. A wrong
+  count costs 16 good ones. Five in a row stop the motors, or any mixture with more than one wrong in 17. Each one
+  shows as degraded for a second.
 * **Disarm** turns the motors off at once in the main loop and is passed to control, which obeys before
   its next step. Nothing received later overtakes it.
 * **Timing budget.** In the worst case, when every fetch waits for flash, control may take 138 us and all

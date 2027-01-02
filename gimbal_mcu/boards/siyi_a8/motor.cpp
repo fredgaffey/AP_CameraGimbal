@@ -10,6 +10,7 @@
 
 #if SIYI_A8_MOTOR_UNLOCK
 #include "../../drivers/commutation.h"
+#include "../../drivers/encoder_guard.h"
 #endif
 
 namespace Siyi_A8 {
@@ -58,6 +59,11 @@ bool motor_hold(bool)
 bool motor_reduced()
 {
     return false;
+}
+
+uint32_t motor_encoder_jumps()
+{
+    return 0;
 }
 
 void motor_release()
@@ -139,6 +145,8 @@ uint32_t current_calls, current_checks, current_hits;
 uint64_t readings_us;  // last good supply and current readings
 volatile bool current_limited;
 uint32_t peak_ticks;
+Gimbal::Encoder_Guard encoder_guard[ENCODER_COUNT];
+uint32_t guard_tick;
 uint32_t fixed_ticks;  // drive time of FIXED, less the rest since
 bool peak_limited;
 Motor_Demand latest;  // written by control under mask_shared()
@@ -231,6 +239,16 @@ void limit_current(const Adc_Frame &adc)
     }
 }
 
+// On every frame, also with the motors off, so that the guard knows each joint before it is driven.
+void judge_encoders(const Sensor_Frame &frame, uint16_t (&count)[ENCODER_COUNT])
+{
+    const uint32_t tick = tick_count();
+    for (uint8_t i = 0; i < ENCODER_COUNT; i++) {
+        count[i] = encoder_guard[i].check(frame.encoder_raw[i], tick - guard_tick);
+    }
+    guard_tick = tick;
+}
+
 float reduced(float volts)
 {
     return volts > Stock::REDUCED_V ? Stock::REDUCED_V : volts < -Stock::REDUCED_V ? -Stock::REDUCED_V : volts;
@@ -267,7 +285,7 @@ uint32_t check(const Sensor_Frame &frame, bool healthy, const float (&demand_v)[
     }
     for (uint8_t i = 0; i < ENCODER_COUNT; i++) {
         const float demand = demand_v[i];
-        if (!frame.encoder_valid[i]) {
+        if (!frame.encoder_valid[i] || !encoder_guard[i].good()) {
             trips |= TRIP_ENCODER;
         }
         if (!(demand >= -10.0f && demand <= 10.0f)) {
@@ -377,6 +395,11 @@ bool motor_reduced()
     return current_limited;
 }
 
+uint32_t motor_encoder_jumps()
+{
+    return encoder_guard[0].total() + encoder_guard[1].total() + encoder_guard[2].total();
+}
+
 bool motor_hold(bool pause)
 {
     const uint32_t mask = mask_shared();  // no motor update can come in between
@@ -460,6 +483,8 @@ bool motor_tripped()
 
 void motor_tick(const Sensor_Frame &frame, bool healthy)
 {
+    uint16_t count[ENCODER_COUNT];
+    judge_encoders(frame, count);
     const uint32_t off_before = off_calls;
     const bool stopped = off_before != off_seen;  // since the last update
     off_seen = off_before;
@@ -521,7 +546,7 @@ void motor_tick(const Sensor_Frame &frame, bool healthy)
     Compares compares;
     for (uint8_t i = 0; i < ENCODER_COUNT; i++) {
         demand_v[i] = limited ? reduced(demand_v[i]) : demand_v[i];
-        compares.axis[i] = Gimbal::commutate(frame.encoder_raw[i], demand_v[i]);
+        compares.axis[i] = Gimbal::commutate(count[i], demand_v[i]);
     }
     if (stage == Stage::RELEASED) {
         connect_pins();
