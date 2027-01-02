@@ -146,6 +146,8 @@ set_attitude("sa_vehicle", 32, quaternion(3, -20, 30), none)
 set_attitude("sa_lock", 4 | 8 | 16 | 64, quaternion(0, -20, 30), none)
 set_attitude("sa_follow", 4 | 8 | 32, quaternion(0, -20, 30), none)
 set_attitude("sa_rates", 32, ignored_q, (NAN, 0.25, -0.5))
+set_attitude("sa_all_rates", 32, ignored_q, (0.125, 0.25, -0.5))
+set_attitude("sa_earth_yaw", v2.GIMBAL_DEVICE_FLAGS_YAW_IN_EARTH_FRAME, quaternion(3, -20, 30), none)
 set_attitude("sa_zero_rates", 32, ignored_q, (0, 0, 0))
 set_attitude("sa_retract_garbage", 1 | 32 | 64, [NAN, 1, 2, 3], (math.inf, NAN, 1))
 set_attitude("sa_neutral", 2, ignored_q, none)
@@ -214,6 +216,11 @@ def joint_quaternion(roll, pitch, yaw):
 q = joint_quaternion(2, -34, 12)
 out.append("const float status_q[] = {" + ",".join(f"{v:.9g}f" for v in q) + "};")
 
+pose = joint_quaternion(0, -34, 12)  # the pose of the test rig
+out.append("const float rig_q[] = {" + ",".join(f"{v:.9g}f" for v in pose) + "};")
+for flag in ("AT_ROLL_LIMIT", "AT_PITCH_LIMIT", "AT_YAW_LIMIT", "MOTOR_ERROR"):
+    out.append(f"const uint32_t {flag} = {getattr(v2, 'GIMBAL_DEVICE_ERROR_FLAGS_' + flag)};")
+
 # Camera MAVLink through the private link, including a packet longer than one private frame.
 camera_id = dict(system=1, component=100)
 small = mav(v2, "command_ack", 512, 0, 0, 0, 1, 1, **camera_id)
@@ -241,6 +248,10 @@ for system, component, landed, spin in ((0, 0, 0, 0), (1, 154, 0, 0), (1, 0, 2, 
                    831, landed, spin))
     states.append((name, system in (0, 1) and component in (0, 154)))
 out.append("const float state_q[] = {" + ",".join(f"{v:.9g}f" for v in attitude) + "};")
+# ATTITUDE has Euler angles, then body rates that must not be taken for angles.
+emit("vehicle_attitude", mav(v2, "attitude", 123456, *(math.radians(v) for v in (3, -5, 70)), 0.5, -0.25, 0.75))
+emit("vehicle_attitude_2", mav(v2, "attitude", 123556, *(math.radians(v) for v in (-10, 20, -40)), 0.5, -0.25, 0.75))
+out.append("const float state_2_q[] = {" + ",".join(f"{v:.9g}f" for v in quaternion(-10, 20, -40)) + "};")
 out.append("struct State { const char *name; const uint8_t *data; unsigned size; bool ours; };")
 out.append("const State states[] = {")
 out += [f'    {{"{name}", {name}, sizeof({name}), {str(ours).lower()}}},' for name, ours in states]
