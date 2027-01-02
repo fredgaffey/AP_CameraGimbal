@@ -74,9 +74,9 @@ static void start(ca_mavlink_server &server)
 }
 
 // As the MCU sends it.
-static void mcu_status(unsigned refusal = 0, uint8_t health = 0)
+static void mcu_status(unsigned refusal = 0, uint8_t health = 0, uint8_t layout = APCAM_GMCU_LAYOUT)
 {
-    uint8_t status[APCAM_GMCU_STATUS_SIZE] = {APCAM_GMCU_LAYOUT, APCAM_GMCU_ACTIVE};
+    uint8_t status[APCAM_GMCU_STATUS_SIZE] = {layout, APCAM_GMCU_ACTIVE};
     status[7] = uint8_t(refusal << APCAM_GMCU_REFUSAL_SHIFT);
     mcu.receive(APCAM_GMCU_STATUS, status, sizeof(status), now_ms);
     uint8_t report[APCAM_GMCU_HEALTH_SIZE] = {APCAM_GMCU_LAYOUT};
@@ -216,7 +216,7 @@ static void directions()
     }
 }
 
-static std::vector<std::string> complaints(unsigned refusal, uint8_t health, unsigned seconds)
+static std::vector<std::string> complaints(unsigned refusal, uint8_t health, unsigned seconds, uint8_t layout = APCAM_GMCU_LAYOUT)
 {
     static ca_mavlink_server server;
     server = {};
@@ -225,7 +225,7 @@ static std::vector<std::string> complaints(unsigned refusal, uint8_t health, uns
     std::vector<std::string> texts;
     for (unsigned ms = 0; ms < seconds * 1000; ms += 100) {
         now_ms += 100;
-        mcu_status(refusal, health);
+        mcu_status(refusal, health, layout);
         report_gimbal_complaint(&server, now_ms);
         collect(server);
         for (const mavlink_message_t &out : sent) {
@@ -249,6 +249,8 @@ static void refusals()
     assert(complaints(APCAM_GMCU_NO_ATTITUDE, 0, 10).size() == 1);
     const auto limited = complaints(0, APCAM_GMCU_LIMITED, 60);
     assert(limited.size() == 1 && limited[0] == "Gimbal: target is beyond its travel");
+    const auto mismatched = complaints(0, 0, 60, APCAM_GMCU_LAYOUT + 1);
+    assert(mismatched.size() == 2 && mismatched[0] == "Gimbal and camera firmware do not match");
 }
 
 int main()

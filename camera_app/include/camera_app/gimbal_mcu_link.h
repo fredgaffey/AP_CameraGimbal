@@ -14,8 +14,10 @@ public:
     static constexpr uint32_t ATTEMPT_MS = 250, ATTEMPTS = 3, START_MS = 2000, FORGET_MS = 10000;
 
     bool known() const { return known_; }
-    bool fresh(uint64_t now) const { return known_ && now - status_ms_ <= APCAM_GMCU_FRESH_MS; }
-    uint32_t age(uint64_t now) const { return known_ ? (uint32_t)(now - status_ms_) : UINT32_MAX; }
+    // Our gimbal firmware, but with another version of the link. Nothing in it is used.
+    bool mismatched() const { return known_ && mismatched_; }
+    bool fresh(uint64_t now) const { return known_ && !mismatched_ && now - status_ms_ <= APCAM_GMCU_FRESH_MS; }
+    uint32_t age(uint64_t now) const { return known_ && !mismatched_ ? (uint32_t)(now - status_ms_) : UINT32_MAX; }
     const apcam_gmcu_status &status() const { return status_; }
     // All zero until the MCU has sent it. Meaningful while fresh().
     const apcam_gmcu_health_report &health() const { return health_; }
@@ -36,10 +38,11 @@ public:
         return fresh(now) && !(status_.flags & APCAM_GMCU_CONTROL_FREE) && status_.owner != APCAM_GMCU_OWNER_NONE &&
                status_.owner != APCAM_GMCU_OWNER_CAMERA && status_.owner != APCAM_GMCU_OWNER_WEB;
     }
-    // Why new web motion is refused, or 0. Firmware without STATUS behaves as stock.
+    // Why new web motion is refused, or 0. Stock firmware sends no STATUS.
     int motion_error(uint64_t now) const
     {
         if (!known_) return 0;
+        if (mismatched_) return -EPROTO;
         if (!fresh(now)) return -ENOTCONN;
         if (latched(now)) return -ECANCELED;
         if (owned_elsewhere(now)) return -EPERM;
@@ -50,10 +53,10 @@ public:
     int submit(const apcam_gmcu_ipc &request, const sockaddr_in &peer, uint64_t now)
     {
         if (!known_) return -ENODEV;
+        if (mismatched_) return -EPROTO;
         if (!fresh(now)) return -ENOTCONN;
         if (request.action == APCAM_GMCU_IPC_DISARM) {
             // Never queued behind settings.
-            if (!(status_.flags & APCAM_GMCU_HAS_DISARM)) return -EOPNOTSUPP;
             if (disarm_.wanted) return -EBUSY;
             disarm_ = {true, request, peer, next_number(now), 0, now};
             return 0;
@@ -72,10 +75,9 @@ public:
     void receive(uint8_t command, const uint8_t *payload, size_t length, uint64_t now)
     {
         if (command == APCAM_GMCU_STATUS) {
-            if (apcam_gmcu_parse_status(payload, length, &status_)) {
-                known_ = true;
-                status_ms_ = now;
-            }
+            mismatched_ = !apcam_gmcu_parse_status(payload, length, &status_);
+            known_ = true;
+            status_ms_ = now;
             return;
         }
         if (command == APCAM_GMCU_HEALTH) {
@@ -313,7 +315,7 @@ private:
     disarm_request disarm_ {};
     uint32_t number_ = 0, write_number_ = 0;
     uint64_t status_ms_ = 0, next_ms_ = 0;
-    bool known_ = false, finished_ = false;
+    bool known_ = false, mismatched_ = false, finished_ = false;
     stage stage_ = IDLE;
     unsigned attempts_ = 0, head_ = 0, count_ = 0, next_history_ = 0;
     operation queue_[QUEUE] {};

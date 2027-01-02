@@ -324,7 +324,7 @@ static void test_status()
                                                           world.settings.failed()));
     world.run(300);
     CHECK(status.flags >> APCAM_GMCU_REFUSAL_SHIFT == static_cast<uint8_t>(Gimbal::Command_Result::LEASE_HELD));
-    CHECK((status.flags & 15) == (APCAM_GMCU_CONTROL_FREE | APCAM_GMCU_HAS_DISARM) && status.stop_reason == 0);
+    CHECK((status.flags & 15) == APCAM_GMCU_CONTROL_FREE && status.stop_reason == 0);
     world.run(1000);
     CHECK(status.flags >> APCAM_GMCU_REFUSAL_SHIFT == 0);
 
@@ -377,11 +377,8 @@ static void test_settings()
     CHECK(world.set(2, "yaw_rate_max", 30) == 0 && world.storage.saves == 1);
     CHECK(world.set(3, "yaw_rate_max", 60.5f) == -ERANGE && world.set(4, "yaw_rate_max", 0) == -ERANGE);
     CHECK(world.set(5, "yaw_kp", 1) == -EROFS && world.set(6, "yaw_max", 90) == -EROFS);
-    // Placeholders of the first simulator, which the core does not have.
     uint32_t number = 10;
-    for (const char *name : {"pitch_reversed", "yaw_reversed", "smoothing", "cal_yaw_offset"}) {
-        CHECK(world.set(number++, name, 0) == -ENOENT);
-    }
+    CHECK(world.set(number++, "no_such_setting", 0) == -ENOENT);
     // Linux checks ranges too, so send the MCU what a faulty peer might.
     const auto direct = [&](uint32_t request, const char *name, float value) {
         uint8_t payload[APCAM_GMCU_WRITE_SIZE]{};

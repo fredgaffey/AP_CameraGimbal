@@ -57,7 +57,7 @@ struct rig {
     ~rig() { ca_backend_close(b); }
     void status()
     {
-        uint8_t p[APCAM_GMCU_STATUS_SIZE] = {APCAM_GMCU_LAYOUT, APCAM_GMCU_ACTIVE, 0, 0, 1, 1, 0, APCAM_GMCU_HAS_DISARM};
+        uint8_t p[APCAM_GMCU_STATUS_SIZE] = {APCAM_GMCU_LAYOUT, APCAM_GMCU_ACTIVE, 0, 0, 1, 1, 0, 0};
         p[12] = 9;
         b->gimbal_mcu.receive(APCAM_GMCU_STATUS, p, sizeof(p), monotonic_ms());
     }

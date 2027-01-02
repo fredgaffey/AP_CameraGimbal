@@ -326,7 +326,7 @@ Scripts use the same routes as the pages, with HTTP Basic authentication:
 | `GET /gimbal/status.json` | All status fields, and the `csrf` token which every POST needs |
 | `GET /gimbal/parameters.json` | `available`, `error`, `message` (on error) and `parameters` |
 | `POST /gimbal/parameters` | Form fields `csrf`, `request`, `name`, `value`. Saves one setting |
-| `POST /gimbal/motors-off` | Form field `csrf`. `confirmed` is true once the gimbal says its motors are off. Errors: `unsupported` (gimbal firmware too old), `stale` (link lost), `no_answer`, `busy`, `csrf`, `camera_unavailable` |
+| `POST /gimbal/motors-off` | Form field `csrf`. `confirmed` is true once the gimbal says its motors are off. Errors: `unsupported` (SIYI's own firmware), `version_mismatch`, `stale` (link lost), `no_answer`, `busy`, `csrf`, `camera_unavailable` |
 | `POST /live/control` | Form fields `csrf`, `action`, `lease`, `seq`, `value`. Send `Accept: application/json` for JSON |
 
 ```sh
@@ -338,10 +338,11 @@ curl -su $login $camera/gimbal/parameters \
 
 Status fields:
 
-- `freshness` is `fresh`, `stale` or `unavailable`, for `gimbal_version`, `state`, `mode`,
+- `freshness` is `fresh`, `stale`, `unavailable` or `mismatch`, for `gimbal_version`, `state`, `mode`,
   `control_owner`, `health`, `faults`, `boot_id` and `uptime_ms`. `age_ms` is the age.
   Stale readings keep their last value. Unavailable readings are `null`. Stock firmware can
-  still give a `gimbal_version`.
+  still give a `gimbal_version`. `mismatch` means that the gimbal and camera firmware are not from
+  the same release. Nothing is then read from the gimbal or sent to it, and it refuses all motion.
 - `pose` has its own `freshness` and `age_ms`, with `roll_deg`, `pitch_deg` and `yaw_deg`.
 - `state`: `boot`, `checks`, `ready`, `active`, `fault`, `update_pending`.
   `mode`: `hold`, `angle`, `rate`, `recenter`. `health`: `unknown`, `ok`, `degraded`, `failed`.
@@ -353,7 +354,7 @@ Status fields:
   `diagnostic`. `camera_control` is who holds control inside the camera: `none`, `web`, `survey`.
 - `motors_latched_off`: true after *Motors off*, until the power is switched off and on. `state` can
   still be `ready`. Manual control then answers `motors_latched_off`.
-- `motors_off_supported`: whether the gimbal firmware has *Motors off*, `null` while there is no link.
+- `motors_off_supported`: false with SIYI's own gimbal firmware, `null` while there is no link.
 - `camera_running`, `camera_version`, `camera_git_hash`.
 
 Saving a setting:

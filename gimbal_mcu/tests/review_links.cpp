@@ -629,7 +629,7 @@ static void disarm_everyone()
         bool seen = false;
         for (int i = 0; i < 5 && !seen; i++) seen = m.camera_reply(APCAM_GMCU_STATUS, r, n);
         CHECK(seen);
-        CHECK(n == APCAM_GMCU_STATUS_SIZE && r[1] == APCAM_GMCU_READY && r[6] == 1 && (r[7] & APCAM_GMCU_HAS_DISARM));
+        CHECK(n == APCAM_GMCU_STATUS_SIZE && r[1] == APCAM_GMCU_READY && r[6] == 1);
     }
     // A controller that did not stop is not reported as stopped.
     Link link(Mcu::config());

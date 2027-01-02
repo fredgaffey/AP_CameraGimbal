@@ -354,7 +354,7 @@ void Link::send_status(uint64_t now_us)
     out[4] = status_.health;
     out[5] = settings_ ? settings_->count() : 0;
     out[6] = status_.stop_reason;
-    out[7] = static_cast<uint8_t>((control_free(now_us) ? APCAM_GMCU_CONTROL_FREE : 0) | APCAM_GMCU_HAS_DISARM |
+    out[7] = static_cast<uint8_t>((control_free(now_us) ? APCAM_GMCU_CONTROL_FREE : 0) |
                                   (settings_ && settings_->failed() ? APCAM_GMCU_UNSAVED : 0) |
                                   (status_.degraded_axes ? APCAM_GMCU_REDUCED : 0) |
                                   ((status_.refusal & APCAM_GMCU_REFUSAL_MASK) << APCAM_GMCU_REFUSAL_SHIFT));

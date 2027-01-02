@@ -4181,7 +4181,9 @@ static void report_gimbal_complaint(struct ca_mavlink_server *server, uint64_t n
     ca_gimbal_mcu_link *mcu = ca_backend_gimbal_mcu(server->backend);
     const char *text = nullptr;
     bool lasting = true;
-    if (mcu->fresh(now)) {
+    if (mcu->mismatched()) {
+        text = "Gimbal and camera firmware do not match";
+    } else if (mcu->fresh(now)) {
         const unsigned refusal = mcu->status().flags >> APCAM_GMCU_REFUSAL_SHIFT & APCAM_GMCU_REFUSAL_MASK;
         if (refusal == APCAM_GMCU_NO_HEADING) text = "Gimbal refused: no heading from autopilot";
         else if (refusal == APCAM_GMCU_NO_ATTITUDE) text = "Gimbal refused: camera is not level yet";
