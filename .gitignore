@@ -50,3 +50,6 @@ __pycache__/
 
 /web/tests/test_zt30_process
 /web/c11-web
+
+# Private scripts of one developer
+/local/
