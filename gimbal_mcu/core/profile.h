@@ -92,13 +92,16 @@ constexpr uint32_t FLIGHT_LOST_MAX_US = 100000;
 
 // Numbers for core/motor_load.h, from the board's measurements or its stock firmware.
 struct Motor_Load_Limits {
-    float threshold_vms, sum_max_vms;
-    uint32_t recentre_us, off_us;  // above the threshold
-    uint32_t strong_us;            // above strong_v, 0 for no such step
+    uint32_t recentre_us, off_us;  // time above hot_v
+    uint32_t strong_us;            // time above strong_v, 0 for no such step
 };
 struct Motor_Load_Rules {
-    float clip_v, leak_v, strong_v, reduced_v;
+    float hot_v, strong_v, reduced_v;
     Motor_Load_Limits bench, flight;
+};
+struct Motor_Load_State {
+    uint32_t hot_us[AXIS_COUNT], strong_us[AXIS_COUNT];
+    bool reduced[AXIS_COUNT];
 };
 
 struct Profile {

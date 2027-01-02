@@ -58,6 +58,8 @@
 //      150 deg/s. In CENTRE, a joint that the vehicle swings faster than 170 deg/s is braked.
 //  25. The derivative terms skip the step after a pause.
 //  26. CENTRE accepts 15 degrees from neutral after 3 s, since a vehicle may never stop rocking.
+//  27. A target brakes before its goal as gently as it started. Stock brakes up to 7 times harder.
+//      A commanded speed is reached at accel_max_radss, in stock within 0.1 s.
 #pragma once
 
 #include "estimator.h"
@@ -94,6 +96,8 @@ struct Stabiliser_Config {
     float joint_max_rad[AXIS_COUNT] = {0.4141748f, 0.7286410f, 2.8685445f};
     // Fastest a target may move, commanded or slewed. At most the stock speed, the default.
     float rate_max_rads[AXIS_COUNT] = {1.3089969f, 1.3089969f, 1.3089969f};
+    // How fast a target may gain speed, and brake before a goal. A stop acts at once.
+    float accel_max_radss[AXIS_COUNT] = {1.3089969f, 1.3089969f, 1.3089969f};
 };
 
 // A complete target. Roll and pitch are relative to the horizon.
@@ -123,6 +127,7 @@ struct Stabiliser_Output {
     Stabiliser_State state;
     Mount mount;
     Attitude_Status attitude_status;
+    uint8_t implausible_axes;      // no life from the encoder, or a joint well beyond its stop
     bool attitude_degraded;        // usable, but the horizon may be off
     Euler attitude;              // relative to the detected mounting
     float joint_rad[AXIS_COUNT];
@@ -178,6 +183,7 @@ private:
     uint32_t supervise(const Stabiliser_Input &input);
 
     void shape_targets(const Stabiliser_Input &input);
+    void slew(float &target, float goal, float &speed, uint8_t axis);
     void slew_angles(Yaw_Mode mode);
     void slew_to_point(Yaw_Mode mode);
     float heading_goal() const;
@@ -226,7 +232,7 @@ private:
     float limit_v_[AXIS_COUNT]{};
 
     float target_pitch_{}, target_yaw_{};
-    float target_roll_{}, goal_roll_{}, slew_roll_{};
+    float target_roll_{}, goal_roll_{}, slew_roll_{}, roll_rads_{};
     float goal_pitch_{}, goal_yaw_{}, goal_heading_{};
     float slew_pitch_{}, slew_yaw_{};
     float stick_pitch_{}, stick_yaw_{};

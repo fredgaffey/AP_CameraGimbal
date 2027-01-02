@@ -68,6 +68,8 @@ public:
     bool yaw_adrift() const { return drift_rad_ > 0.0872665f || drift_rad_ < -0.0872665f; }
 
     // The yaw joint rests in a turn, or its encoder is dead. Move it a little to find out.
+    // Raw counts of 0 or 4095 and nothing else since power-up: a line that is stuck low or high.
+    bool lifeless(uint8_t axis) const { return !alive_[axis]; }
     bool probe_yaw() const { return frozen_[YAW].probe_ms != 0; }
     bool doubtful() const { return probe_yaw() || mismatch_ms_ >= MISMATCH_MS || doubt_ms_; }
 
@@ -116,7 +118,7 @@ private:
     float drift_rad_{};
     uint16_t drift_count_{};
     bool has_imu_{};
-    bool has_count_[AXIS_COUNT]{};
+    bool has_count_[AXIS_COUNT]{}, alive_[AXIS_COUNT]{};
 };
 
 }  // namespace Gimbal

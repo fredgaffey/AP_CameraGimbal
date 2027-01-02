@@ -45,7 +45,10 @@ void Axis_Monitor::start(uint64_t now_us, uint64_t sample_us, float angle_rad)
     static_assert(sizeof(Axis_Monitor_State) == 192, "clear the added member here");
     demand_ = probe_demand_ = opposed_entry_rads_ = opposed_from_rad_ = opposed_speed_rads_ = farthest_rad_ = probe_speed_rads_ = 0.0f;
     limit_test_rad_ = mismatch_rad_ = prove_from_rad_ = 0.0f;
-    probe_since_us_ = recover_since_us_ = limit_test_us_ = wrong_us_ = held_us_ = sustained_us_ = gap_us_ = 0;
+    probe_since_us_ = recover_since_us_ = limit_test_us_ = wrong_us_ = gap_us_ = 0;
+    const uint64_t rest_us = now_us > checked_us_ ? now_us - checked_us_ : 0;  // the motor cooled since it last ran
+    held_us_ = held_us_ > rest_us ? held_us_ - rest_us : 0;
+    sustained_us_ = sustained_us_ > rest_us ? sustained_us_ - rest_us : 0;
     opposed_direction_ = prove_direction_ = 0;
     moved_rad_ = 0.0f;
     moved_from_rad_ = angle_rad;

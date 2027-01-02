@@ -34,7 +34,11 @@ Fault highest_priority(uint32_t faults)
 Config_Error Controller::init(const Profile &profile, const Gain_Set &gains)
 {
     const Config_Error error = validate_config(profile, gains, Selected_Algorithm::descriptor);
+    const Motor_Load load = load_;  // the motors stay as warm as they are
+    const uint64_t loaded_us = loaded_us_;
     *this = Controller{};
+    load_ = load;
+    loaded_us_ = loaded_us;
     if (error != Config_Error::NONE) {
         return error;
     }
@@ -47,6 +51,7 @@ Config_Error Controller::init(const Profile &profile, const Gain_Set &gains)
             axis_[i].monitor.configure(profile.axis[i], profile.timing == Timing_Rule::FLIGHT);
         }
     }
+    load_.configure(profile.motor_load, profile.timing);
     configured_ = true;
     return error;
 }
@@ -239,6 +244,26 @@ uint32_t Controller::check_sample(uint64_t now_us, const Sample &sample)
     return faults;
 }
 
+// Runs in every state: a motor cools whether or not a fault is latched.
+void Controller::watch_load(uint64_t now_us)
+{
+    float voltage_v[AXIS_COUNT];
+    for (uint8_t i = 0; i < AXIS_COUNT; i++) {
+        const bool driven = state_ == State::ACTIVE && profile_.axis[i].drive == Drive_Kind::VOLTAGE;
+        voltage_v[i] = driven ? axis_[i].monitor.demand() : 0.0f;
+    }
+    // A clock that stood still or jumped cools nothing.
+    constexpr uint64_t STEP_MAX_US = 2000000;
+    const uint64_t elapsed_us = now_us > loaded_us_ ? now_us - loaded_us_ : 0;
+    loaded_us_ = now_us;
+    load_.step(voltage_v, elapsed_us < STEP_MAX_US ? static_cast<uint32_t>(elapsed_us) : 0U);
+    for (uint8_t i = 0; i < AXIS_COUNT && load_.recentre(); i++) {
+        if (present_axes_ & axis_bit(i)) {
+            axis_[i].trajectory.move_to(profile_.axis[i].centre_rad);
+        }
+    }
+}
+
 uint32_t Controller::check_motion(uint64_t now_us, const Sample &sample)
 {
     uint32_t faults = 0;
@@ -256,18 +281,7 @@ uint32_t Controller::check_motion(uint64_t now_us, const Sample &sample)
         // The stabiliser has stock's rules for a joint that is held: 2 V, then the neutral pose.
         faults &= ~(fault_bit(Fault::STALLED) | fault_bit(Fault::TRACKING));
     }
-    float voltage_v[AXIS_COUNT];
-    for (uint8_t i = 0; i < AXIS_COUNT; i++) {
-        voltage_v[i] = profile_.axis[i].drive == Drive_Kind::VOLTAGE ? axis_[i].monitor.demand() : 0.0f;
-    }
-    load_.step(voltage_v, static_cast<uint32_t>(now_us - loaded_us_));
-    loaded_us_ = now_us;
     faults |= load_.off() ? fault_bit(Fault::OVERLOAD) : 0U;
-    for (uint8_t i = 0; i < AXIS_COUNT && load_.recentre(); i++) {
-        if (present_axes_ & axis_bit(i)) {
-            axis_[i].trajectory.move_to(profile_.axis[i].centre_rad);
-        }
-    }
     for (uint8_t i = 0; i < AXIS_COUNT && probe_started; i++) {
         if (present_axes_ & axis_bit(i)) {
             axis_[i].monitor.join_probe(now_us, sample.angle_rad[i], sample.rate_rads[i]);
@@ -289,8 +303,6 @@ void Controller::activate(uint64_t now_us, const Sample &sample)
     lease_source_ = source;
     lease_start_us_ = now_us;
     stopped_ = false;
-    load_.configure(profile_.motor_load, profile_.timing);
-    loaded_us_ = now_us;
     inside_axes_ = 0;
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         driven_on_us_[i] = 0;
@@ -475,6 +487,7 @@ void Controller::step(uint64_t now_us, const Sample &input, const Command *reque
     const uint64_t previous_us = last_us_;
     const uint32_t time_faults = state_ == State::BOOT || !configured_ ? 0U : check_time(now_us);
     last_us_ = now_us;
+    watch_load(now_us);
     uncalibrated_axes_ = static_cast<uint8_t>(present_axes_ & ~sample.calibrated_axes);
     if (sample.drive_fault_axes && configured_ && !(fault_bits_ & fault_bit(Fault::DRIVE))) {
         const bool known = sample.drive_fault_time_us && sample.drive_fault_time_us <= now_us;

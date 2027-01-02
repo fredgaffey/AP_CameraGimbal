@@ -45,6 +45,7 @@ struct Pointing_Status {
     bool heading_held;         // a heading target is being corrected to the vehicle's heading
     uint8_t limited_axes;      // waiting at a joint limit for a target out of reach
     uint32_t sensor_faults;    // sensor_fault_bit() values
+    uint8_t implausible_axes;  // cannot arm: the encoder has shown no life, or a joint beyond its stop
 };
 
 class Pointing {
@@ -55,6 +56,9 @@ public:
     bool arm(Source source) { return controller_.arm(source); }
     void disarm() { controller_.disarm(); }
     bool clear_fault();
+    // See Controller. Arming does not reset how warm the motors are, and neither does init().
+    const Motor_Load_State &motor_load() const { return controller_.motor_load(); }
+    void restore_motor_load(const Motor_Load_State &state) { controller_.restore_motor_load(state); }
 
     // Every stabiliser tick. Between the controller's ticks a command waits, and
     // command_result is NONE. Joint angles and voltages in output use the signs of an

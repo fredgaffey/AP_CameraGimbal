@@ -29,8 +29,9 @@ struct Rig {
     static inline bool stock = false;  // run stock's estimator, heading and aid
     Timing_Rule timing;
     explicit Rig(bool inverted = false, Timing_Rule rule = Timing_Rule::FLIGHT) : timing(rule) { plant.inverted = inverted; start(); }
+    double accel = 0, rate = 0; // stored limits, 0 for the profile's
     void start() { Stabiliser_Config c{}; c.tick_hz = 4000; c.stock_heading = stock; for (int i = 0; i < 3; i++) c.neutral_count[i] = uint16_t(Sim::neutral_count(i));
-        c.imu.accel_scale = {1, 1, 1}; c.imu.gyro_alignment = gyro_alignment(0, 0); Profile profile = sim_a8_voltage_profile; profile.timing = timing; if (!pointing.init(profile, sim_a8_voltage_gains, c)) { puts("FAIL init"); exit(2); } }
+        c.imu.accel_scale = {1, 1, 1}; c.imu.gyro_alignment = gyro_alignment(0, 0); Profile profile = sim_a8_voltage_profile; profile.timing = timing; for (Axis_Profile &axis : profile.axis) { if (accel > 0) axis.accel_max_radss = float(accel); if (rate > 0) axis.rate_max_rads = float(rate); } if (!pointing.init(profile, sim_a8_voltage_gains, c)) { puts("FAIL init"); exit(2); } }
     double t() const { return double(tick) / 4000; }
     uint64_t us() const { return tick * 250; }
     void step(const Command *c = nullptr) {

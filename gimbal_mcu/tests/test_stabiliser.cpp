@@ -304,7 +304,7 @@ void modes()
             fastest = std::max(fastest, std::fabs(l.output.target_rad[PITCH] - last));
             last = l.output.target_rad[PITCH];
         });
-        between("slew at 75 deg/s", fastest / DEG * 500, 74, 76);
+        between("fastest in 69 degrees at 75 deg/s^2, deg/s", fastest / DEG * 500, 71, 73);
         between("pitch target held", l.pitch_deg(), -1.2 / DEG - 0.5, -1.2 / DEG + 0.5);
         between("yaw joint target held", l.plant.joint_rad()[YAW] / DEG, -0.6 / DEG - 1, -0.6 / DEG + 1);
         yes("slew reported complete", !l.output.moving);
@@ -313,7 +313,7 @@ void modes()
         l.input.rate_rads[PITCH] = static_cast<float>((inverted ? -30 : 30) * DEG);
         l.run(1.5);
         const double moved = l.pitch_deg() - from;
-        between("30 deg/s for 1.5 s, less the input filter", moved, 41, 46);
+        between("30 deg/s for 1.5 s, less 0.4 s to speed up and the input filter", moved, 36, 40);
         l.input.rate_rads[PITCH] = static_cast<float>((inverted ? -75 : 75) * DEG);
         l.run(3.0);
         below("pitch stops at its upper limit, deg", l.pitch_deg(), 25.5);

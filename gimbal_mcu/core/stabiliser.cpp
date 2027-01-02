@@ -45,7 +45,26 @@ void move_at_rate(float &target, float stick, float low, float high)
     }
 }
 
-// Trapezoidal approach: 75 deg/s^2 up to 75 deg/s, then 7.5/s times the distance left.
+// Gains speed and brakes at no more than accel. The sign of speed is the direction, so that a goal
+// behind the camera starts from rest. The last bit is 7.5/s times the distance, as in stock.
+void approach(float &target, float goal, float &speed, float rate_max_rads, float accel_radss)
+{
+    constexpr float CREEP_RADS = 0.026179939f, CLOSING_PER_S = 7.5f;
+    const float distance = fabsf(goal - target), side = goal < target ? -1.0f : 1.0f;
+    float rads = fminf(fmaxf(speed * side, 0.0f) + accel_radss * SHAPE_S, rate_max_rads);
+    rads = fminf(rads, fmaxf(fminf(CLOSING_PER_S * distance, sqrtf(2.0f * accel_radss * distance)), CREEP_RADS));
+    speed = rads * side;
+    target = distance <= rads * SHAPE_S ? goal : target + speed * SHAPE_S;
+}
+
+// A commanded speed rises by at most step, and falls at once.
+float ramp(float from, float to, float step)
+{
+    from = from * to < 0.0f ? 0.0f : from;
+    return fabsf(to) <= fabsf(from) ? to : from + clamp(to - from, step);
+}
+
+// Stock's approach: 75 deg/s^2 up to 75 deg/s, then 7.5/s times the distance left.
 void move_to_goal(float &target, float goal, float &speed, float rate_max_rads)
 {
     constexpr float UNIT_RAD = 0.0017453292f;  // speed is in tenths of a degree per step
@@ -75,7 +94,7 @@ bool Stabiliser::init(const Stabiliser_Config &config)
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         valid = valid && config.neutral_count[i] < Sensor_Guard::ENCODER_COUNTS &&
                 config.joint_min_rad[i] < 0.0f && config.joint_max_rad[i] > 0.0f &&
-                config.rate_max_rads[i] > 0.0f && config.rate_max_rads[i] <= RATE_MAX_RADS &&
+                config.accel_max_radss[i] > 0.0f && config.rate_max_rads[i] > 0.0f && config.rate_max_rads[i] <= RATE_MAX_RADS &&
                 config.joint_min_rad[i] > -PI_F && config.joint_max_rad[i] < PI_F;
     }
     if (!valid || !imu_.configure(config.imu, static_cast<float>(hz))) {
@@ -200,7 +219,7 @@ bool Stabiliser::point(const Pointing_Goal &goal)
 void Stabiliser::stop()
 {
     stick_pitch_ = stick_yaw_ = 0.0f;
-    slew_roll_ = slew_pitch_ = slew_yaw_ = 0.0f;
+    slew_roll_ = slew_pitch_ = slew_yaw_ = roll_rads_ = 0.0f;
     angle_active_ = pointed_ = heading_goal_ = resume_ = false;
 }
 
@@ -266,6 +285,14 @@ void Stabiliser::step(const Stabiliser_Input &input, Stabiliser_Output &output)
     output.state = state_;
     output.mount = mount_;
     output.attitude_status = estimator_.status();
+    // Where stock assumes the stops, and 10 degrees for stops that differ and a camera that sank into them.
+    constexpr float STOP_LOW[AXIS_COUNT] = {-290.0f, -1490.0f, -1890.0f}, STOP_HIGH[AXIS_COUNT] = {290.0f, 495.0f, 1890.0f};
+    constexpr float BEYOND = 114.0f;
+    for (uint8_t i = 0; i < AXIS_COUNT; i++) {
+        if (guard_.lifeless(i) || joint_counts_[i] < STOP_LOW[i] - BEYOND || joint_counts_[i] > STOP_HIGH[i] + BEYOND) {
+            output.implausible_axes |= axis_bit(i);
+        }
+    }
     output.attitude_degraded = estimator_.degraded() || guard_.doubtful();
     output.attitude = attitude_;
     output.target_rad[ROLL] = target_roll_;
@@ -300,8 +327,10 @@ void Stabiliser::control(const Stabiliser_Input &input)
         } else {
             const float pitch = sign * clamp(input.rate_rads[PITCH], config_.rate_max_rads[PITCH]) * STICK_PER_RADS;
             const float yaw = sign * clamp(input.rate_rads[YAW], config_.rate_max_rads[YAW]) * STICK_PER_RADS;
-            stick_pitch_ += 0.01f * (pitch - stick_pitch_);
-            stick_yaw_ += 0.01f * (yaw - stick_yaw_);
+            const float pitch_now = stick_pitch_ + 0.01f * (pitch - stick_pitch_), yaw_now = stick_yaw_ + 0.01f * (yaw - stick_yaw_);
+            constexpr float STICK_STEP = STICK_PER_RADS * 0.001f;
+            stick_pitch_ = config_.stock_heading ? pitch_now : ramp(stick_pitch_, pitch_now, config_.accel_max_radss[PITCH] * STICK_STEP);
+            stick_yaw_ = config_.stock_heading ? yaw_now : ramp(stick_yaw_, yaw_now, config_.accel_max_radss[YAW] * STICK_STEP);
         }
         half_rate_ = !half_rate_;
         if (!half_rate_) {
@@ -382,7 +411,8 @@ void Stabiliser::shape_targets(const Stabiliser_Input &input)
             move_at_rate(target_yaw_, stick_yaw_, -YAW_MAX_RAD, YAW_MAX_RAD);
             target_yaw_ = clamp(target_yaw_, YAW_MAX_RAD);
         }
-        target_roll_ = within(target_roll_ + clamp(input.rate_rads[ROLL], config_.rate_max_rads[ROLL]) * SHAPE_S,
+        roll_rads_ = ramp(roll_rads_, clamp(input.rate_rads[ROLL], config_.rate_max_rads[ROLL]), config_.accel_max_radss[ROLL] * SHAPE_S);
+        target_roll_ = within(target_roll_ + roll_rads_ * SHAPE_S,
                               config_.joint_min_rad[ROLL], config_.joint_max_rad[ROLL]);
     } else if (pointed_) {
         slew_to_point(mode);
@@ -391,6 +421,15 @@ void Stabiliser::shape_targets(const Stabiliser_Input &input)
     }
     target_trig_ = {sinf(target_pitch_), cosf(target_pitch_), sinf(target_roll_), cosf(target_roll_)};
     angle_started_ = angle_active_;
+}
+
+void Stabiliser::slew(float &target, float goal, float &speed, uint8_t axis)
+{
+    if (config_.stock_heading) {
+        move_to_goal(target, goal, speed, config_.rate_max_rads[axis]);
+    } else {
+        approach(target, goal, speed, config_.rate_max_rads[axis], config_.accel_max_radss[axis]);
+    }
 }
 
 void Stabiliser::slew_angles(Yaw_Mode mode)
@@ -405,9 +444,9 @@ void Stabiliser::slew_angles(Yaw_Mode mode)
         angle_active_ = false;
         return;
     }
-    move_to_goal(target_pitch_, goal_pitch_, slew_pitch_, config_.rate_max_rads[PITCH]);
+    slew(target_pitch_, goal_pitch_, slew_pitch_, PITCH);
     target_pitch_ = within(target_pitch_, PITCH_MIN_RAD, PITCH_MAX_RAD);
-    move_to_goal(target_yaw_, goal_yaw_, slew_yaw_, config_.rate_max_rads[YAW]);
+    slew(target_yaw_, goal_yaw_, slew_yaw_, YAW);
     target_yaw_ = clamp(target_yaw_, YAW_MAX_RAD);
 }
 
@@ -454,7 +493,7 @@ float Stabiliser::heading_goal() const
 void Stabiliser::turn_back()
 {
     if (returning_ && fabsf(stick_yaw_) <= STICK_DEAD) {
-        move_to_goal(target_yaw_, goal_yaw_, slew_yaw_, config_.rate_max_rads[YAW]);
+        slew(target_yaw_, goal_yaw_, slew_yaw_, YAW);
         returning_ = target_yaw_ != goal_yaw_;
     } else {
         returning_ = false;
@@ -474,9 +513,9 @@ void Stabiliser::slew_to_point(Yaw_Mode mode)
             goal_yaw_ = heading_goal();
         }
     }
-    move_to_goal(target_roll_, goal_roll_, slew_roll_, config_.rate_max_rads[ROLL]);
-    move_to_goal(target_pitch_, goal_pitch_, slew_pitch_, config_.rate_max_rads[PITCH]);
-    move_to_goal(target_yaw_, goal_yaw_, slew_yaw_, config_.rate_max_rads[YAW]);
+    slew(target_roll_, goal_roll_, slew_roll_, ROLL);
+    slew(target_pitch_, goal_pitch_, slew_pitch_, PITCH);
+    slew(target_yaw_, goal_yaw_, slew_yaw_, YAW);
     if (target_roll_ == goal_roll_ && target_pitch_ == goal_pitch_ && target_yaw_ == goal_yaw_) {
         slew_roll_ = slew_pitch_ = slew_yaw_ = 0.0f;
         angle_active_ = false;

@@ -19,17 +19,20 @@ constexpr float joint_sign(uint8_t axis)
 
 bool Pointing::init(const Profile &profile, const Gain_Set &gains, Stabiliser_Config config)
 {
+    const Motor_Load load = controller_.load();
     *this = Pointing{};
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         const Axis_Profile &axis = profile.axis[i];
-        if (!axis.present || axis.continuous || axis.drive != Drive_Kind::VOLTAGE) {
+        if (!axis.present || axis.continuous || axis.centre_rad != 0.0f || axis.drive != Drive_Kind::VOLTAGE) {
             return false;
         }
         config.rate_max_rads[i] = fminf(axis.rate_max_rads, config.rate_max_rads[i]);
+        config.accel_max_radss[i] = fminf(axis.accel_max_radss, config.accel_max_radss[i]);
         config.joint_min_rad[i] = i == YAW ? -axis.max_rad : axis.min_rad;
         config.joint_max_rad[i] = i == YAW ? -axis.min_rad : axis.max_rad;
     }
     config.timing = profile.timing;
+    controller_.set_load(load);
     if (controller_.init(profile, gains) != Config_Error::NONE || !stabiliser_.init(config)) {
         return false;
     }
@@ -44,6 +47,7 @@ bool Pointing::clear_fault()
         return false;  // and a gimbal in flight is not disturbed
     }
     stabiliser_.clear_faults();
+    last_us_ = 0;  // a count that was refused may now step to the true one, which is no speed
     return true;
 }
 
@@ -148,7 +152,9 @@ void Pointing::supervise(uint64_t now_us, Output &output)
     sample.time_us = now_us;
     sample.valid_axes = stabilised_.faults ? uint8_t{0} : ALL_AXES;
     sample.aircraft = input_.aircraft;
-    sample.calibrated_axes = static_cast<uint8_t>(ALL_AXES & ~uncalibrated_axes_);
+    // A joint that cannot be where its encoder says waits in CHECKS, like one without calibration.
+    const uint8_t implausible = held_.state == State::ACTIVE ? uint8_t{0} : stabilised_.implausible_axes;
+    sample.calibrated_axes = static_cast<uint8_t>(ALL_AXES & ~(uncalibrated_axes_ | implausible));
     sample.drive_fault_axes = drive_fault_axes_;
     sample.drive_fault_time_us = drive_fault_time_us_;
     drive_fault_axes_ = uncalibrated_axes_ = 0;
@@ -220,6 +226,7 @@ void Pointing::report(const Output &output)
     status_.heading_held = stabilised_.heading_held;
     status_.limited_axes = stabilised_.limited_axes;
     status_.sensor_faults = stabilised_.faults;
+    status_.implausible_axes = stabilised_.implausible_axes;
 }
 
 // The controller takes one command each millisecond. The owner's stop has a place of its own

@@ -19,6 +19,19 @@ bool lasted(uint16_t &counter, bool evidence, uint16_t limit)
     return counter >= limit;
 }
 
+// As lasted(), but good readings take away only what bad ones added.
+bool mostly(uint16_t &counter, bool evidence, uint16_t limit)
+{
+    if (!evidence) {
+        counter = counter ? static_cast<uint16_t>(counter - 1U) : uint16_t{0};
+        return false;
+    }
+    if (counter < limit) {
+        counter++;
+    }
+    return counter >= limit;
+}
+
 bool saturated(int16_t word)
 {
     return word >= 32700 || word <= -32700;
@@ -71,16 +84,18 @@ uint32_t Sensor_Guard::check_raw(bool imu_valid, const Imu_Raw &imu, const Encod
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         const uint16_t raw = encoder.count[i];
         const bool bad = !(encoder.valid_axes & axis_bit(i)) || raw >= ENCODER_COUNTS;
+        alive_[i] = alive_[i] || (!bad && raw != 0 && raw != ENCODER_COUNTS - 1U);
         bool jump = false;
         if (!bad && has_count_[i] && !(flight_ && elapsed_us > GAP_US)) {
             const int32_t moved = static_cast<int32_t>((raw - last_count_[i] + 6144U) % ENCODER_COUNTS) - 2048;
             jump = moved >= JUMP_COUNTS || moved <= -JUMP_COUNTS;
         }
-        if (lasted(encoder_bad_[i], bad, ticks_from_ms(READ_MS))) {
+        // A good reading now and then does not clear a line on which most are wrong.
+        if (mostly(encoder_bad_[i], bad, ticks_from_ms(READ_MS))) {
             faults |= sensor_fault_bit(Sensor_Fault::ENCODER_READ);
         }
         // Keeps counting while the reading stays away from the last good one.
-        if (lasted(encoder_jump_[i], jump, ticks_from_ms(JUMP_MS))) {
+        if (mostly(encoder_jump_[i], jump, ticks_from_ms(JUMP_MS))) {
             faults |= sensor_fault_bit(Sensor_Fault::ENCODER_JUMP);
         }
         if (!bad && !jump) {

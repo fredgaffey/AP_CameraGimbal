@@ -63,6 +63,15 @@ joint lags behind it.
 Arming needs `Sample::calibrated_axes` for every fitted joint. Without it the controller
 waits in CHECKS and names the joints in `Output::uncalibrated_axes`.
 
+`Pointing` also refuses to arm, and names the joint in `Pointing_Status::implausible_axes`, when
+
+* an encoder has read only 0 or only 4095 since power-up. A camera that really rests there arms after a small push by hand;
+* a joint lies more than 10 degrees beyond the stop that stock assumes (roll 25, pitch -131 and 44, yaw 166 degrees).
+  A limp camera on its stops is inside that, so it starts, and comes in slowly.
+
+The profile's `rate_max_rads` and `accel_max_radss` bound every commanded move of a target: angles, speeds
+and the neutral pose. A stop acts at once. Following the vehicle and levelling are not commands.
+
 A joint that is held or kept far from its target is degraded, not faulted. It keeps trying
 at reduced demand, with its setpoint close to the joint, and goes back at normal speed once
 it is free. No new arm is needed. `Output::degraded_axes` and `degraded_reason` report it.
@@ -99,6 +108,9 @@ Stock's, with its values:
 * 60 s without settling, or 10 s at a joint's stop: neutral pose at 2 V. Not while we wait at a limit for the vehicle to turn back;
 * sustained load, by [motor_load.h](core/motor_load.h): neutral pose after 114 s above 1.9 V, motors off after 174 s.
   `BENCH` halves these to 57 s and 87 s, and above 3 V for 10 s it lowers that drive to 2 V until the load is gone.
+  The time belongs to the motor: arming, faults and a new init do not clear it, only rest does, as long as the load was.
+  `Pointing::motor_load()` and `restore_motor_load()` let a board keep it over a warm reset. After a power-up
+  a motor counts as half way to its neutral pose.
   The numbers belong to the board ([motor_load.h](boards/siyi_a8/hardware/motor_load.h)). It is the only such rule.
 
 Ours, for clear faults that stock misses. In `FLIGHT` nothing else switches the motors off:

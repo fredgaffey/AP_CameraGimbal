@@ -71,9 +71,9 @@ bool protection_valid(const Axis_Profile &axis, uint32_t period_max_us)
 bool load_valid(const Motor_Load_Rules *rules)
 {
     const auto valid = [](const Motor_Load_Limits &l) {
-        return positive(l.threshold_vms) && l.sum_max_vms > l.threshold_vms && l.recentre_us > 0 && l.off_us > l.recentre_us;
+        return l.recentre_us > 0 && l.off_us > l.recentre_us;
     };
-    return rules && positive(rules->leak_v) && rules->clip_v > rules->leak_v && positive(rules->reduced_v) &&
+    return rules && positive(rules->hot_v) && positive(rules->reduced_v) &&
            rules->strong_v > rules->reduced_v && valid(rules->bench) && valid(rules->flight);
 }
 
