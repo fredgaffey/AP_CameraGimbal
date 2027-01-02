@@ -119,10 +119,10 @@ void calibration_load(Calibration &out)
                               field<uint8_t>(Record::IMU_FACTORY, 2) == 0x5C;
     load_imu(out);
 
-    // [heater.setpoint]
+    // [heater.setpoint], with the range that stock accepts for it. Any other value means no heat.
     const float setting = field<float>(Record::IMU_USER, 0x1C);
     out.heater_setting_valid =
-        record_version_ok(Record::IMU_USER) && setting >= -1000.0f && setting <= 1000.0f;
+        record_version_ok(Record::IMU_USER) && setting >= -50.0f && setting <= 100.0f;
     if (!out.heater_setting_valid || setting <= 0.0f) {
         out.heater_setpoint_degc = 25.0f;
     } else if (setting <= 15.0f) {
