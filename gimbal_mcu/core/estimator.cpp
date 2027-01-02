@@ -205,7 +205,7 @@ void Attitude_Estimator::schedule_noise(const Vector3 &measured, const Vector3 &
 {
     const Vector3 down = gravity_of(q_);
     const Vector3 error = {down.x - measured.x, down.y - measured.y, down.z - measured.z};
-    const float residual = fminf(norm(error), 0.25f);
+    const float residual = lesser(norm(error), 0.25f);
     // A sample that vibration makes long must weigh as much as the short one that follows, or their
     // mean leans. So only stock looks at the length of a single sample.
     const float length = stock_ || unsure_ || !valid() ? norm(measured) : mean_norm_ / reference_g_;
@@ -214,7 +214,7 @@ void Attitude_Estimator::schedule_noise(const Vector3 &measured, const Vector3 &
     const float blend = static_cast<float>(disagreement_) * 0.001f;
     const float distance = (1.0f - blend) * residual + blend * excess;
     const float root = 1.0f + 20.0f * distance;
-    noise_ = fminf(30.0f * root * root, 1000.0f);
+    noise_ = lesser(30.0f * root * root, 1000.0f);
 
     const float mean_excess = stock_ || unsure_ ? mean_norm_ - 1.0f : mean_norm_ / reference_g_ - 1.0f;
     norm_error_lp_ = 0.998f * norm_error_lp_ + 0.002f * mean_excess;
@@ -236,7 +236,7 @@ void Attitude_Estimator::schedule_noise(const Vector3 &measured, const Vector3 &
 
     gyro_norm_lp_ = 0.9f * gyro_norm_lp_ + 0.1f * deg_from_radians(norm(gyro_rads));
     if (aided) {
-        noise_ = 12.0f - fminf(0.1f * gyro_norm_lp_, 10.0f);
+        noise_ = 12.0f - lesser(0.1f * gyro_norm_lp_, 10.0f);
         reject_ = false;
     }
     if (boost_request_ && !reject_) {
@@ -245,7 +245,7 @@ void Attitude_Estimator::schedule_noise(const Vector3 &measured, const Vector3 &
     }
     if (boost_left_ > 0 && !reject_) {
         boost_left_--;
-        noise_ = fmaxf(0.1f * noise_, 1.0f);
+        noise_ = greater(0.1f * noise_, 1.0f);
     } else {
         boost_left_ = 0;
     }
@@ -256,7 +256,7 @@ void Attitude_Estimator::schedule_noise(const Vector3 &measured, const Vector3 &
     }
     if (!aided && !stock_) {
         const float square = doubt_ * doubt_;
-        noise_ += belief_ * (fminf(noise_, 3.0f) - noise_);
+        noise_ += belief_ * (lesser(noise_, 3.0f) - noise_);
         noise_ *= 1.0f + 10000.0f * square * square;
     }
 }
@@ -292,9 +292,9 @@ void Attitude_Estimator::weigh(uint32_t elapsed_ms, bool aided)
     }
     const float dt_s = static_cast<float>(elapsed_ms) * 0.001f;
     const Vector3 down = gravity_of(q_);
-    const float scale = 1.0f / reference_g_, total = fmaxf(mean_norm_ * scale, 0.01f);
+    const float scale = 1.0f / reference_g_, total = greater(mean_norm_ * scale, 0.01f);
     const float along = (mean_accel_.x * down.x + mean_accel_.y * down.y + mean_accel_.z * down.z) * scale;
-    const float side = sqrtf(fmaxf(total * total - along * along, 0.0f)) / total;  // sine of the angle between them
+    const float side = sqrtf(greater(total * total - along * along, 0.0f)) / total;  // sine of the angle between them
     const float over = total - 1.0f, under = 1.0f - along;
     const float steep = within((side - 0.04f) * 33.3f, 0.0f, 1.0f);  // from 2.3 to 4 degrees
     tilted_ = steep > 0.5f && !aided;
@@ -340,17 +340,17 @@ void Attitude_Estimator::weigh(uint32_t elapsed_ms, bool aided)
     }
 
     // The accelerometer's own error has to stay below the evidence.
-    over_lp_ += fminf(dt_s, 1.0f) * (over - over_lp_);
+    over_lp_ += lesser(dt_s, 1.0f) * (over - over_lp_);
     if (steep <= 0.0f) {
         over_spread_ += 0.25f * dt_s * (fabsf(over - over_lp_) - over_spread_);
     }
     const float error = 0.012f - 0.008f * static_cast<float>(learned_ms_) * (1.0f / 40000.0f) + 1.5f * over_spread_;
-    const float share = 4.0f / fmaxf(side * side, 1.0e-4f);
-    const float turning = within((over - error - fmaxf(under, 0.0f)) * share, 0.0f, 1.0f);
+    const float share = 4.0f / greater(side * side, 1.0e-4f);
+    const float turning = within((over - error - greater(under, 0.0f)) * share, 0.0f, 1.0f);
     const float shaken = within((fabsf(over) - 0.03f) * 33.3f, 0.0f, 1.0f);
-    const float wanted = implausible_ || unsure_ ? 0.0f : steep * fmaxf(turning, shaken);
-    doubt_ += fminf(dt_s * (wanted > doubt_ ? 20.0f : 3.3f), 1.0f) * (wanted - doubt_);
-    const float wrong = steep * within((under - error - fmaxf(over, 0.0f)) * share, 0.0f, 1.0f);
+    const float wanted = implausible_ || unsure_ ? 0.0f : steep * greater(turning, shaken);
+    doubt_ += lesser(dt_s * (wanted > doubt_ ? 20.0f : 3.3f), 1.0f) * (wanted - doubt_);
+    const float wrong = steep * within((under - error - greater(over, 0.0f)) * share, 0.0f, 1.0f);
     belief_ += dt_s * (wrong - belief_);
 }
 

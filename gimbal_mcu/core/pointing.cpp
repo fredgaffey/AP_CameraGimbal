@@ -1,3 +1,5 @@
+#include "kinematics.h"
+#include "record.h"
 #include "pointing.h"
 
 #include <math.h>
@@ -26,8 +28,8 @@ bool Pointing::init(const Profile &profile, const Gain_Set &gains, Stabiliser_Co
         if (!axis.present || axis.continuous || axis.centre_rad != 0.0f || axis.drive != Drive_Kind::VOLTAGE) {
             return false;
         }
-        config.rate_max_rads[i] = fminf(axis.rate_max_rads, config.rate_max_rads[i]);
-        config.accel_max_radss[i] = fminf(axis.accel_max_radss, config.accel_max_radss[i]);
+        config.rate_max_rads[i] = lesser(axis.rate_max_rads, config.rate_max_rads[i]);
+        config.accel_max_radss[i] = lesser(axis.accel_max_radss, config.accel_max_radss[i]);
         config.joint_min_rad[i] = i == YAW ? -axis.max_rad : axis.min_rad;
         config.joint_max_rad[i] = i == YAW ? -axis.min_rad : axis.max_rad;
     }
@@ -293,7 +295,7 @@ void Pointing::step(const Pointing_Input &input, const Command *command, Output 
     if (inhibit) {
         held_.enabled_axes = 0;
     }
-    output = held_;
+    copy_record(output, held_);
 }
 
 }  // namespace Gimbal
