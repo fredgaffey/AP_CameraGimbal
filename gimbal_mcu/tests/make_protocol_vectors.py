@@ -225,6 +225,13 @@ out.append("const float rig_q[] = {" + ",".join(f"{v:.9g}f" for v in pose) + "};
 for flag in ("AT_ROLL_LIMIT", "AT_PITCH_LIMIT", "AT_YAW_LIMIT", "MOTOR_ERROR"):
     out.append(f"const uint32_t {flag} = {getattr(v2, 'GIMBAL_DEVICE_ERROR_FLAGS_' + flag)};")
 
+for result in ("ACCEPTED", "TEMPORARILY_REJECTED", "DENIED", "UNSUPPORTED", "COMMAND_LONG_ONLY"):
+    out.append(f"const uint8_t RESULT_{result} = {getattr(v2, 'MAV_RESULT_' + result)};")
+# Yaw turns without an earth-fixed horizon, so it follows or locks. Roll and pitch always lock. It centres but never retracts.
+abilities = ("NEUTRAL", "ROLL_AXIS", "ROLL_LOCK", "PITCH_AXIS", "PITCH_LOCK", "YAW_AXIS", "YAW_FOLLOW", "YAW_LOCK")
+bits = sum(getattr(v2, "GIMBAL_DEVICE_CAP_FLAGS_HAS_" + name) for name in abilities)
+out.append(f"const uint32_t STABILISED = {bits | v2.GIMBAL_DEVICE_CAP_FLAGS_SUPPORTS_YAW_IN_EARTH_FRAME};")
+
 # Camera MAVLink through the private link, including a packet longer than one private frame.
 camera_id = dict(system=1, component=100)
 small = mav(v2, "command_ack", 512, 0, 0, 0, 1, 1, **camera_id)

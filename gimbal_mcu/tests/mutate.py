@@ -329,6 +329,8 @@ def judge(mutant, suite, builder, limits):
     fresh, changed, traces = {}, False, {}
     try:
         for program in suite:
+            if not program.runs:
+                continue
             stale = builder.affected(program, mutant["file"])
             if not stale:
                 continue
@@ -379,6 +381,7 @@ def main():
     parser.add_argument("--json", type=Path, help="write the results here")
     parser.add_argument("--only", type=Path, help="JSON list of mutant ids to run, e.g. the survivors of an earlier run")
     parser.add_argument("--list", action="store_true", help="print the mutants and stop")
+    parser.add_argument("--quick", type=float, metavar="S", help="leave out tests that take longer than S seconds. Repeat the survivors without this")
     parser.add_argument("--leave-out-failing", action="store_true", help="go on without the tests that fail on the unchanged source, and name them in the results")
     options = parser.parse_args()
     mcu = ROOT / "gimbal_mcu"
@@ -430,6 +433,9 @@ def main():
         elif broken:
             print("the unchanged source fails, so mutants would prove nothing", file=sys.stderr)
             return 2
+        if options.quick:
+            for program in suite:
+                program.runs = [a for a in program.runs if limits[program.name, a] <= 10 * options.quick + 10]
         # Cheapest programs first, since most mutants fail in the first ones.
         suite.sort(key=lambda p: sum(limits[p.name, a] for a in p.runs))
 
