@@ -701,6 +701,79 @@ static void adoption_rules()
     CHECK(steer(2, 2));
 }
 
+// Link::accepts() is the one decision: what the reply says is what the controller gets.
+static void reply_is_the_decision()
+{
+    const uint8_t centre = 1, stop[2] = {0, 0}, stick[2] = {3, uint8_t(-4)};
+    Motion_Command got;
+    const auto next = [&](Mcu &m, Motion motion, bool takeover) {
+        while (m.link.take_command(m.now_us, got)) {
+            if (got.motion != Motion::KEEP_ALIVE) return got.motion == motion && got.takeover == takeover;
+        }
+        return false;
+    };
+    uint8_t out[64];
+    size_t size;
+    // A saved setting starts the checks again, before any status says so.
+    Mcu saved;
+    saved.write(1, "pitch_rate_max", 31.0f);
+    saved.sdk(8, &centre, 1);
+    CHECK(next(saved, Motion::CENTER, false));
+    CHECK(saved.reply(8, out, size) && out[0] == 0);
+    // A request behind a disarm in the same burst.
+    Mcu off;
+    uint8_t disarm[APCAM_GMCU_DISARM_SIZE]{};
+    off.a8(9, APCAM_GMCU_DISARM, disarm, sizeof(disarm));
+    off.sdk(8, &centre, 1);
+    CHECK(!next(off, Motion::CENTER, true) && off.reply(8, out, size) && out[0] == 0);
+    // After a stop from the vehicle the camera's request does not count.
+    Mcu held;
+    held.sdk(7, stop, 2);
+    CHECK(next(held, Motion::HOLD, true));
+    held.a8(8, 7, &centre, 1);
+    CHECK(next(held, Motion::CENTER, false));
+    // A stick within its dead zone is a stop, whatever the mounting.
+    for (const Mounting mounting : {Mounting::UNKNOWN, Mounting::UPRIGHT, Mounting::INVERTED}) {
+        Mcu m;
+        m.mounting = mounting;
+        m.tick();
+        m.sdk(7, stick, 2);
+        CHECK(next(m, Motion::HOLD, true));
+    }
+}
+
+// Latched motors show without a pose: in each heartbeat, and with the last pose and its time.
+static void latched_without_pose()
+{
+    Config config;
+    config.system_id = 1;
+    Rig rig(Mounting::UPRIGHT, config);
+    rig.advance(1000);
+    const uint32_t posed_ms = uint32_t(rig.status.pose_us / 1000);
+    rig.status.pose_valid = false;
+    const auto count = [&](bool latched) {
+        unsigned reports = 0;
+        uint8_t data[2048];
+        rig.status.motors_latched = latched;
+        for (int i = 0; i < 200; i++) {
+            rig.advance(10000);
+            const size_t n = rig.link.pull_external(data, sizeof(data), rig.now_us);
+            for (size_t at = 0; at + 12 <= n && data[at] == 0xFD; at += 12U + data[at + 1]) {
+                const uint32_t id = data[at + 7] | data[at + 8] << 8;
+                if (i < 20) continue;  // on their way already
+                if (id == 0) CHECK(data[at + 17] == (latched ? 5 : 4));
+                if (id == 285) {
+                    reports++;
+                    CHECK(get_u32(data + at + 10) == posed_ms && (data[at + 42] & 32));
+                }
+            }
+        }
+        return reports;
+    };
+    CHECK(count(false) == 0);
+    CHECK(count(true) >= 17);
+}
+
 int main(int argc, char **argv)
 {
     const struct { const char *name; void (*run)(); } cases[] = {
@@ -711,6 +784,7 @@ int main(int argc, char **argv)
         C(replay_after_eight), C(reorder_after_stop), C(write_number_reuse), C(write_number_reuse_linux), C(write_retry_refused),
         C(write_after_corruption), C(write_after_failure), C(stop_from_other_source),
         C(takeover_rules), C(camera_stop_in_flight), C(disarm_everyone), C(adoption_rules),
+        C(reply_is_the_decision), C(latched_without_pose),
     };
     unsigned bad = 0, ran = 0;
     for (const auto &item : cases) {

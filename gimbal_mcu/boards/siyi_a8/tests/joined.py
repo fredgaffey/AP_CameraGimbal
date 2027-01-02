@@ -3,6 +3,7 @@ instruction of the stop path, and stops that begin with the controller really dr
 
     ~/gimble/.venv/bin/python -B gimbal_mcu/boards/siyi_a8/tests/joined.py [name ...]
 """
+import os
 import struct
 import sys
 import traceback
@@ -13,6 +14,7 @@ import whole_path as path
 import bus_cases
 from machine import COMPARES, SPI
 from suite import need
+import trials
 from trials import forked, more_than
 from unicorn.arm_const import UC_ARM_REG_PRIMASK
 from whole_path import ACTIVE, DISARM, FAULT, PARAM_WRITE, READY, Flight, state
@@ -27,7 +29,7 @@ def spread(m):
     return max(max(c[i:i + 3]) - min(c[i:i + 3]) for i in (0, 3, 6))
 
 
-def flying(host=False, moving=True):
+def flying(host=False, moving=True, answer=True):
     """Controller drives under load: the base turns and the gimbal works against it."""
     m = us.board("flightrules", records=path.records())
     m.bench = False
@@ -35,7 +37,8 @@ def flying(host=False, moving=True):
     flight = m.flight = Flight(m)
     flight.until(lambda: m.next_tick is not None, 1.5, "start")
     flight.until(lambda: state(m) == READY, 2.5, "READY")
-    flight.answer()
+    if answer:
+        flight.answer()
     m.put("motor_bench_permits", 15)
     if host:
         m.host.enumerate()
@@ -492,11 +495,198 @@ def request_before_a_stop():
     return f"bench: {old} requests before the stop void, {new} after it good. Flight: {len(found)} void"
 
 
+def ready(answer=True):
+    """READY for long enough that an accepted request starts the motors."""
+    m = flying(moving=False, answer=answer)
+    need(m.run(0.35) is None and state(m) == READY and m.motors() == "released", f"state {state(m)}, {m.motors()}")
+    return m
+
+
+def answers(m, at, opcode):
+    """The payloads of the SIYI replies to the vehicle since that place, also of the very last one."""
+    data, found = bytes(m.transmitted[path.EXTERNAL][at:]), []
+    while (begin := data.find(b"\x55\x66")) >= 0:
+        data = data[begin:]
+        try:
+            fields = path.parse_siyi(data[:struct.unpack_from("<H", data, 3)[0] + 10])
+            found += [fields[3]] if fields[2] == opcode else []
+        except (ValueError, struct.error):
+            pass
+        data = data[2:]
+    return found
+
+
+def refused_start():
+    """A centre request in the last millisecond of the checks is refused, and starts nothing afterwards."""
+    m = ready()
+    flight = m.flight
+    need(path.write_parameter(flight, "pitch_rate_max", 31.0) == (0, 31.0), "not saved")
+    flight.until(lambda: m.get("ready_ms") < 299, 0.1, "new checks")
+    flight.until(lambda: m.get("ready_ms") == 299, 0.5, "299 ms")
+    at = len(m.transmitted[path.EXTERNAL])
+    flight.siyi(0x08, b"\x01")
+    flight.until(lambda: m.uc.mem_read(m.names["has_command"], 1)[0], 0.001, "request")
+    need(m.get("ready_ms") == 299, "the request came too late")
+    m.run(0.01)
+    need(answers(m, at, 0x08) == [b"\0"], "not refused")
+    m.run(0.7)
+    need(state(m) == READY and m.motors() == "released", f"refused, and then {m.motors()}")
+
+
+def vehicle_stop():
+    """A stop from the vehicle keeps the camera from the motors for 5 s, without any lease."""
+    m = ready()
+    m.flight.siyi(0x07, bytes(2))
+    m.run(0.02)
+    stream(m, by_camera, 4.8)
+    return f"the camera starts them {stream(m, by_camera, 0.8, moves=True):.2f} s after that"
+
+
+def dead_zone():
+    """(3, -4) is no speed on both stock curves, so it starts nothing. (50, 0) does."""
+    m = ready()
+    for payload, wanted in ((bytes(2), READY), (struct.pack("<2b", 3, -4), READY), (b"\x32\0", ACTIVE)):
+        m.flight.siyi(0x07, payload)
+        m.run(0.7 if wanted == READY else 0.05)
+        need(state(m) == wanted, f"state {state(m)} after the rates {payload.hex()}")
+
+
+def idle_reset():
+    """A reset of the IMU after the lease has ended leaves no fault behind."""
+    m = flying()
+    m.flight.until(lambda: state(m) == READY and m.motors() == "off", 5.2, "end of the lease")
+    m.run(0.35)
+    m.imu = {0x75: 0x3D}
+    m.flight.until(lambda: state(m) == FAULT, 0.012, "FAULT")
+    m.flight.until(lambda: state(m) == READY, 2, "READY after the IMU was set up again")
+    need(m.motors() == "off", m.motors())
+
+
+def mav_disarm():
+    """A DISARM between two reports shows in the next heartbeat and in every attitude status."""
+    m = ready()
+    stream(m, by_mavlink, 4, moves=True)
+    for i in range(6):
+        by_mavlink(m, 50 * i)
+        m.run(0.8)
+
+    def frames(data):
+        while len(data) >= 12 and len(data) >= 12 + data[1]:
+            need(data[0] == 0xFD, data[:12])
+            yield int.from_bytes(data[7:10], "little"), data[10:10 + data[1]].ljust(44, b"\0")
+            data = data[12 + data[1]:]
+    def sent(at=0):
+        return bytes(m.transmitted[path.EXTERNAL][at:])
+    at = len(sent())
+    m.flight.until(lambda: len(m.transmitted[path.EXTERNAL]) > at + 40, 0.15, "report")
+    m.run(0.02)
+    need(state(m) == ACTIVE and any(n == 285 for n, _ in frames(sent())), "no attitude status while driving")
+    at = len(sent())
+    disarm(m)
+    m.run(1.6)
+    after = list(frames(sent(at)))
+    beats = [p[7] for n, p in after if n == 0]
+    errors = [struct.unpack_from("<I", p, 32)[0] & 32 for n, p in after if n == 285]
+    need(beats and set(beats) == {5}, f"heartbeat states {beats}")
+    need(len(errors) > 10 and all(errors), f"motor errors {errors}")
+
+
+KINDS = {"centre": (0x08, b"\x01"), "rate": (0x07, b"\x32\0"), "angle": (0x0E, struct.pack("<2h", 0, -200)),
+         "dead zone": (0x07, struct.pack("<2b", 3, -4)), "stop": (0x07, bytes(2))}
+VEHICLE_OWNS, CAMERA_OWNS = 2, 1
+
+
+def requests():
+    """{(sender, kind): send}. Each sender has its own way in."""
+    nan = float("nan")
+    found = {("vehicle", k): lambda x, r=r: x.flight.siyi(*r) for k, r in KINDS.items()}
+    found.update({("camera", k): lambda x, r=r: x.flight.private(0x16, path.siyi_frame(1, x.flight.sequence & 0xFFFF, *r))
+                  for k, r in KINDS.items()})
+    found.update({("camera, private", k): lambda x, c=c, p=KINDS[k][1]: x.flight.private(c, p, 8)
+                  for k, c in (("centre", 7), ("rate", 6), ("dead zone", 6), ("stop", 6))})
+    found["vehicle, MAVLink", "angle"] = lambda x: by_mavlink(x, 1)
+    found["vehicle, MAVLink", "stop"] = lambda x: mavlink(x, 284, 99, struct.pack("<7fH2B", *[nan] * 4, 0, 0, 0, 0, 1, 0))
+    return found
+
+
+def one_decision():
+    """Every sender, state, reservation, latch and kind of request, with and without an answer of the camera. The
+    reply and the motors must agree with one rule, written down here a second time."""
+    def prepare(x, wanted, reserved, latched):
+        if wanted == ACTIVE:
+            (send["vehicle", "centre"] if reserved else send["camera", "centre"])(x)
+            x.flight.until(lambda: x.motors() == "driven", 0.9, "drive")
+        elif reserved:
+            send["vehicle", "stop"](x)
+            x.run(0.02)
+        if wanted == path.CHECKS:
+            need(path.write_parameter(x.flight, "pitch_rate_max", 31.0) == (0, 31.0), "not saved")
+        elif wanted == FAULT:
+            plain = x.sense
+
+            def dead(y):
+                plain(y)
+                y.encoders = None
+            x.sense = dead
+            x.flight.until(lambda: state(x) == FAULT, 0.3, "FAULT")
+            x.run(0.005)  # the links hear of it up to 2 ms later
+        if latched:
+            disarm(x)
+
+    def ask(wanted, answered, reserved, latched, sender, kind):
+        def run(x):
+            by_vehicle = sender.startswith("vehicle")
+            accepted = answered and not latched and wanted in (READY, ACTIVE) and (by_vehicle or not reserved)
+            # The core is READY again at once, but the board judges the sensors for 300 ms.
+            before = x.get("ready_ms") < 300 if wanted == path.CHECKS else state(x) == wanted
+            need(before, f"state {state(x)} before the request")
+            x.flight.read()
+            at = len(x.transmitted[path.EXTERNAL])
+            send[sender, kind](x)
+            x.run(0.04)
+            inner = [path.parse_siyi(p) for port, c, p in x.flight.read() if port == path.CAMERA and c == 0x16]
+            replies = answers(x, at, KINDS[kind][0]) + [f[3] for f in inner if f[2] == KINDS[kind][0]]
+            told = sender in ("vehicle", "camera") and kind != "angle"  # an angle is answered with the pose
+            replies = [] if kind == "angle" else replies
+            need(replies == ([bytes((accepted,))] if told else []), f"replies {replies}, accepted {accepted}")
+            if wanted == ACTIVE:
+                owner = x.flight.status()["owner"]
+                need(owner == (VEHICLE_OWNS if by_vehicle or reserved else CAMERA_OWNS), f"owner {owner}")
+                return
+            starts = accepted and kind in ("centre", "rate", "angle")
+            x.run(0.45 if wanted == path.CHECKS else 0.02)
+            need((state(x) == ACTIVE) == starts and (starts or x.motors() != "driven"), f"state {state(x)}, {x.motors()}, accepted {accepted}")
+        return run
+
+    def table(wanted, answered, reserved, latched):
+        def run(x):
+            trials.PARTS = 1  # the parts share the situations, not the requests
+            os.environ["A8_JOBS"] = "1"
+            prepare(x, wanted, reserved, latched)
+            all_good(x, [(f"{s} {k}", ask(wanted, answered, reserved, latched, s, k)) for s, k in send])
+        return run
+    send = requests()
+    done = 0
+    for answered in (True, False):
+        m = ready(answered)
+        for _ in range(8):  # until the vehicle's system ID is known
+            mavlink(m, 0, 50, bytes((0, 0, 0, 0, 2, 3, 0, 4, 3)))
+            m.run(0.5)
+        need(state(m) == READY, "a heartbeat started the motors")
+        m.flight.status()
+        situations = [(s, answered, r, l) for s in (path.CHECKS, READY, ACTIVE, FAULT) for r in (False, True) for l in (False, True)
+                      if s != ACTIVE or (answered and not l)]
+        done += len(all_good(m, [(f"state {s} answered {a} reserved {r} latched {l}", table(s, a, r, l)) for s, a, r, l in situations]))
+    return f"{done} situations of {len(send)} requests"
+
+
 CASES = {f.__name__.replace("_", "-"): f for f in (usb_during_control, usb_during_saves, stops_from_real_drive, disarm_lasts,
                                                    disarm_outlives_resets, disarm_at_any_time, request_before_a_stop,
-                                                   stop_path_at_every_instruction)}
+                                                   stop_path_at_every_instruction, refused_start, vehicle_stop, dead_zone,
+                                                   idle_reset, mav_disarm, one_decision)}
 
 
+ARMS_ALL = ("control.cpp", "command.takeover &&\n        command.mode != Mode::HOLD", "command.mode != Mode::KEEP_ALIVE &&\n        command.mode != Mode::HOLD")
 NO_LATCH = ("motor.cpp", "    motor_bench_stops = motor_bench_stops + 1;\n    motors_record(MOTORS_LATCHED);\n", "")
 MUTANTS = {"no-latch-after-disarm": (("disarm-lasts",), *NO_LATCH),
            "no-latch-at-any-time": (("disarm-at-any-time",), *NO_LATCH),
@@ -506,12 +696,18 @@ MUTANTS = {"no-latch-after-disarm": (("disarm-lasts",), *NO_LATCH),
                                       "    motors_record(MOTORS_LATCHED);\n    motor_stop();\n    motor_bench_stops = motor_bench_stops + 1;"),
            "forgotten-by-reset": (("disarm-outlives-resets",), "startup.cpp", "    motors_latch_start();\n",
                                   "    motors_record(MOTORS_ALLOWED);\n"),
-           "random-words-latch": (("disarm-outlives-resets",), "retained.h", "retained.warm_boot != 0 && motors_latched()", "motors_latched()")}
+           "random-words-latch": (("disarm-outlives-resets",), "retained.h", "retained.warm_boot != 0 && motors_latched()", "motors_latched()"),
+           "refused-arms": (("refused-start",), *ARMS_ALL),
+           "refused-and-moving": (("one-decision",), *ARMS_ALL),
+           "reservation-ignored": (("vehicle-stop",), "protocols/link.cpp", "(source == Link_Source::VEHICLE || control_free(now_us))", "(source == Link_Source::VEHICLE || now_us != 0)"),
+           "dead-zone-moves": (("dead-zone",), "protocols/link.cpp", "    if (command.rate_rads[PITCH_AXIS] == 0.0f &&", "    if (status_.mounting != Mounting::UNKNOWN && command.rate_rads[PITCH_AXIS] == 0.0f &&"),
+           "idle-fault-lasts": (("idle-reset",), "control.cpp", "worked = output.state == State::ACTIVE || (worked && output.state == State::FAULT);", "worked = worked || output.state == State::ACTIVE;"),
+           "silent-after-disarm": (("mav-disarm",), "protocols/link.h", "return status_.motors_latched || pose_fresh(now_us);", "return pose_fresh(now_us);")}
 
 
 def mutant(name):
     cases, file, old, new = MUTANTS[name]
-    source = suite.mutate(suite.BUILD / f"mutant-{name}", f"boards/siyi_a8/{file}", old, new)
+    source = suite.mutate(suite.BUILD / f"mutant-{name}", file if "/" in file else f"boards/siyi_a8/{file}", old, new)
     for variant in ("flightrules", "unlocked"):
         result = suite.build(f"mutant-{name}/{variant}", source, variant)
         need(result.returncode == 0, result.stderr)

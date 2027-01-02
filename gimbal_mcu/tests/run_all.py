@@ -85,7 +85,7 @@ PARTS = {"port/off-wins": 12, "port/not-early-stop-lost": 8, "port/motor-trips":
     "review2/keep-alive-arms": 2, "review2/long-uptime": 5, "review2/fixed-request-during-save": 2,
     "review2/not-flash-not-held-apart": 2, "usb-review/entry-inside-the-healthy-mark": 3,
     "joined/stops-from-real-drive": 5, "joined/stop-path-at-every-instruction": 6, "joined/request-before-a-stop": 6,
-    "joined/disarm-lasts": 6, "joined/disarm-outlives-resets": 6, "joined/not-no-latch": 6,
+    "joined/one-decision": 4, "joined/disarm-lasts": 6, "joined/disarm-outlives-resets": 6, "joined/not-no-latch": 6,
     "joined/not-request-outlives-stop": 6, "joined/not-stop-not-counted-first": 6,
     "joined/not-forgotten-by-reset": 6, "joined/not-random-words-latch": 6}
 # For each push: under two minutes with the builds, on four cores and without the stock image.
