@@ -5,6 +5,7 @@
 #pragma once
 
 #include "imu.h"
+#include "lasting.h"
 
 namespace Gimbal {
 
@@ -62,7 +63,7 @@ public:
                        uint16_t count[AXIS_COUNT], uint32_t elapsed_us);
 
     // A hard knock can exceed 500 deg/s. The gyro loops must stop, but that is no fault yet.
-    bool gyro_railed() const { return gyro_saturated_ >= ticks_from_ms(GYRO_RAIL_MS); }
+    bool gyro_railed() const { return gyro_saturated_.reached(GYRO_RAIL_MS * 1000U); }
 
     // The controller calls yaw held, its count stands still, but the gyro says that it turns.
     bool yaw_adrift() const { return drift_rad_ > 0.0872665f || drift_rad_ < -0.0872665f; }
@@ -71,9 +72,9 @@ public:
     // Raw counts of 0 or 4095 and nothing else since power-up: a line that is stuck low or high.
     bool lifeless(uint8_t axis) const { return !alive_[axis]; }
     bool probe_yaw() const { return frozen_[YAW].probe_ms != 0; }
-    bool doubtful() const { return probe_yaw() || mismatch_ms_ >= MISMATCH_MS || doubt_ms_; }
+    bool doubtful() const { return probe_yaw() || mismatch_.reached(MISMATCH_MS * 1000U) || doubt_ms_; }
 
-    bool gyro_on_rail() const { return gyro_saturated_ != 0 && !gyro_railed(); }
+    bool gyro_on_rail() const { return gyro_saturated_.begun() && !gyro_railed(); }
 
     struct Motion {
         float camera_rad[AXIS_COUNT];   // unwrapped camera attitude per axis
@@ -109,15 +110,16 @@ private:
     uint16_t ticks_per_ms_{4};
     bool flight_{}, stabilising_{};
     int16_t last_word_[6]{};
-    uint16_t word_ticks_[6]{};
-    uint16_t dead_ticks_{}, frozen_ticks_{}, gyro_saturated_{}, accel_saturated_{};
+    Lasting word_frozen_[6]{}, all_frozen_{}, gyro_saturated_{}, accel_saturated_{};
+    Lasting no_gravity_{}, roll_range_{}, mismatch_{};
+    uint16_t dead_ticks_{};
     uint16_t last_count_[AXIS_COUNT]{};
     uint16_t encoder_bad_[AXIS_COUNT]{}, encoder_jump_[AXIS_COUNT]{};
     Frozen frozen_[AXIS_COUNT]{};
-    uint16_t no_gravity_ms_{}, roll_range_ms_{}, mismatch_ms_{}, settle_ms_{};
+    uint16_t settle_ms_{};
     float drift_rad_{};
     uint16_t drift_count_{};
-    bool has_imu_{};
+    bool has_imu_{}, paused_{};  // paused_: since check_motion() last ran
     bool has_count_[AXIS_COUNT]{}, alive_[AXIS_COUNT]{};
 };
 

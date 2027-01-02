@@ -160,9 +160,6 @@ uint32_t Controller::check_time(uint64_t now_us)
     }
     if (step_us > FLIGHT_LATE_MAX_US) {
         pause_left_us_ = FLIGHT_GOOD_US;
-        for (Axis_State &axis : axis_) {
-            axis.monitor.interrupt();
-        }
     } else {
         pause_left_us_ = late ? pause_left_us_ : pause_left_us_ - (pause_left_us_ < step_us ? pause_left_us_ : step_us);
     }
@@ -172,25 +169,15 @@ uint32_t Controller::check_time(uint64_t now_us)
 // Stock has no limit of travel or speed. In flight the vehicle carries joints past theirs, and a pause
 // can throw one, so there these limits only stop a motor that may be wired the wrong way: one that has not
 // yet followed its demand, and that pushes the joint on.
-bool Controller::tolerated(uint64_t now_us, uint8_t i, bool upward)
+bool Controller::driven_on(uint8_t i, bool upward) const
 {
-    if (profile_.timing != Timing_Rule::FLIGHT || state_ != State::ACTIVE) {
-        return false;
-    }
     const Axis_Monitor &monitor = axis_[i].monitor;
-    const float along = upward ? monitor.demand() : -monitor.demand();
-    if (monitor.known() || along < DRIVING * monitor.demand_limit()) {
-        driven_on_us_[i] = 0;
-        return true;
-    }
-    if (!driven_on_us_[i]) {
-        driven_on_us_[i] = now_us;
-    }
-    return now_us - driven_on_us_[i] < DRIVEN_ON_US;
+    return !monitor.known() && (upward ? monitor.demand() : -monitor.demand()) >= DRIVING * monitor.demand_limit();
 }
 
-uint32_t Controller::check_sample(uint64_t now_us, const Sample &sample)
+uint32_t Controller::check_sample(uint64_t now_us, uint64_t elapsed_us, const Sample &sample)
 {
+    const bool carried = profile_.timing == Timing_Rule::FLIGHT && state_ == State::ACTIVE;
     uint32_t faults = 0;
     if (sample.time_us > now_us) {
         faults |= fault_bit(Fault::SAMPLE_FUTURE);
@@ -219,12 +206,14 @@ uint32_t Controller::check_sample(uint64_t now_us, const Sample &sample)
         const float angle = sample.angle_rad[i];
         const float low = axis.continuous ? -PI_F : axis.min_rad;
         const float high = axis.continuous ? PI_F : axis.max_rad;
+        uint32_t beyond = 0, driven = 0;
         if (!__builtin_isfinite(angle)) {
             faults |= fault_bit(Fault::NON_FINITE);
         } else if (angle < low - axis.travel_margin_rad || angle > high + axis.travel_margin_rad) {
             // A limp joint may hang outside its travel. Pointing brings it in slowly after arming.
-            if (!pointing_ || ((inside_axes_ & axis_bit(i)) && !tolerated(now_us, i, angle > high))) {
-                faults |= fault_bit(Fault::OUT_OF_TRAVEL);
+            if (!pointing_ || (inside_axes_ & axis_bit(i))) {
+                beyond |= fault_bit(Fault::OUT_OF_TRAVEL);
+                driven |= driven_on(i, angle > high) ? fault_bit(Fault::OUT_OF_TRAVEL) : 0U;
             }
         } else {
             if (state_ == State::ACTIVE) {
@@ -236,11 +225,12 @@ uint32_t Controller::check_sample(uint64_t now_us, const Sample &sample)
             if (!__builtin_isfinite(rate)) {
                 faults |= fault_bit(Fault::NON_FINITE);
             } else if (rate < -axis.overspeed_rads || rate > axis.overspeed_rads) {
-                if (!tolerated(now_us, i, rate > 0.0f)) {
-                    faults |= fault_bit(Fault::OVERSPEED);
-                }
+                beyond |= fault_bit(Fault::OVERSPEED);
+                driven |= driven_on(i, rate > 0.0f) ? fault_bit(Fault::OVERSPEED) : 0U;
             }
         }
+        const bool runaway = driven_on_[i].check(driven != 0, elapsed_us, DRIVEN_ON_US);
+        faults |= !carried ? beyond : runaway ? driven : 0U;
     }
     return faults;
 }
@@ -311,7 +301,7 @@ void Controller::activate(uint64_t now_us, const Sample &sample)
     stopped_ = false;
     inside_axes_ = 0;
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
-        driven_on_us_[i] = 0;
+        driven_on_[i] = Lasting{};
     }
     last_receipt_us_ = now_us;  // refuses anything received before this arm
 }
@@ -514,7 +504,7 @@ void Controller::step(uint64_t now_us, const Sample &input, const Command *reque
             latch(fault_bit(Fault::DRIVE), now_us);
         }
     } else {
-        uint32_t faults = time_faults | check_sample(now_us, sample);
+        uint32_t faults = time_faults | check_sample(now_us, now_us - previous_us, sample);
         if (state_ == State::UPDATE_PENDING) {
             faults &= ~fault_bit(Fault::DEADLINE_MISSED);
         }
