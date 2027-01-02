@@ -45,6 +45,8 @@ public:
     float demand_limit(uint8_t axis) const { return load_.limit_v(axis, axis_[axis].monitor.demand_limit()); }
     // The axis monitor is trying the motor. Its own demand must then reach the drive unchanged.
     // How warm the motors are. The board keeps it over a warm reset, and gives it back after init.
+    // The most an axis may get now, whatever asks for it. demand_limit() can be lower, for a normal demand.
+    float ceiling(uint8_t axis) const { return load_.limit_v(axis, axis_[axis].monitor.undegraded_limit()); }
     // Pointing sets voltages between the steps, and reports all of them here.
     void applied(uint64_t now_us, const float (&voltage_v)[AXIS_COUNT]);
     const Motor_Load_State &motor_load() const { return load_.state(); }

@@ -83,7 +83,7 @@ float Axis_Monitor::joint_demand(const Axis_Output &demand) const
          : demand.kind == Drive_Kind::VOLTAGE ? demand.voltage_v : 0.0f;
 }
 
-void Axis_Monitor::shape(Axis_Output &demand)
+void Axis_Monitor::shape(Axis_Output &demand, float cap)
 {
     demand_ = joint_demand(demand);
     if (probing_) {
@@ -91,6 +91,7 @@ void Axis_Monitor::shape(Axis_Output &demand)
     } else if (limit_test_us_) {
         demand_ = -demand_;
     }
+    demand_ = demand_ > cap ? cap : demand_ < -cap ? -cap : demand_;
     if (demand.kind == Drive_Kind::TORQUE) {
         demand.torque_nm = demand_;
     } else if (demand.kind == Drive_Kind::VOLTAGE) {

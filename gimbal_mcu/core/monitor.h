@@ -65,7 +65,8 @@ public:
     // In the drive's unit, reduced while unproven or degraded.
     float demand_limit() const;
     // Turn a control demand into the one to apply. A test replaces it with its own.
-    void shape(Axis_Output &demand);
+    // cap: what the motor may get, whatever asks for it.
+    void shape(Axis_Output &demand, float cap);
     float demand() const { return demand_; }  // what the drive does now
     bool probing() const { return probing_; }
     bool testing() const { return probing_ || limit_test_us_; }

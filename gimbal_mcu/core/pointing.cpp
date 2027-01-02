@@ -296,7 +296,9 @@ void Pointing::step(const Pointing_Input &input, const Command *command, Output 
     if (inhibit) {
         held_.enabled_axes = 0;
     }
+    // The last word on every voltage, wherever it came from.
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
+        held_.axis[i].voltage_v = clamp(held_.axis[i].voltage_v, controller_.ceiling(i));
         applied_v_[i] = held_.axis[i].voltage_v;
     }
     copy_record(output, held_);
