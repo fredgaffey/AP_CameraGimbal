@@ -1009,6 +1009,40 @@ def calibration_equal():
     return f"40 records, {checked} table entries"
 
 
+def user_trim():
+    """A user's trim that does not fit the factory's calibration is left out and reported. The gimbal
+    works without it. What the board accepts, the core accepts."""
+    def page(factory, **trims):
+        p = bytearray(records())
+        struct.pack_into("<f", p, 0x1028, factory)
+        p[0x1801:0x1803] = b"\x8C\x9C"
+        for at, value in trims.items():
+            struct.pack_into("<f", p, int(at[1:], 16), value)
+        return bytes(p)
+
+    def look(pages):
+        m = board("unlocked", records=pages)
+        flight = Flight(m)
+        flight.until(lambda: m.next_tick is not None, 1.5, "start")
+        m.run(1.5)
+        at = m.names["calibration"]
+        used = struct.unpack("<9f", m.uc.mem_read(at + S.IMU_RECORD + 195 * 4, 36))
+        accepted = m.uc.mem_read(m.names["profile_accepted"], 1)[0]
+        return m.uc.mem_read(at + S.IMU_VALID, 1)[0], accepted, flight.status(0.6), used
+    for factory, trims, want in (
+            (1.1, {"x1844": 0.05}, 1.15), (1.1, {"x1844": 0.15}, None), (0.85, {"x1844": -0.05}, None),
+            (1.0, {"x1848": 0.3}, None), (1.0, {"x1838": math.nan}, None), (1.0, {"x1814": 2000.0}, None)):
+        valid, accepted, status, used = look(page(factory, **trims))
+        name = f"scale {factory}, trim {trims}"
+        need(valid and accepted and status["state"] == READY, f"{name}: {valid}, {accepted}, {status}")
+        need(status["health"] == (1 if want else 2), f"{name}: health {status['health']}")
+        need(abs(used[6] - (want or factory)) < 1e-6 and all(x == 0 for x in used[:6]), f"{name}: {used}")
+    for factory in (0.8, 1.2, 1.3, math.nan):
+        valid, accepted, status, _ = look(page(factory))
+        need(not valid and accepted and status["state"] == CHECKS and status["uncalibrated"] == 7,
+             f"factory scale {factory}: {valid}, {accepted}, {status}")
+
+
 def timing():
     """ESTIMATED time of each interrupt in the real image, with every tick active and moving.
     Cycle counts are from the Cortex-M4 manual. The slow figure adds the flash wait states to
@@ -1098,4 +1132,4 @@ CASES = {"calibrated-axes": calibrated_axes, "path-levels-and-points": levels_an
          "path-overrun": overrun, "path-pause": pause, "path-shared-data": shared_data, "path-settings": settings,
          "path-settings-power-cuts": settings_power_cuts, "path-settings-damaged": settings_damaged, "path-horizon": doubtful_horizon, "path-reports": reports, "path-rules": rules, "path-old-camera": old_camera,
          "path-fault-lasts": fault_lasts, "path-timing": timing,
-         "imu-calibration-equal": calibration_equal}
+         "imu-calibration-equal": calibration_equal, "user-trim": user_trim,}

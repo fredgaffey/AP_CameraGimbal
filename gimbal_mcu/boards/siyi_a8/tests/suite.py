@@ -1835,6 +1835,8 @@ MUTANTS = {
     "bench-without-readings": ("path-rules", "unlocked", B + "rules.h", '{"bench", 0, 200000', '{"bench", 0, UINT32_MAX'),
     "bench-rules-in-flight": ("path-rules", "flightrules", B + "rules.h", "TIMING == Gimbal::Timing_Rule::FLIGHT ? FLIGHT_RULES : BENCH_RULES", "false ? FLIGHT_RULES : BENCH_RULES"),
     "heater-setting-unchecked": ("heater-setting", "heater", B + "storage.cpp", "setting <= 100.0f", "setting <= 1000.0f"),
+    "trim-scale-unchecked": ("user-trim", "unlocked", B + "storage.cpp", "user_accel && Gimbal::accel_scale_good(factory + trim)", "user_accel && Gimbal::accel_scale_good(factory + 0.0f * trim)"),
+    "trim-refused-silently": ("user-trim", "unlocked", B + "health.cpp", " || calibration_trim_refused()", ""),
     "first-tick-by-count": ("tick-wraps", "unlocked", B + "main.cpp", "|| !round_asked)", "|| tick_count() == 1)"),
     "imu-repair-skips-one": ("imu-reset", "path", B + "sensors.cpp", "setup_step = imu_ok && !good && setup_lost ? 0 :", "setup_step = imu_ok && !good && setup_lost ? 2 :"),
     "imu-power-alone-checked": ("imu-reset", "path", B + "sensors.cpp", "(setup_read & SETUP_MASK) == SETUP_VALUE", "(setup_read >> 16 & 15) == 15"),

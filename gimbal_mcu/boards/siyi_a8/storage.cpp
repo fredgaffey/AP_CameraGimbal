@@ -5,6 +5,7 @@
 #include <math.h>
 #include <string.h>
 
+#include "core/imu.h"
 #include "board.h"
 
 namespace Siyi_A8 {
@@ -56,6 +57,8 @@ bool record_version_ok(Record record)
 
 namespace {
 
+bool trim_refused;
+
 float in_range(Record record, size_t offset, float low, float high, bool &valid)
 {
     const float value = field<float>(record, offset);
@@ -68,7 +71,8 @@ float in_range(Record record, size_t offset, float low, float high, bool &valid)
 
 // Raw counts after the axis map, in the order stock applies them: gyro minus table, factory
 // delta and user trim (0x0801126C), then a small rotation (0x08011704). Acceleration minus
-// offset, times scale. The unit's own record marks say which parts exist.
+// offset, times scale. The unit's own record marks say which parts exist. A user trim that does not
+// fit is left out, so that the gimbal works with the factory's calibration alone.
 void load_imu(Calibration &out)
 {
     constexpr Record FACTORY = Record::IMU_FACTORY, USER = Record::IMU_USER;
@@ -80,8 +84,18 @@ void load_imu(Calibration &out)
     const bool table = field<uint8_t>(FACTORY, 0x34) == 0x7C;
     const bool hot = field<uint8_t>(FACTORY, 0x350) == 0xA5;
     const bool user = record_version_ok(USER);
-    const bool user_gyro = user && field<uint8_t>(USER, 1) == 0x8C;
-    const bool user_accel = user && field<uint8_t>(USER, 2) == 0x9C;
+    const bool has_gyro = user && field<uint8_t>(USER, 1) == 0x8C;
+    const bool has_accel = user && field<uint8_t>(USER, 2) == 0x9C;
+    bool user_gyro = has_gyro, user_accel = has_accel;
+    for (uint32_t axis = 0; axis < 3; axis++) {
+        in_range(USER, 0x10 + 4 * axis, -COUNTS, COUNTS, user_gyro);
+        in_range(USER, 0x38 + 4 * axis, -COUNTS, COUNTS, user_accel);
+        const float factory = field<float>(FACTORY, 0x28 + 4 * axis);
+        const float trim = in_range(USER, 0x44 + 4 * axis, -0.2f, 0.2f, user_accel);
+        valid = valid && Gimbal::accel_scale_good(factory);
+        user_accel = user_accel && Gimbal::accel_scale_good(factory + trim);
+    }
+    trim_refused = valid && (user_gyro != has_gyro || user_accel != has_accel);
     for (uint32_t axis = 0; axis < 3; axis++) {
         for (uint32_t degree = 0; degree < GYRO_TABLE_SIZE; degree++) {
             const uint32_t at = degree < TABLE ? 0x38 + 4 * (axis * TABLE + degree)
@@ -90,11 +104,11 @@ void load_imu(Calibration &out)
             imu.gyro_table[degree][axis] = table ? in_range(FACTORY, at, -COUNTS, COUNTS, valid) : 0.0f;
         }
         imu.gyro_offset[axis] = in_range(FACTORY, (table ? 0x2CC : 0x04) + 4 * axis, -COUNTS, COUNTS, valid) +
-                                (user_gyro ? in_range(USER, 0x10 + 4 * axis, -COUNTS, COUNTS, valid) : 0.0f);
+                                (user_gyro ? field<float>(USER, 0x10 + 4 * axis) : 0.0f);
         imu.accel_offset[axis] = in_range(FACTORY, 0x1C + 4 * axis, -COUNTS, COUNTS, valid) +
-                                 (user_accel ? in_range(USER, 0x38 + 4 * axis, -COUNTS, COUNTS, valid) : 0.0f);
-        imu.accel_scale[axis] = in_range(FACTORY, 0x28 + 4 * axis, 0.8f, 1.2f, valid) +
-                                (user_accel ? in_range(USER, 0x44 + 4 * axis, -0.2f, 0.2f, valid) : 0.0f);
+                                 (user_accel ? field<float>(USER, 0x38 + 4 * axis) : 0.0f);
+        imu.accel_scale[axis] = field<float>(FACTORY, 0x28 + 4 * axis) +
+                                (user_accel ? field<float>(USER, 0x44 + 4 * axis) : 0.0f);
     }
     const float sign = field<uint8_t>(FACTORY, 0x35C) == 0 ? 0.017453292f : -0.017453292f;
     imu.gyro_about_x_rad = sign * in_range(FACTORY, 0x354, -10.0f, 10.0f, valid);
@@ -103,6 +117,11 @@ void load_imu(Calibration &out)
 }
 
 }  // namespace
+
+bool calibration_trim_refused()
+{
+    return trim_refused;
+}
 
 void calibration_load(Calibration &out)
 {

@@ -116,6 +116,7 @@ Stock also reads, controls and drives at 4 kHz. Neither firmware has a 10 kHz mo
 | Motors off without supply and current readings for 0.2 s, bench only | `rules.h` | **Ours** |
 | Lost frames and late control | `rules.h` | **Ours** |
 | Heater setting -50 to 100, no heat with any other | `storage.cpp` | Stock |
+| Accelerometer scale 0.8 to 1.2, factory and user trim together | `core/imu.h` | **Ours**. A user trim that does not fit is left out, and health says degraded |
 | Heater gains | `heater_control` | Not measured. The heater is off by default |
 
 Stock has two more limits, for its FPV mode, which this firmware does not have.
