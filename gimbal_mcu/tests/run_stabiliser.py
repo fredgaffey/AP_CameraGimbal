@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import random
 import re
 import shutil
 import sys
@@ -25,7 +26,11 @@ POINTING_CASES = ("hold-mavlink-upright", "hold-mavlink-inverted", "hold-siyi-up
 VOLTAGE = "-DGIMBAL_ALGORITHM_PID_VOLTAGE"
 CASES = ("kinematics", "rates", "imu", "estimator", "aiding", "modes", "follow", "still", "faults", "stuck", "limits")
 REPLAY_PYTHON = Path(os.environ.get("GIMBAL_REPLAY_PYTHON", Path.home() / "gimble/.venv/bin/python"))
-SANITIZER = {"env": {"PATH": "/usr/bin:/bin", "ASAN_OPTIONS": "detect_leaks=1", "UBSAN_OPTIONS": "print_stacktrace=1"}}
+SANITIZER = {"env": {"PATH": "/usr/bin:/bin", "ASAN_OPTIONS": "detect_leaks=1", "UBSAN_OPTIONS": "print_stacktrace=1",
+                     **{k: v for k, v in os.environ.items() if k == "GIMBAL_NEUTRAL"}}}
+# Encoder neutrals of simulated units, besides the default in sim/neutral.h. The first lie next to the
+# count's turn past zero, the second change with every run.
+NEUTRALS = ("15,4080,2048", ",".join(str(random.randrange(4096)) for _ in range(3)))
 # Control is a 4 kHz task that the 10 kHz motor tick interrupts. With up to 40 us in each motor tick
 # it answers within 120 + 3 * 40 = 240 us of its 250 us. This limit includes flash wait states.
 TICK_BUDGET_US = 120.0
@@ -206,6 +211,11 @@ def stabiliser(evidence):
             for mode in jobs for case in CASES}
     runs.update({(mode, case): workers.submit(lambda m, c: evidence.run([chain_jobs[m].result(), c], check=False, **SANITIZER), mode, case)
                  for mode in chain_jobs for case in POINTING_CASES})
+    for counts in NEUTRALS:
+        other = {"env": {**SANITIZER["env"], "GIMBAL_NEUTRAL": counts}}
+        for group, cases in ((jobs, CASES), (chain_jobs, POINTING_CASES)):
+            runs.update({(f"neutral {counts}", case): workers.submit(lambda j, c, o: evidence.run([j.result(), c], check=False, **o), group["optimized"], case, other)
+                         for case in cases})
     replay_ready = REPLAY_PYTHON.is_file() and (EVIDENCE / "claude-control/replay.py").is_file()
 
     def compare(library, scenario, *options):

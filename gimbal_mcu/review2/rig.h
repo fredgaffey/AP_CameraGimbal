@@ -5,6 +5,7 @@
 #include "../boards/sim_a8_voltage/profile.h"
 #include "../core/pointing.h"
 #include "../review/own_plant.h"
+#include "../sim/neutral.h"
 using namespace Gimbal;
 constexpr double D = M_PI / 180;
 inline int failures = 0;
@@ -28,13 +29,13 @@ struct Rig {
     static inline bool stock = false;  // run stock's estimator, heading and aid
     Timing_Rule timing;
     explicit Rig(bool inverted = false, Timing_Rule rule = Timing_Rule::FLIGHT) : timing(rule) { plant.inverted = inverted; start(); }
-    void start() { Stabiliser_Config c{}; c.tick_hz = 4000; c.stock_heading = stock; c.neutral_count[ROLL] = 1330; c.neutral_count[PITCH] = 1611; c.neutral_count[YAW] = 1080;
+    void start() { Stabiliser_Config c{}; c.tick_hz = 4000; c.stock_heading = stock; for (int i = 0; i < 3; i++) c.neutral_count[i] = uint16_t(Sim::neutral_count(i));
         c.imu.accel_scale = {1, 1, 1}; c.imu.gyro_alignment = gyro_alignment(0, 0); Profile profile = sim_a8_voltage_profile; profile.timing = timing; if (!pointing.init(profile, sim_a8_voltage_gains, c)) { puts("FAIL init"); exit(2); } }
     double t() const { return double(tick) / 4000; }
     uint64_t us() const { return tick * 250; }
     void step(const Command *c = nullptr) {
         plant.step(volts, vehicle(t())); tick++; in.time_us = us(); plant.imu(in.imu.accel, in.imu.gyro); in.imu_valid = true; in.imu.temperature = 3000;
-        for (int i = 0; i < 3; i++) in.encoder.count[i] = plant.count(i, i == 0 ? 1330 : i == 1 ? 1611 : 1080);
+        for (int i = 0; i < 3; i++) in.encoder.count[i] = plant.count(i, Sim::neutral_count(i));
         in.encoder.valid_axes = ALL_AXES; in.calibrated_axes = ALL_AXES;
         if (aided && tick % 80 == 0) { in.aircraft.valid = true; in.aircraft.time_us = us(); plant.quaternion(in.aircraft.quaternion_wxyz); }
         if (tamper) tamper(*this);

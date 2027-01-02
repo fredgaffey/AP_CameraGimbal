@@ -5,6 +5,7 @@
 #include <functional>
 
 #include "../sim/gimbal_plant.h"
+#include "../sim/neutral.h"
 
 namespace Test {
 
