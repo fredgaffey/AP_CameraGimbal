@@ -41,7 +41,7 @@ uint32_t last_tick, blind_steps;  // to keep the drives off after a pause
 uint32_t steps;       // since the stabiliser began, which spreads its own work over four
 Output answer;        // the one with the result of command, until it is reported
 bool answered;
-bool worked;         // ACTIVE since the last cleared fault or disarm
+bool worked;         // the motors are driven, or were when the present fault came
 uint32_t idle_fault_ms;
 volatile uint32_t unsafe_ms;  // since the last fault in UNSAFE, counted down
 
@@ -90,7 +90,7 @@ constexpr uint32_t LIGHT_STEP = 3;
 // nothing was driven, such as a sensor gap at start, goes away with its cause.
 void clear_idle_fault()
 {
-    worked = worked || output.state == State::ACTIVE;
+    worked = output.state == State::ACTIVE || (worked && output.state == State::FAULT);
     if (output.state != State::FAULT || worked) {
         idle_fault_ms = 0;
     } else if (++idle_fault_ms >= 1000) {
