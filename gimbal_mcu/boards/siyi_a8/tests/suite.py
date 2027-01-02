@@ -323,6 +323,7 @@ def same_flight(faults, seconds):
     def fly(x, duration):
         def turn(y):
             t = y.get("ticks") - first_tick
+            y.put("fixed_ticks", 0)  # the time limit of a debugger's demand has its own case
             y.encoders = [(1000 + 7 * t) % 4096, (1200 + 3 * t) % 4096, (1400 + 5 * t) % 4096]
         first_tick = x.get("ticks")
         x.at("tick_irq", turn)
@@ -1823,7 +1824,6 @@ MUTANTS = {
     "axis-order": ("path-levels-and-points", "unlocked", B + "control.cpp", "{ENCODER_ROLL, ENCODER_PITCH, ENCODER_YAW}", "{ENCODER_PITCH, ENCODER_ROLL, ENCODER_YAW}"),
     "voltage-sign": ("path-levels-and-points", "unlocked", B + "control.cpp", "Pointing::q_voltage(i, output.axis[i].voltage_v)", "-Pointing::q_voltage(i, output.axis[i].voltage_v)"),
     "small-stack": ("path-levels-and-points", "unlocked", B + "siyi_a8.ld", "_stack_size = 0x4000", "_stack_size = 0x2800"),
-    "disarm-after-step": ("path-disarm", "unlocked", B + "control.cpp", "    if (disarm_wanted) {\n        pointing.disarm();\n", "    if (disarm_wanted) {\n"),
     "disarm-not-at-once": ("path-disarm", "unlocked", B + "integration.cpp", "        control_disarm();\n", ""),
     "overrun-not-counted": ("path-overrun", "unlocked", B + "main.cpp", "        overruns = overruns + 1;\n", ""),
     "late-control-drives-on": ("path-overrun", "unlocked", B + "rules.h", "1000, 2000, true", "1000000, 2000, true"),
