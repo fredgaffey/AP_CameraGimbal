@@ -16,6 +16,11 @@
 #define SIYI_A8_OFF_DRIVES_PA9_LOW 0
 #endif
 
+// The hardware test that runs from RAM, see ram_probe/.
+#ifndef SIYI_A8_RAM_PROBE
+#define SIYI_A8_RAM_PROBE 0
+#endif
+
 // The heater gains are unmeasured and the sensors work without it, so it is an option.
 #ifndef SIYI_A8_HEATER
 #define SIYI_A8_HEATER 0

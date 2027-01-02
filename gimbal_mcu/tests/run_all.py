@@ -64,6 +64,8 @@ COMMANDS = {
     "host/review-differential": (REVIEW + "differential 0 1500", ()),
     "host/review-fuzz": (REVIEW + "run fuzz 0 3000", ()),
     "host/plant": (MAKE + "gimbal-mcu-plant-test", ("mujoco",)),
+    "host/ram-probe": (MAKE + "gimbal-mcu-ram-probe-test", ("arm", "unicorn")),
+    "host/ram-probe-tool": (MAKE + "gimbal-mcu-ram-probe-tool-test", ()),
     "updater/simulation": (MAKE + "gimbal-mcu-usb-test", ()),
     "updater/sd": (MAKE + "gimbal-mcu-sd-test", ("unicorn", "stock")),
     **{f"updater/updater-{i}": (f"UPDATER_PART={i}of5 {MAKE}gimbal-mcu-updater-test", ("unicorn", "stock")) for i in range(1, 6)},

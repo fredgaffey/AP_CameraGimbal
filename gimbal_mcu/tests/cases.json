@@ -25,6 +25,8 @@
  "host/protocol": 498.8,
  "host/protocol-fuzz-1": 60,
  "host/protocol-fuzz-2": 60,
+ "host/ram-probe": 60,
+ "host/ram-probe-tool": 60,
  "host/review-differential": 81.9,
  "host/review-findings": 13.6,
  "host/review-fuzz": 64.5,
