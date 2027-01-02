@@ -1,5 +1,6 @@
 // The simulated gimbal against formulas, energy and momentum. Nothing expected here comes from
 // the simulator. Usage: test_plant [case]
+//                       test_plant joint     one joint's path, for run_plant.py to compare sim/plant.py with
 //                       test_plant speed     simulated seconds per second, and error against substeps
 #include <sys/wait.h>
 #include <unistd.h>
@@ -552,6 +553,21 @@ void board_file()
     near("a refused file changes nothing", c.winding_s, built_in.winding_s, 0);
 }
 
+// Pitch alone: 2 mNm for 0.1 s, then nothing, into the stop at 0.1 rad. One line every 10 ms.
+void joint()
+{
+    Plant_Config c = frictionless();
+    c.camera_inertia = {2e-4, 2e-4, 2e-4};
+    c.viscous_nms = {4e-4, 4e-4, 4e-4};
+    c.stop_rad[PITCH][1] = 0.1;
+    Gimbal_Plant p(c);
+    for (int k = 1; k <= 40; k++) {
+        p.disturb({0, k <= 10 ? 2e-3 : 0, 0});
+        run(p, c.tick_hz / 100);
+        printf("%.9g %.9g\n", p.joint_rad()[PITCH], p.joint_rads()[PITCH]);
+    }
+}
+
 void speed()
 {
     for (unsigned substeps : {1u, 2u, 4u, 8u}) {
@@ -589,6 +605,7 @@ const Test::Case CASES[] = {
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "speed")) return speed(), 0;
+    if (argc == 2 && !strcmp(argv[1], "joint")) return joint(), 0;
     bool found = false;
     for (const Test::Case &entry : CASES) {
         if (argc > 1 && strcmp(argv[1], entry.name)) continue;

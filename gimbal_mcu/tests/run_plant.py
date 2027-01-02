@@ -7,6 +7,7 @@ import os
 import shutil
 import sys
 
+from gimbal_mcu.sim.plant import Joint
 from gimbal_mcu.tests import build
 from gimbal_mcu.tests.evidence import run_task
 
@@ -88,6 +89,14 @@ def plant(evidence):
             found = evidence.collect(run.result().stdout, mode)
             evidence.check("PLANT-BUILD", f"{mode}/{case} exit status with checks", run.result().returncode == 0 and found > 0, 0,
                            run.result().returncode)
+    # The one-axis model for Renode and the closed-loop tests, which do without MuJoCo.
+    path = [tuple(map(float, line.split())) for line in evidence.run([jobs["optimized"].result(), "joint"]).stdout.splitlines()]
+    for label, inertia, expected in (("agrees", 2e-4, True), ("with 5 % more inertia disagrees", 2.1e-4, False)):
+        small, worst = Joint(inertia, damping=4e-4, high=0.1), 0.0
+        for k, (angle, rate) in enumerate(path, 1):
+            small.step(2e-3 if k <= 10 else 0.0, 0.01, substeps=1000)
+            worst = max(worst, abs(small.angle - angle) / 0.1, abs(small.rate - rate))
+        evidence.check("PLANT-SMALL", f"sim/plant.py {label}", len(path) == 40 and (worst < 2e-3) == expected, expected, worst)
     for (name, case, *_), job in zip(MUTATIONS, mutants):
         done = job.result()
         evidence.check("PLANT-NEGATIVE", f"{name} fails {case}", done.returncode == 1 and '"fail"' in done.stdout, 1, done.returncode)
@@ -95,4 +104,4 @@ def plant(evidence):
 
 if __name__ == "__main__":
     sys.exit(run_task("plant", ("PLANT-STOP", "PLANT-FRICTION", "PLANT-MOTOR", "PLANT-CABLE", "PLANT-BODIES", "PLANT-SENSORS",
-                                "PLANT-SOLID", "PLANT-FILE", "PLANT-BUILD", "PLANT-NEGATIVE"), plant))
+                                "PLANT-SOLID", "PLANT-FILE", "PLANT-SMALL", "PLANT-BUILD", "PLANT-NEGATIVE"), plant))
