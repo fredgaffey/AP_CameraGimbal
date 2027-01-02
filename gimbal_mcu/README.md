@@ -62,6 +62,8 @@ Independent audits found these. Fixes are being written or are on the named bran
   earth-frame targets, without telling the pilot.
 * Mounted upside down, the angles in SIYI message 0x0D make ArduPilot report a wrong camera direction.
 * Looking straight down, the camera software loses the yaw angle.
+* The A8 test `independent-commutation` fails. It asks for more than 5 V for longer than the overload rule and the
+  debugger's limits now allow. The test has to change.
 
 ## Not known without hardware
 
