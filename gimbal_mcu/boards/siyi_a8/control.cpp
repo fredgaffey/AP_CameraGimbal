@@ -164,6 +164,10 @@ void publish_status(uint64_t now_us, uint64_t sampled_us)
     }
     Protocol::add_pointing(pointing.status(), sampled_us, published);
     published.uncalibrated_axes = output.uncalibrated_axes;
+    if (output.state == State::READY && ready_ms < JUDGED_MS) {
+        published.state = static_cast<uint8_t>(State::CHECKS);  // READY promises that a motion command counts
+        published.health = Protocol::HEALTH_UNKNOWN;
+    }
 }
 
 }  // namespace

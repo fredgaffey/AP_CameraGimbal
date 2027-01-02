@@ -131,6 +131,8 @@ uint32_t off_seen;  // off_calls as the last update found it. motor_tick() only
 uint32_t current_calls, current_checks, current_hits;
 uint64_t readings_us;  // last good supply and current readings
 volatile bool current_limited;
+uint32_t peak_ticks;  // FIXED only
+bool peak_limited;
 Motor_Demand latest;  // written by control under mask_shared()
 
 bool demand_late()
@@ -199,15 +201,16 @@ void timer_setup(uint32_t timer, uint32_t slave, uint32_t ccmod1, uint32_t enabl
 
 // Stock's only step against too much current: any reading at the limit in a third of the checks of a
 // window reduces every axis, for as long as later windows confirm it [current_monitor]. Which motor a
-// reading belongs to is unknown. Called at 4 kHz, stock looks at 1 kHz.
-void limit_current(const Adc_Frame &adc, bool good)
+// reading belongs to is unknown. Called at 4 kHz, stock looks at 1 kHz. If the converters stop, the
+// last readings count, as in stock.
+void limit_current(const Adc_Frame &adc)
 {
     if ((++current_calls & 3) != 0) {
         return;
     }
     bool high = false;
     for (uint16_t raw : adc.current_raw) {
-        high = high || (good && raw >= Stock::CURRENT_CODE);
+        high = high || raw >= Stock::CURRENT_CODE;
     }
     current_hits += high ? 1 : 0;
     current_checks++;
@@ -223,6 +226,22 @@ void limit_current(const Adc_Frame &adc, bool good)
 float reduced(float volts)
 {
     return volts > Stock::REDUCED_V ? Stock::REDUCED_V : volts < -Stock::REDUCED_V ? -Stock::REDUCED_V : volts;
+}
+
+// Stock's overload step: after 0.25 s above 4.5 V on an axis or 10 V in all, at most 2 V until no axis asks
+// for more. In controller mode the core's stabiliser has this rule, so this is for FIXED.
+void limit_peak(const float (&demand_v)[ENCODER_COUNT])
+{
+    float sum = 0.0f;
+    bool above = false, calm = true;
+    for (float volts : demand_v) {
+        const float size = volts < 0.0f ? -volts : volts;
+        sum += size;
+        above = above || size > Stock::PEAK_V;
+        calm = calm && size <= Stock::REDUCED_V;
+    }
+    peak_ticks = above || sum > Stock::PEAK_SUM_V ? peak_ticks + 1 : 0;
+    peak_limited = !calm && (peak_limited || peak_ticks >= Stock::PEAK_TICKS);
 }
 
 uint32_t check(const Sensor_Frame &frame, bool healthy, const float (&demand_v)[ENCODER_COUNT])
@@ -259,10 +278,10 @@ uint32_t check(const Sensor_Frame &frame, bool healthy, const float (&demand_v)[
     const uint64_t now = time_us();
     const bool good = adc.time_us != 0 && adc.supply_raw != 0 && adc.supply_raw < 4090;
     readings_us = good ? adc.time_us : readings_us;
-    if (readings_us == 0 || age_us(now, readings_us) > RULES.readings_max_age_us) {
+    if (age_us(now, readings_us) > RULES.readings_max_age_us) {
         trips |= TRIP_SUPPLY;
     }
-    limit_current(adc, good && age_us(now, adc.time_us) <= 200000);
+    limit_current(adc);
     return trips;
 }
 
@@ -466,9 +485,13 @@ void motor_tick(const Sensor_Frame &frame, bool healthy)
         stage = Stage::TRIPPED;
         return;
     }
+    if (!follow) {
+        limit_peak(demand_v);
+    }
+    const bool limited = current_limited || (!follow && peak_limited);
     Compares compares;
     for (uint8_t i = 0; i < ENCODER_COUNT; i++) {
-        demand_v[i] = current_limited ? reduced(demand_v[i]) : demand_v[i];
+        demand_v[i] = limited ? reduced(demand_v[i]) : demand_v[i];
         compares.axis[i] = Gimbal::commutate(frame.encoder_raw[i], demand_v[i]);
     }
     if (stage == Stage::RELEASED) {

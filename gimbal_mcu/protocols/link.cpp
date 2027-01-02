@@ -570,7 +570,8 @@ void Link::siyi_request(const uint8_t *data, size_t size, Link_Source source, ui
     const uint8_t opcode = data[7];
     const uint8_t *payload = data + SIYI_HEADER_SIZE;
     const size_t length = size - SIYI_OVERHEAD;
-    const uint8_t received = motion_allowed() ? 1 : 0;
+    const bool listens = status_.state == APCAM_GMCU_READY || status_.state == APCAM_GMCU_ACTIVE;
+    const uint8_t received = motion_allowed() && listens ? 1 : 0;
 
     switch (opcode) {
     case SDK_RATE:

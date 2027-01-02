@@ -1,4 +1,4 @@
-"""Adversarial cases from the independent review of the combined A8 image (see REVIEW2.md).
+"""Adversarial cases: arming, saving, erasing and stopping at the worst moment.
 
     ~/gimble/.venv/bin/python -B gimbal_mcu/boards/siyi_a8/tests/review2.py [name ...]
 
@@ -60,8 +60,10 @@ def ready(variant, **options):
     flight.answer()
     if "motor_bench_permits" in m.names:
         m.put("motor_bench_permits", 15)
-    need(m.run(0.35) is None and m.motors() == "released", "motors on without a request")  # sensors judged
     m.flight = flight
+    while flight.status()["state"] != READY:  # what every link is told. The core is READY 300 ms earlier
+        need(m.time < 3e6, "READY never reported")
+    need(m.motors() == "released", "motors on without a request")
     return m
 
 
@@ -223,6 +225,21 @@ def keep_alive_arms():
         x.flight.until(lambda: x.motors() == "driven", 0.6, "drive")
     found = forked(m, [("no traffic", plain), ("motion", motion), ("settings read", reads)])
     no_failures(found)
+
+    # Before READY a command is refused where its sender can see it, and never kept.
+    m = board("flightrules")
+    flight = Flight(m)
+    flight.until(lambda: state(m) == READY, 2.5, "READY")
+    flight.answer()
+    m.put("motor_bench_permits", 15)
+    flight.read()
+    flight.siyi(0x08, b"\x01")
+    need(m.run(0.02) is None, "reset")
+    replies = [p for port, c, p in flight.read() if port == path.EXTERNAL and c == 0x08]
+    need(replies == [b"\0"], f"answered {replies}")
+    status = flight.status()
+    need(status["flags"] >> 4 == 2, f"refusal not reported: {status}")
+    need(m.run(1.5) is None and m.motors() == "released", "the early command was kept")
 
 
 def sensors_dead_before_request():

@@ -782,6 +782,23 @@ def reports():
     return S.each_forked(m, [("external link dead", external), ("ADC dead", adc), ("7 boots", boots)])
 
 
+def drives_without_readings():
+    """Stock never looks whether its current and supply readings are alive. With flight rules neither do we, but
+    it is reported. Here they are dead from the start."""
+    m = board("flightrules")
+    m.adc_hang = True
+    flight = Flight(m)
+    flight.until(lambda: state(m) == READY, 2.5, "READY")
+    flight.answer()
+    m.put("motor_bench_permits", 15)
+    need(m.run(0.35) is None, "reset")
+    flight.siyi(0x08, b"\x01")
+    flight.until(lambda: m.motors() == "driven", 0.9, "drive")
+    need(m.run(2.5) is None and m.motors() == "driven", f"{m.motors()}, trips {trips(m):#x}")
+    status = flight.status()
+    need(status["health"] == 2 and status["links"][2] != 1, f"not reported: {status}")
+
+
 def rules():
     """Bench stops for a single late transfer and for lost readings. Flight rides through
     them, and comes back after a reset without a debugger."""
@@ -854,6 +871,54 @@ def rules():
         m.run(0.2)
         done.append(S.each_forked(m, cases))
     return " and ".join(done)
+
+
+def fault_lasts():
+    """Flight rules: a fault that stopped driven motors stays when its cause is gone, whatever is asked for."""
+    m = board("flightrules")
+    flight = m.flight = Flight(m)
+    flight.until(lambda: state(m) == READY, 2.5, "READY")
+    flight.answer()
+    m.put("motor_bench_permits", 15)
+    need(m.run(0.35) is None, "reset")
+
+    def ask(x, seconds, check):
+        for i in range(round(seconds / 0.05)):
+            x.flight.siyi(0x0E, struct.pack("<2h", 0, -50 * (i % 5)))
+            need(x.run(0.05) is None, f"reset {x.reset_cause}")
+            check(x)
+    ask(m, 1.5, lambda x: None)
+    need(state(m) == ACTIVE and m.motors() == "driven", f"not driven: {m.motors()}")
+
+    def encoders(x):
+        x.encoders = None
+
+    def frozen(x):
+        x.imu_raw, x.imu_noise = (0, 4096, 0, 0, 0, 0), False
+
+    def lost(x):
+        x.spi_hang = True
+
+    def still_off(x):
+        need(x.motors() == "off" and state(x) == FAULT, f"{x.motors()}, state {state(x)} after the cause was gone")
+
+    def breaks(change, seconds):
+        def run(x):
+            plain, noise = x.sense, x.imu_noise
+
+            def sense(y):
+                plain(y)
+                change(y)
+            if change is lost:
+                x.spi_hang = True
+            else:
+                x.sense = sense
+            need(x.run(seconds) is None and x.motors() == "off", f"{x.motors()} during the fault")
+            x.sense, x.imu_noise, x.spi_hang = plain, noise, False
+            ask(x, 3.0, still_off)
+        return run
+    return S.each_forked(m, [("encoders gone", breaks(encoders, 0.1)), ("IMU frozen", breaks(frozen, 0.3)),
+                             ("sensor bus late", breaks(lost, 0.02))])
 
 
 def old_camera():
@@ -1027,5 +1092,6 @@ def timing():
 
 CASES = {"calibrated-axes": calibrated_axes, "path-levels-and-points": levels_and_points, "path-locked": locked_never_arms, "path-disarm": disarm,
          "path-overrun": overrun, "path-pause": pause, "path-shared-data": shared_data, "path-settings": settings,
-         "path-settings-power-cuts": settings_power_cuts, "path-settings-damaged": settings_damaged, "path-horizon": doubtful_horizon, "path-reports": reports, "path-rules": rules, "path-old-camera": old_camera, "path-timing": timing,
+         "path-settings-power-cuts": settings_power_cuts, "path-settings-damaged": settings_damaged, "path-horizon": doubtful_horizon, "path-reports": reports, "path-rules": rules, "path-old-camera": old_camera,
+         "path-fault-lasts": fault_lasts, "path-timing": timing,
          "imu-calibration-equal": calibration_equal}
