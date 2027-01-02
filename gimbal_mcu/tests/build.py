@@ -69,7 +69,7 @@ def arm_image(evidence, algorithm, extra_sources=(), suffix=""):
     elf = evidence.directory / f"{algorithm}{suffix}.elf"
     link_map = elf.with_suffix(".map")
     # A contaminating PID has no caller, so keep its step function from being collected.
-    keep = ["-Wl,-u,_ZN6Gimbal7Pid_Min4stepEffffRNS_11Axis_OutputERb"] if extra_sources else []
+    keep = ["-Wl,-u,_ZN6Gimbal7Pid_Min4stepEfffffRNS_11Axis_OutputERb"] if extra_sources else []
     evidence.run([gxx, *ARM_FLAGS, "-nostartfiles", "--specs=nosys.specs", "--specs=nano.specs", "-Wl,--gc-sections",
                   "-Wl,-n", *keep, f"-Wl,-Map={link_map}", "-T", MCU / "tests/link_fixture.ld", *objects, "-o", elf])
     return elf, link_map, [path.with_suffix(".ci") for path in objects]
