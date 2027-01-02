@@ -2,6 +2,9 @@
 import json, os, random, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from gimbal_mcu.sim.mujoco_build import flags
+MUJOCO = flags()
 FILES = {"stabiliser.cpp": 260, "estimator.cpp": 130, "pointing.cpp": 110, "controller.cpp": 90, "monitor.cpp": 70, "trajectory.cpp": 40, "kinematics.cpp": 30, "vehicle_aid.cpp": 70, "stock_pid.h": 20, "sensor_guard.cpp": 80}
 UNITS = "kinematics imu estimator sensor_guard vehicle_aid stabiliser controller monitor pid_voltage profile trajectory pointing".split()
 REVIEW = {"regressions": [], "defects": [], "reversed": [], "loop": [], "longrun": ["0.05"], "pointing_cases": [], "status": [], "estimator_cases": ["short"]}
@@ -27,7 +30,7 @@ def mutants():
 def main(shard, shards):
     todo = mutants(); mine = todo[shard::shards]
     work = Path(tempfile.mkdtemp()); shutil.copytree(ROOT / "gimbal_mcu", work / "gimbal_mcu"); shutil.copytree(ROOT / "include", work / "include"); M = work / "gimbal_mcu"; O = work / "o"; O.mkdir()
-    X = ["g++", "-std=gnu++17", "-O2", "-w", "-I", str(work / "include")]; V = ["-DGIMBAL_ALGORITHM_PID_VOLTAGE"]; N = ["-DGIMBAL_ALGORITHM_PID_MIN"]
+    X = ["g++", "-std=gnu++17", "-O2", "-w", "-I", str(work / "include"), *MUJOCO[:2]]; V = ["-DGIMBAL_ALGORITHM_PID_VOLTAGE"]; N = ["-DGIMBAL_ALGORITHM_PID_MIN"]
     def sh(c, t=300):
         try: return subprocess.run(c, capture_output=True, text=True, timeout=t)
         except subprocess.TimeoutExpired: return None
@@ -43,7 +46,7 @@ def main(shard, shards):
     assert ok, "build"
     v = lambda *n: [str(O / f"{x}.o") for x in n]
     def link():
-        a = sh(["g++", *v(*(f"v_{u}" for u in UNITS[:6]), "plant", "ts"), "-o", str(O / "TS")]); b = sh(["g++", *v(*(f"v_{u}" for u in UNITS), *(f"p_{p}" for p in links), "axis", "bv", "plant", "tp"), "-o", str(O / "TP")])
+        a = sh(["g++", *v(*(f"v_{u}" for u in UNITS[:6]), "plant", "ts"), *MUJOCO, "-o", str(O / "TS")]); b = sh(["g++", *v(*(f"v_{u}" for u in UNITS), *(f"p_{p}" for p in links), "axis", "bv", "plant", "tp"), *MUJOCO, "-o", str(O / "TP")])
         c = sh(["g++", *v(*(f"m_{u}" for u in core), "axis", "bm", "hal", "tc"), "-o", str(O / "TC")])
         d = [sh(["g++", *v(*(f"v_{u}" for u in UNITS), "axis", "bv", f"r_{p}"), "-o", str(O / f"R{p}")]) for p in REVIEW]; return [x.stderr[-300:] for x in (a, b, c, *d) if x.returncode]
     def test(name):

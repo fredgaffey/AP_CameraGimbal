@@ -530,15 +530,19 @@ def main():
         result = suite.build(variant)
         need(result.returncode == 0, result.stderr)
     path.plant_library()
+    skipped = 0
     failed = 0
     for name in chosen:
         try:
             print("passed", name, CASES[name]() or "", flush=True)
+        except path.mujoco_build.Missing as reason:
+            skipped += 1
+            print("SKIPPED", name, reason, flush=True)
         except Exception:
             failed += 1
             print("FAILED", name, traceback.format_exc(limit=-3)[-1500:], flush=True)
-    print(f"{len(chosen) - failed} passed, {failed} failed")
-    return 1 if failed else 0
+    print(f"{len(chosen) - failed - skipped} passed, {failed} failed, {skipped} skipped")
+    return 1 if failed else 2 if skipped else 0
 
 
 if __name__ == "__main__":

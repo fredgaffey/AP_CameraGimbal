@@ -133,6 +133,7 @@ MUTATIONS = (
 
 def stabiliser(evidence):
     evidence.report.update(profile="synthetic plants, sim/gimbal_plant.h", algorithm="stabiliser, stock 0.4.9 gains")
+    mujoco = build.mujoco()
     gxx = evidence.tool("g++")
     out = evidence.directory
     workers = ThreadPoolExecutor(int(os.environ.get("GIMBAL_JOBS", "4")))
@@ -146,7 +147,7 @@ def stabiliser(evidence):
             objects.append(out / f"{name}-{source.stem}.o")
             evidence.run([gxx, *strict, *flags, "-c", source, "-o", objects[-1]])
         tail = [mcu / path for path in ("sim/gimbal_plant.cpp", *sources)]
-        evidence.run([gxx, "-std=gnu++17", "-Wall", "-Wextra", "-Werror", *flags, *objects, *tail, "-lm", "-o", target])
+        evidence.run([gxx, "-std=gnu++17", "-Wall", "-Wextra", "-Werror", *flags, *objects, *tail, *mujoco, "-lm", "-o", target])
         return target
 
     def link_chain(name, flags, mcu, strict=True):
@@ -161,8 +162,8 @@ def stabiliser(evidence):
         for source in [*checked, *others]:
             objects.append(place / f"{source.parent.name}-{source.stem}.o")
             warnings = [*build.CXX_FLAGS, *build.WARNINGS] if strict and source in checked else ["-std=gnu++17", "-Wall", "-Wextra"]
-            evidence.run([gxx, *warnings, *flags, VOLTAGE, "-I", MCU.parent / "include", "-c", source, "-o", objects[-1]])
-        evidence.run([gxx, *flags, *objects, "-lm", "-o", out / name])
+            evidence.run([gxx, *warnings, *flags, VOLTAGE, "-I", MCU.parent / "include", *mujoco[:2], "-c", source, "-o", objects[-1]])
+        evidence.run([gxx, *flags, *objects, *mujoco, "-lm", "-o", out / name])
         return out / name
 
     def link_review(name, mcu, target, folder="review"):
@@ -210,7 +211,7 @@ def stabiliser(evidence):
             if (scenario if kind == "library" else case) is None:
                 continue
             built[kind] = copy / kind
-            evidence.run([gxx, "-std=gnu++17", *flags, *everything, copy / "tests" / source, "-lm", "-o", built[kind]])
+            evidence.run([gxx, "-std=gnu++17", *flags, *everything, copy / "tests" / source, *mujoco, "-lm", "-o", built[kind]])
         return built
 
     mutants = [workers.submit(mutate, i, m) for i, m in enumerate(MUTATIONS)]

@@ -9,6 +9,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from gimbal_mcu.sim import mujoco_build
+
 from . import build
 
 C, T, P, H, D, M, V = "core/controller.cpp", "core/trajectory.cpp", "core/profile.cpp", "hal/actuator_group.cpp", "axis_pid.c", "core/monitor.cpp", "core/pid_voltage.cpp"
@@ -247,7 +249,7 @@ POINTING_CASES = ("inhibits", "lease", "refusals", "forces", "wiring", "speeds",
 
 def check_pointing(copy, work):
     program = build.build("test_pointing", [copy / "tests/test_pointing.cpp", copy / "sim/gimbal_plant.cpp", *sorted((copy / "protocols").glob("*.cpp"))],
-                          "pid_voltage", ["-O2", "-I", build.MCU.parent / "include"], copy, work, quiet=True,
+                          "pid_voltage", ["-O2", "-I", build.MCU.parent / "include", *mujoco_build.flags()], copy, work, quiet=True,
                           core=(*build.CONTROLLER, *build.STABILISER))
     if not program:
         return "compiler"

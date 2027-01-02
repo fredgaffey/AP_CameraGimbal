@@ -3,7 +3,7 @@
 Every case is independent and runs in its own process. A case named not-X rebuilds the
 firmware with one deliberate defect and passes only if the named check then fails.
 The factory firmware is read from A8_DUMP and never copied into the build directory.
-Exit status: 0 all passed, 1 a case failed, 2 nothing failed but a case was blocked.
+Exit status: 0 all passed, 1 a case failed, 2 nothing failed but a case was blocked or skipped.
 """
 import argparse
 import json
@@ -1805,6 +1805,8 @@ def run(name):
         return name, "passed", detail or "", time.time() - began
     except Blocked as reason:
         return name, "blocked", str(reason), time.time() - began
+    except whole_path.mujoco_build.Missing as reason:
+        return name, "skipped", str(reason), time.time() - began
     except BaseException:
         return name, "failed", traceback.format_exc(limit=-3), time.time() - began
 
@@ -1854,12 +1856,12 @@ def main():
         with ProcessPoolExecutor(options.jobs, max_tasks_per_child=1) as pool:
             for future in as_completed([pool.submit(run, n) for n in names]):
                 report(*future.result())
-    count = {s: [r["case"] for r in results if r["status"] == s] for s in ("passed", "failed", "blocked")}
+    count = {s: [r["case"] for r in results if r["status"] == s] for s in ("passed", "failed", "blocked", "skipped")}
     options.results.write_text(json.dumps(sorted(results, key=lambda r: r["case"]), indent=1) + "\n")
     print(f"{len(count['passed'])} passed, {len(count['failed'])} failed {count['failed']}, "
-          f"{len(count['blocked'])} blocked {count['blocked']}")
-    ran(len(results) - len(count["blocked"]), known)
-    return 1 if count["failed"] else 2 if count["blocked"] else 0
+          f"{len(count['blocked'])} blocked {count['blocked']}, {len(count['skipped'])} skipped {count['skipped']}")
+    ran(len(results) - len(count["blocked"]) - len(count["skipped"]), known)
+    return 1 if count["failed"] else 2 if count["blocked"] or count["skipped"] else 0
 
 
 if __name__ == "__main__":
