@@ -970,11 +970,10 @@ uint32_t Stabiliser::supervise(const Stabiliser_Input &input)
     motion.camera_rad[ROLL] = attitude_.roll_rad;
     motion.camera_rad[PITCH] = attitude_.pitch_rad;
     motion.camera_rad[YAW] = camera_yaw_;
-    if (!guard_.gyro_railed()) {  // or a joint that something holds looks like a dead encoder
-        joint_rates(trig_, imu_.gyro_rads(), motion.joint_rads);
-    }
+    joint_rates(trig_, imu_.gyro_rads(), motion.joint_rads);
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         motion.q_v[i] = q_v_[i];
+        motion.error_rad[i] = angle_[i].error();
         motion.count[i] = count_[i];
     }
     constexpr float NEAR = 20.0f;  // counts short of where stock assumes the stops

@@ -85,6 +85,7 @@ public:
         float camera_rad[AXIS_COUNT];   // unwrapped camera attitude per axis
         float joint_rads[AXIS_COUNT];   // joint rates implied by the gyro
         float q_v[AXIS_COUNT];
+        float error_rad[AXIS_COUNT];    // while centring: of the joint to its aim
         uint16_t count[AXIS_COUNT];
         uint8_t near_stop_axes;
         bool stabilising;  // camera held against gravity or heading, so joints must move

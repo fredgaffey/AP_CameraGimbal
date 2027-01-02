@@ -54,8 +54,8 @@ int main(int n, char **v)
         check("and reports that it has no attitude", !r.pointing.status().aligned, r.pointing.status().aligned);
     }
     if (want("attitude-loss")) {  // the same in the middle of a move
-        Rig r; r.fly(4); r.fly(.3, order(Mode::ANGLE, 2, 2, 0, -40 * D, 0)); const double at = r.plant.elevation();
-        check("the move has not ended yet, deg", fabs(at + 40 * D) > 10 * D, at / D);
+        Rig r; r.fly(4); r.fly(.3, order(Mode::ANGLE, 2, 2, 0, -40 * D, 0, 2)); const double at = r.plant.elevation();
+        check("the move has begun and not ended, deg", at < -1 * D && at > -30 * D, at / D);
         r.tamper = [&](Rig &q) { q.in.imu.gyro[1] = int16_t(32760 + (q.tick & 3)); }; r.run(.02); r.tamper = nullptr; r.fly(6, keep_alive());
         check("the camera goes on to where it was sent, error deg", fabs(r.plant.elevation() + 40 * D) < 1 * D && !r.out.fault_bits, r.plant.elevation() / D + 40);
     }

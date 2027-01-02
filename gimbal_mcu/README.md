@@ -216,7 +216,8 @@ In `FLIGHT` an uncertain horizon is only reported. `BENCH` also stops for travel
 or implausible IMU, gravity that disagrees with the vehicle, and any late tick.
 
 A gyro that stays at its highest value: in `FLIGHT` the encoders alone take the camera to neutral, and it is reported
-as degraded with `AXIS_INVALID`. Motors that are off do not start. On the `BENCH` they stop.
+as degraded with `AXIS_INVALID`. A joint that then stays still for 0.5 s under at least 1 V switches the motors off,
+since its encoder may be dead. Motors that are off do not start. On the `BENCH` they stop.
 
 A load above about 1.1 V in the first 10 s can look like a motor that runs the wrong way, since the
 first drive is limited to 1.5 V. Balance the camera before the first start.
