@@ -53,12 +53,31 @@ Run from the repository root, with `make -f tools/dev.mk TARGET`. Tests and imag
 
 ## Known problems
 
-Independent audits found these. Fixes are being written or are on the named branch, and are not in this one yet.
+Independent reviews found these. All are reproduced, and fixes are being written.
 
-* The camera asks the autopilot for its attitude at 10 Hz. The stabiliser needs more than 16 Hz, so it refuses
-  earth-frame targets, without telling the pilot.
-* Mounted upside down, the angles in SIYI message 0x0D make ArduPilot report a wrong camera direction.
-* Looking straight down, the camera software loses the yaw angle.
+Control (`gimbal-mcu-audit-control` has a case for each)
+
+* A heading command of the camera goes on after the vehicle took over with a command that leaves yaw out.
+* One bench check of the accelerometer does not run when the control loop runs at 1 kHz. The A8 runs at 4 kHz.
+* After whole turns of the vehicle, a new heading target can hardly move the camera.
+* A turn that begins right after the start can leave the horizon 10 degrees off without a warning.
+
+A8 board (`gimbal-mcu-audit-storage`)
+
+* After a reset of the IMU alone, its scales are not set again.
+* An impossible heater setting gives full heat. The heater is off in the default build.
+* A newer settings record with values out of range replaces a valid older one.
+* Every 12.4 days, one lost sensor reading at the counter's rollover does not stop the motors.
+* A user trim that takes the accelerometer scale out of range prevents the start.
+
+Links
+
+* Mounted upside down and controlled over SIYI's protocol, ArduPilot points the camera wrongly. Use MAVLink there.
+
+Simulation (`gimbal-mcu-audit-sim`)
+
+* The model is wrong at joint stops and in a motor's first milliseconds, and the random gimbals have impossible
+  inertias. Comparisons with stock need to be repeated after the fix.
 
 ## Not known without hardware
 
