@@ -88,7 +88,9 @@ class Flight:
         self.siyi = not mavlink
         (output / "test.parm").write_text("\n".join((
             f"SERIAL5_PROTOCOL {2 if mavlink else 8}", f"MNT1_TYPE {6 if mavlink else 8}", "SERIAL5_BAUD 115",
-            "MNT1_DEFLT_MODE 2", "ARMING_CHECK 0", *((f"MNT1_ATT_RATE {attitude_hz}",) if mavlink else ()))) + "\n")
+            "MNT1_DEFLT_MODE 2", "ARMING_CHECK 0", *((f"MNT1_ATT_RATE {attitude_hz}",) if mavlink else ()),
+            # The SIYI driver does not learn the travel from the gimbal. Its defaults are those of an upright one.
+            *(("MNT1_PITCH_MIN -25", "MNT1_PITCH_MAX 90") if not mavlink and orientation == "inverted" else ()))) + "\n")
         defaults = Path(arducopter).with_name("copter.parm")
         self.start("arducopter", [arducopter, "--wipe", "--model", "quad", "--speedup", "1", "--instance", str(os.getpid() % 100 + 10),
                                   "--home", "-35.363261,149.165230,584,120", "--serial0", f"tcp:{control}", "--serial1", "none", "--serial2", "none",
@@ -192,6 +194,12 @@ class Flight:
         self.check("gimbal found and level", bool(self.state.get("aligned") and self.device), f"{self.texts[-3:]} {self.state}")
         self.run(4)
 
+    def restart(self):
+        self.gimbal.stdin.write(b"off\n")
+        self.gimbal.stdin.flush()
+        self.run(3)
+        self.check("gimbal restarted", self.state["t"] < 3, self.state["t"])
+
     def healthy(self):
         self.check("no faults", not self.state["faults"] and not self.state["sensor"] and self.state["late_ms"] < 200, self.state)
 
@@ -217,6 +225,13 @@ def pointing(f, driver, orientation):
         else:
             f.check(name + ", as published", error < 1.5, f"{error:.2f} deg")
     f.healthy()
+
+
+def restarted(f, driver, orientation):
+    """The same pointing before and after the gimbal alone loses its power for a moment."""
+    f.ready()
+    f.restart()
+    pointing(f, driver, orientation)
 
 
 def beyond(f, orientation):
@@ -247,6 +262,10 @@ def stream(f, hz, camera):
 
 CASES = {f"{driver}-{side}": (driver, side, True, 50, lambda f, d=driver, s=side: pointing(f, d, s))
          for driver in ("mavlink", "siyi") for side in ("upright", "inverted")}
+CASES.update({f"{driver}-{side}-restart": (driver, side, True, 50, lambda f, d=driver, s=side: restarted(f, d, s))
+              for driver in ("mavlink", "siyi") for side in ("upright", "inverted")})
+# Without a camera that has started, ArduPilot's SIYI driver never asks for the mounting.
+CASES.update({f"siyi-{side}-alone": ("siyi", side, False, 50, lambda f, s=side: pointing(f, "siyi", s)) for side in ("upright", "inverted")})
 CASES.update({f"beyond-{side}": ("mavlink", side, True, 50, lambda f, s=side: beyond(f, s)) for side in ("upright", "inverted")})
 CASES.update({f"stream-{hz}-{'camera' if camera else 'alone'}": ("mavlink", "upright", camera, hz, lambda f, h=hz, c=camera: stream(f, h, c))
               for hz in (4, 10, 25, 50) for camera in (False, True)})
