@@ -225,7 +225,7 @@ static void survey_capture_notice(ca_mavlink_server *s,const ca_survey_result &r
     mavlink_message_t m;
     float q[4]={NAN,NAN,NAN,NAN};
     if(p.have_vehicle_attitude && p.have_gimbal_attitude)
-        euler_to_quaternion(p.gimbal_roll_rad,p.gimbal_pitch_rad,p.vehicle_yaw_rad+p.gimbal_yaw_rad,q);
+        gimbal_to_quaternion(p.gimbal_roll_rad,p.gimbal_pitch_rad,p.vehicle_yaw_rad+p.gimbal_yaw_rad,q);
     uint32_t timestamp=r.frame_ms>=s->started_ms?r.frame_ms-s->started_ms:0;
     // Pair FOV geometry and capture by identical boot timestamp. This works
     // without a video viewer or a camera-specific MAVLink dialect.

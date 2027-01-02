@@ -985,7 +985,7 @@ static void broadcast_capture_status(struct ca_mavlink_server *server)
     broadcast_message(server, &message);
 }
 
-static void euler_to_quaternion(float roll, float pitch, float yaw, float q[4]);
+[[maybe_unused]] static void euler_to_quaternion(float roll, float pitch, float yaw, float q[4]);
 
 static void broadcast_image_captured(struct ca_mavlink_server *server,
                                      int32_t image_index, bool success)
@@ -993,6 +993,7 @@ static void broadcast_image_captured(struct ca_mavlink_server *server,
     mavlink_message_t message;
     struct ca_metadata metadata;
     float q[4] = {NAN, NAN, NAN, NAN};
+static void gimbal_to_quaternion(float roll, float pitch, float yaw, float q[4]);
     mavlink_camera_image_captured_t captured = {};
     captured.time_utc = realtime_us();
     captured.time_boot_ms = boot_ms(server);
@@ -1008,7 +1009,7 @@ static void broadcast_image_captured(struct ca_mavlink_server *server,
         captured.relative_alt = (int32_t)(metadata.alt_relative_m * 1000.0f);
     }
     if (metadata.have_gimbal_attitude) {
-        euler_to_quaternion(metadata.gimbal_roll_rad, metadata.gimbal_pitch_rad,
+        gimbal_to_quaternion(metadata.gimbal_roll_rad, metadata.gimbal_pitch_rad,
                             metadata.have_vehicle_attitude
                                 ? metadata.vehicle_yaw_rad +
                                       metadata.gimbal_yaw_rad
@@ -1131,7 +1132,7 @@ static void send_camera_fov(struct ca_mavlink_server *server, const struct route
             status.alt_camera = (int32_t)llround(alt_mm);
     }
     if (metadata.have_gimbal_attitude && metadata.have_vehicle_attitude) {
-        euler_to_quaternion(metadata.gimbal_roll_rad, metadata.gimbal_pitch_rad,
+        gimbal_to_quaternion(metadata.gimbal_roll_rad, metadata.gimbal_pitch_rad,
                             metadata.vehicle_yaw_rad + metadata.gimbal_yaw_rad, status.q);
     }
     unsigned width, height;
@@ -1519,6 +1520,23 @@ static int request_interval(struct ca_mavlink_server *server, const struct route
     mavlink_command_long_t command = {};
     command.param1 = (float)id;
     command.param2 = (float)interval_us;
+// The camera's attitude from its gimbal angles. SIYI gimbals turn in yaw, then roll, then pitch, as
+// ArduPilot's SIYI driver has it. That differs from Euler angles when the camera looks down with some roll.
+static void gimbal_to_quaternion(float roll, float pitch, float yaw, float q[4])
+{
+#if APCAM_HAVE_SIYI
+    const float cr = cosf(roll * 0.5f), sr = sinf(roll * 0.5f);
+    const float cp = cosf(pitch * 0.5f), sp = sinf(pitch * 0.5f);
+    const float cy = cosf(yaw * 0.5f), sy = sinf(yaw * 0.5f);
+    q[0] = cy * cr * cp - sy * sr * sp;
+    q[1] = cy * sr * cp - sy * cr * sp;
+    q[2] = cy * cr * sp + sy * sr * cp;
+    q[3] = sy * cr * cp + cy * sr * sp;
+#else
+    euler_to_quaternion(roll, pitch, yaw, q);
+#endif
+}
+
     command.command = MAV_CMD_SET_MESSAGE_INTERVAL;
     command.target_system = server->autopilot_system_id;
     command.target_component = server->autopilot_component_id;
@@ -1778,8 +1796,7 @@ static void pack_gimbal_status(struct ca_mavlink_server *server,
         flags |= GIMBAL_DEVICE_FLAGS_YAW_LOCK |
                  GIMBAL_DEVICE_FLAGS_YAW_IN_EARTH_FRAME;
     }
-    euler_to_quaternion(attitude->roll_rad, attitude->pitch_rad,
-                        yaw, q);
+    gimbal_to_quaternion(attitude->roll_rad, attitude->pitch_rad, yaw, q);
     mavlink_gimbal_device_attitude_status_t status = {};
     status.time_boot_ms = attitude->timestamp_ms >= server->started_ms ?
         uint32_t(attitude->timestamp_ms - server->started_ms) : 0;
@@ -2221,6 +2238,17 @@ static void save_vehicle_attitude(struct ca_mavlink_server *server,
     ca_metadata_set_vehicle_attitude_motion(roll, pitch, yaw, yaw_rate, sample_ms);
 }
 
+// Yaw and pitch of a gimbal whose joints turn in yaw, then roll, then pitch. Straight down is an
+// ordinary direction for it, where Euler angles have no yaw of their own.
+static bool quaternion_to_gimbal(const float q[4], float *pitch, float *yaw)
+{
+    const float norm = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+    if (!(norm > 0.9f && norm < 1.1f)) return false;
+    *pitch = atan2f(2.0f * (q[0] * q[2] - q[1] * q[3]), norm - 2.0f * (q[1] * q[1] + q[2] * q[2]));
+    *yaw = atan2f(2.0f * (q[0] * q[3] - q[1] * q[2]), norm - 2.0f * (q[1] * q[1] + q[3] * q[3]));
+    return true;
+}
+
 #if APCAM_HAVE_SIYI
 static void queue_gimbal_attitude(struct ca_mavlink_server *server,
                                   float roll, float pitch, float yaw, float yaw_rate,
@@ -2232,6 +2260,11 @@ static void queue_gimbal_attitude(struct ca_mavlink_server *server,
     server->vehicle_attitude_rad[1] = pitch;
     server->vehicle_attitude_rad[2] = yaw;
     server->vehicle_yaw_rate = isfinite(yaw_rate) ? yaw_rate : 0.0f;
+    if (fabsf(sin_pitch) > 0.99999f) {
+        // Nose straight up or down: only yaw and roll together have a meaning. Call it all yaw.
+        *roll = 0.0f;
+        *yaw = wrap_pi_f(copysignf(2.0f, -sin_pitch) * atan2f(q[1], q[0]));
+    }
     server->vehicle_state_ms = sample_ms;
     server->vehicle_state_pending = true;
 }
@@ -2605,9 +2638,8 @@ static uint8_t handle_gimbal_set_attitude(struct ca_mavlink_server *server,
     float q[4];
     for (unsigned i = 0; i < 4U; i++) q[i] = request.q[i];
     if (isfinite(q[0])) {
-        float roll, pitch, yaw;
-        quaternion_to_euler(q, &roll, &pitch, &yaw);
-        (void)roll;
+        float pitch, yaw;
+        if (!quaternion_to_gimbal(q, &pitch, &yaw)) return MAV_RESULT_DENIED;
         if (earth_yaw) yaw = wrap_pi_f(yaw - vehicle_yaw);
         return ca_backend_set_gimbal_angles(server->backend, pitch, yaw) == 0 ? MAV_RESULT_ACCEPTED : MAV_RESULT_FAILED;
     }
@@ -4008,7 +4040,7 @@ static void update_lidar(struct ca_mavlink_server *server, uint64_t now)
         metadata.have_vehicle_attitude && range.timestamp_ms - metadata.vehicle_attitude_timestamp_ms <= 250U) {
         float v[4], c[4];
         euler_to_quaternion(metadata.vehicle_roll_rad, metadata.vehicle_pitch_rad, metadata.vehicle_yaw_rad, v);
-        euler_to_quaternion(metadata.gimbal_roll_rad, metadata.gimbal_pitch_rad,
+        gimbal_to_quaternion(metadata.gimbal_roll_rad, metadata.gimbal_pitch_rad,
                             metadata.vehicle_yaw_rad + metadata.gimbal_yaw_rad, c);
         sensor.quaternion[0] = v[0] * c[0] + v[1] * c[1] + v[2] * c[2] + v[3] * c[3];
         sensor.quaternion[1] = v[0] * c[1] - v[1] * c[0] - v[2] * c[3] + v[3] * c[2];
