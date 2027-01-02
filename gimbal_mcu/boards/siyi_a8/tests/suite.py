@@ -993,7 +993,7 @@ def request(m):
     m.put("motor_bench_request", 0)
     m.run(0.01)
     m.put("motor_bench_after", m.get("motor_bench_stops"))
-    m.put("motor_bench_deadline", m.get("ticks") + 4000)
+    m.put("motor_bench_deadline", m.get("ticks") + 4000 & 0xFFFFFFFF)
     m.put("motor_bench_request", 1)
     m.run(0.01)
 
@@ -1620,6 +1620,38 @@ def starts_ready():
         need(flight.status(0.6)["state"] == whole_path.READY, f"{variant}: READY is not reported")
 
 
+def tick_wraps():
+    """The tick counter starts again after 12.4 days. Nothing else happens there, and a lost sensor round
+    stops the motors at every count around it."""
+    def lose(at):
+        def run(m):
+            m.at("tick_irq", lambda x: setattr(x, "spi_hang", x.get("ticks") == at))
+            request(m)
+            need(m.motors() == "driven", "not driven before")
+            m.run(0.05, until=lambda x: x.spi_hang)
+            need(m.spi_hang and m.get("ticks") - at & 0xFFFFFFFF <= 1 and m.motors() == "driven", f"not driven at {m.get('ticks'):#x}")
+            m.run(0.002)
+            need(m.motors() == "off", "drives on after a lost round")
+        return run
+
+    def pass_it(m):
+        request(m)
+        m.run(0.2)
+        need(m.get("ticks") < 1000 and m.motors() == "driven" and m.get("timeouts") == 0, f"{m.motors()} after the wrap")
+        m.put("motor_bench_request", 0)
+        m.run(1.5)
+        need(whole_path.state(m) == whole_path.READY and len(m.feeds) > 20, f"state {whole_path.state(m)}")
+    m = machine("unlocked")
+    m.boot(power_loss=True)
+    need(m.run(2.5) is None and whole_path.state(m) == whole_path.READY, f"state {whole_path.state(m)}, not READY")
+    m.put("motor_bench_permits", 15)
+    m.run(0.002, until=lambda x: x.asleep and not x.events)
+    m.put("motor_bench_demand_v", 1.0)
+    m.put("ticks", 0xFFFFFF00)
+    need(m.run(0.01) is None and m.motors() != "driven", "reset")
+    return each_forked(m, [(hex(at), lose(at)) for at in (0xFFFFFFF6, 0xFFFFFFFF, 0, 1, 2)] + [("pass", pass_it)])
+
+
 def motor_sleep_option():
     """PA9 stays high when motors go off, unless the documented option is built."""
     for variant, level in (("unlocked", 1), ("sleep", 0)):
@@ -1660,7 +1692,7 @@ CASES = {f.__name__.replace("_", "-"): (f,) for f in (
     usb_build_healthy, usb_faults, service_faults, late_transfers, reset_in_flight, usb_capability, update_request, brownouts,
     bad_mark_words, erase_refused, bad_proof_word, refused_loader_entry, guard_details, guard_minimal, masked_sections,
     heater_default_off, blocked_is_not_passed, page_wear, flash_refuses, injected_faults, stalls, watchdog_alone, heater_overrun, imu_faults, imu_reset, no_crystal,
-    serial_and_adc, image_contract, image_end, motor_config, motor_one_writer, motor_trips, stock_limits, starts_ready,
+    serial_and_adc, image_contract, image_end, motor_config, motor_one_writer, motor_trips, stock_limits, starts_ready, tick_wraps,
     motor_sleep_option, host_logic)}
 CASES.update({name: (function,) for part in (whole_path, bus_cases, drive_cases) for name, function in part.CASES.items()})
 whole_path.S = bus_cases.S = drive_cases.S = sys.modules[__name__]
@@ -1775,6 +1807,7 @@ MUTANTS = {
     "bench-rides-through": ("path-rules", "unlocked", B + "rules.h", '{"bench", 0, 200000', '{"bench", 1, 200000'),
     "bench-without-readings": ("path-rules", "unlocked", B + "rules.h", '{"bench", 0, 200000', '{"bench", 0, UINT32_MAX'),
     "bench-rules-in-flight": ("path-rules", "flightrules", B + "rules.h", "TIMING == Gimbal::Timing_Rule::FLIGHT ? FLIGHT_RULES : BENCH_RULES", "false ? FLIGHT_RULES : BENCH_RULES"),
+    "first-tick-by-count": ("tick-wraps", "unlocked", B + "main.cpp", "|| !round_asked)", "|| tick_count() == 1)"),
     "imu-repair-skips-one": ("imu-reset", "path", B + "sensors.cpp", "setup_step = imu_ok && !good && setup_lost ? 0 :", "setup_step = imu_ok && !good && setup_lost ? 2 :"),
     "imu-power-alone-checked": ("imu-reset", "path", B + "sensors.cpp", "(setup_read & SETUP_MASK) == SETUP_VALUE", "(setup_read >> 16 & 15) == 15"),
     "imu-not-settled": ("imu-reset", "path", B + "sensors.cpp", "good && now >= imu_good_from_us", "good"),
