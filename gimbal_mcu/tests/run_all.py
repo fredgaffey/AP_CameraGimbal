@@ -306,7 +306,7 @@ def run_case(name, seconds, builds):
             text = log.read_text(errors="replace")
             if code == 0 and text.strip():
                 status = "passed"
-            elif code and "BLOCKED" in text and "FAIL" not in text:
+            elif code and ("BLOCKED" in text or "result blocked" in text) and "FAIL" not in text:
                 status = "skipped"      # ran, but says itself that a part needs something else
             detail = f"exit {code}: {text[-3000:]}"
         else:
