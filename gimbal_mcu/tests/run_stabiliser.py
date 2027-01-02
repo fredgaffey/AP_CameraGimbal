@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import random
 import re
 import shutil
 import sys
@@ -25,12 +26,19 @@ POINTING_CASES = ("hold-mavlink-upright", "hold-mavlink-inverted", "hold-siyi-up
 VOLTAGE = "-DGIMBAL_ALGORITHM_PID_VOLTAGE"
 CASES = ("kinematics", "rates", "imu", "estimator", "aiding", "modes", "follow", "still", "faults", "stuck", "limits")
 REPLAY_PYTHON = Path(os.environ.get("GIMBAL_REPLAY_PYTHON", Path.home() / "gimble/.venv/bin/python"))
-SANITIZER = {"env": {"PATH": "/usr/bin:/bin", "ASAN_OPTIONS": "detect_leaks=1", "UBSAN_OPTIONS": "print_stacktrace=1"}}
+SANITIZER = {"env": {"PATH": "/usr/bin:/bin", "ASAN_OPTIONS": "detect_leaks=1", "UBSAN_OPTIONS": "print_stacktrace=1",
+                     **{k: v for k, v in os.environ.items() if k == "GIMBAL_NEUTRAL"}}}
+# Encoder neutrals of simulated units, besides the default in sim/neutral.h. The first lie next to the
+# count's turn past zero, the second change with every run.
+NEUTRALS = ("15,4080,2048", ",".join(str(random.randrange(4096)) for _ in range(3)))
 # Control is a 4 kHz task that the 10 kHz motor tick interrupts. With up to 40 us in each motor tick
 # it answers within 120 + 3 * 40 = 240 us of its 250 us. This limit includes flash wait states.
 TICK_BUDGET_US = 120.0
 REVIEW = ("defects", "regressions", "reversed", "loop", "longrun 0.05", "healthy_start",
-          "estimator_cases", "pointing_cases", "status")
+          "estimator_cases", "pointing_cases", "status", "envelope 1 60", "envelope 400 30 i", "load_cases", "audit_cases", "control_cases")
+REVIEW2 = ("mismatch", "scale_step 1.022 0", "scale_step .978 0", "scale_step .975 1", "reject .97", "reject 1.0", "rollout 0",
+           "wrong_horizon 1.0 8 0", "wrong_horizon 1.008 8 0", "wrong_horizon 1.008 8 1", "start_moving", "orbit", "pause",
+           "hold_level", "queue", "opposed 1 300")
 REVIEW_PROGRAMS = {program.split()[0] for program in REVIEW}
 # Everything else in review/. A file in neither list fails the run.
 REVIEW_OTHERS = {"abi.cpp", "stock_random.py", "stock_signs.py", "timing.py",  # run below
@@ -44,7 +52,7 @@ ALLOWED_UNDEFINED = re.compile(r"(round|sin|cos|tan|asin|atan2|fmin|fmax|fabs|co
 
 # name, file, old text, new text, scenario that must differ from stock, test case that must fail
 MUTATIONS = (
-    ("flipped sign", "stabiliser.cpp", "q_v_[i] = i == ROLL ? u : -u;", "q_v_[i] = u;", "tilts", "modes"),
+    ("flipped sign", "stabiliser.cpp", "q_v_[i] = allowed * (i == ROLL ? u : -u);", "q_v_[i] = allowed * u;", "tilts", "modes"),
     ("swapped axes", "kinematics.cpp", "joint_rads[PITCH] = camera_rads.x + trig.sin_roll * yaw_rads;\n    joint_rads[ROLL]",
      "joint_rads[ROLL] = camera_rads.x + trig.sin_roll * yaw_rads;\n    joint_rads[PITCH]", "tilts", "modes"),
     ("wrong gain", "stabiliser.cpp", "{2.0f, 0.1f, 2.8f, 4.5f, 5.0f}", "{2.2f, 0.1f, 2.8f, 4.5f, 5.0f}", "push", None),
@@ -76,22 +84,58 @@ MUTATIONS = (
     ("held joint taken for a dead encoder", "sensor_guard.cpp", "if (m.held_axes & axis_bit(i)) {", "if (false) {", None, "regressions held-encoder"),
     ("dead encoder taken for a held joint", "sensor_guard.cpp", "!(m.near_stop_axes & axis_bit(i)) &&", "!((m.near_stop_axes | m.held_axes) & axis_bit(i)) &&", None, "regressions held-encoder"),
     ("follow excuses a stuck count in a move", "sensor_guard.cpp", "fabsf(m.yaw_target_rad - f.yaw_target_rad) < 0.1f", "true", None, "regressions stuck-encoder"),
-    ("stop lost behind another command", "pointing.cpp", "if (command.mode == Mode::HOLD && command.source", "if (false && command.source", None, "regressions stop-queue"),
-    ("refused takeover renews the lease", "controller.cpp", "pointing_->frame_result && command.source == lease_source_", "pointing_->frame_result", None, "defects lease"),
-    ("small opposed demand ignored before proof", "monitor.cpp", "load < STARTUP_OPPOSED_DEMAND || (small && proven_)", "small", None, "reversed"),
+    ("refused takeover renews the lease", "controller.cpp", "(command.takeover && command.source == Source::VEHICLE)", "command.takeover", None, "defects lease"),
+    ("small opposed demand ignored before proof", "monitor.cpp", "load < STARTUP_OPPOSED_DEMAND || (small && proven_)", "small", None, "review2/opposed 301 300"),
     ("refused clear disturbs flight", "pointing.cpp", "    if (!controller_.clear_fault()) {", "    stabiliser_.clear_faults();\n    if (!controller_.clear_fault()) {", None, "defects clear"),
     ("heading lost in a knock", "stabiliser.cpp", "returning_ = !config_.stock_heading;", "returning_ = false;", None, "regressions knock-heading"),
     ("heading aid trusts an old message", "vehicle_aid.cpp", "if (!current) {", "if (false) {", None, "pointing_cases"),
-    ("sideways force taken for gravity", "estimator.cpp", "} else if (tilted || fabsf(over) > EXCESS) {", "} else if (false) {", None, "estimator_cases"),
-    ("long turn forgets the horizon", "estimator.cpp", "coast_ms_ >= COAST_MAX_MS && !accelerating_ && !unsure_", "coast_ms_ >= COAST_MAX_MS", None, "estimator_cases"),
+    ("sideways force taken for gravity", "estimator.cpp", "steep * greater(turning, shaken)", "0.0f", None, "estimator_cases"),
+    ("long turn forgets the horizon", "estimator.cpp", "SPEED_MAX = 80.0f", "SPEED_MAX = 1.0f", None, "estimator_cases"),
     ("start-up in acceleration is sure", "estimator.cpp", "const bool sure = stock_ ||", "const bool sure = true ||", None, "estimator_cases"),
-    ("never sure on a scaled accelerometer", "estimator.cpp", "if (still_ms_ >= STILL_MS &&", "if (false &&", None, "estimator_cases"),
+    ("never sure on a scaled accelerometer", "estimator.cpp", "unsure_ && still_ms_ >= STILL_MS", "false", None, "estimator_cases"),
     ("any pause in flight is fatal", "controller.cpp", "profile_.timing == Timing_Rule::BENCH || elapsed_us", "true || elapsed_us", None, "pointing_cases"),
     ("bench allows a pause", "controller.cpp", "profile_.timing == Timing_Rule::BENCH || elapsed_us", "elapsed_us", None, "pointing_cases"),
     ("pauses never add up", "controller.cpp", "if (lost_us_ > FLIGHT_LOST_MAX_US) {", "if (false) {", None, "pointing_cases"),
     ("drives on right after a pause", "controller.cpp", "pause_left_us_ = FLIGHT_GOOD_US;", "pause_left_us_ = 0;", None, "pointing_cases"),
     ("free yaw with a dead encoder turns on", "stabiliser.cpp", "guard_.yaw_adrift() ? 0.0f", "false ? 0.0f", None, "regressions held-yaw-encoder"),
     ("heading counts turns", "stabiliser.cpp", "goal_heading_ = wrap_turns(goal.yaw_rad)", "goal_heading_ = goal.yaw_rad + 20.0f", None, "defects turns"),
+    # The second review's rules. Each case is a program of review2/ with its arguments.
+    ("a pause is an encoder jump", "sensor_guard.cpp", "!(flight_ && elapsed_us > GAP_US)", "true", None, "review2/pause"),
+    ("any sensor doubt stops the motors", "sensor_guard.cpp", "if (!flight_) {\n        return faults;", "if (true) {\n        return faults;", None, "regressions sensor-doubt"),
+    ("bench overload as slow as stock", "motor_load.h", "&rules->flight : &rules->bench", "&rules->flight : &rules->flight", None, "load_cases"),
+    ("strong drive never reduced", "motor_load.h", "strong_us >= limits_->strong_us;", "false;", None, "load_cases"),
+    ("strong drive forgets nothing", "motor_load.h", "total_us > elapsed_us ? total_us - elapsed_us : 0U", "total_us", None, "load_cases"),
+    ("a new session cools the motors", "controller.cpp", "const Motor_Load load = load_;", "const Motor_Load load{};", None, "audit_cases heat"),
+    ("a new object cools the motors", "pointing.cpp", "const Motor_Load load = controller_.load();", "const Motor_Load load{};", None, "audit_cases heat"),
+    ("arms with a lifeless encoder", "stabiliser.cpp", "guard_.lifeless(i) ||", "", None, "audit_cases stuck"),
+    ("arms with a joint beyond its stop", "stabiliser.cpp", "BEYOND = 114.0f", "BEYOND = 4096.0f", None, "audit_cases stuck"),
+    ("stored acceleration ignored", "pointing.cpp", "lesser(axis.accel_max_radss, config.accel_max_radss[i])", "config.accel_max_radss[i]", None, "audit_cases limits"),
+    ("stored acceleration ignored by a speed order", "stabiliser.cpp", "ramp(stick_yaw_, yaw_now, config_.accel_max_radss[YAW] * STICK_STEP)", "yaw_now", None, "audit_cases limits"),
+    ("a good reading clears a bad line", "sensor_guard.cpp", "counter ? static_cast<uint16_t>(counter - 1U) : uint16_t{0}", "0", None, "audit_cases jump"),
+    ("any joint at its limit hides a stopped encoder", "stabiliser.cpp", "|| speed[i] < SENT_RADS)", "|| true)", None, "control_cases frozen"),
+    ("kinds of bad readings counted apart", "sensor_guard.cpp", "encoder_bad_[i], bad || jump,", "encoder_bad_[i], bad,", None, "control_cases mixed"),
+    ("load of one voltage in four", "pointing.cpp", "controller_.applied(input.time_us, applied_v_);", "if (tick_ % 4U == 0) { controller_.applied(input.time_us, applied_v_); }", None, "control_cases heat"),
+    ("a probe ignores the load limit", "controller.h", "return load_.limit_v(axis, axis_[axis].monitor.undegraded_limit());", "return axis_[axis].monitor.undegraded_limit();", None, "control_cases probe"),
+    ("the last owner's heading survives a takeover", "pointing.cpp", "if (output.lease_source != owner && moving_)", "if (false)", None, "control_cases takeover"),
+    ("no supervision at 1 kHz", "stabiliser.cpp", "    if (tick_ % ticks_per_ms_ == ticks_per_ms_ - 1U) {", "    if (ticks_per_ms_ > 1 && tick_ % ticks_per_ms_ == ticks_per_ms_ - 1U) {", None, "control_cases one-khz"),
+    ("a locked heading keeps whole turns", "stabiliser.cpp", "                find_heading();\n", "", None, "control_cases turns"),
+    ("strong correction for 10 s after the start", "estimator.h", "SETTLE_MS = 1000", "SETTLE_MS = 10000", None, "control_cases bank"),
+    ("overload never stops", "controller.cpp", "load_.off() ? fault_bit(Fault::OVERLOAD) : 0U", "0U", None, "load_cases"),
+    ("overload skips the neutral pose", "pointing.cpp", "if (output.recentre) {", "if (false) {", None, "load_cases"),
+    ("still yaw is a stuck encoder", "sensor_guard.cpp", "if (follows && flight_ && stuck) {", "if (false) {", None, "review2/orbit"),
+    ("turned while held is a stuck encoder", "sensor_guard.cpp", "(resumed && flight_)", "false", None, "review2/start_moving"),
+    ("accelerometer's rest value fixed", "estimator.cpp", "reference_g_ = within(reference_g_ + gain", "reference_g_ = within(reference_g_ + 0.0f * gain", None, "estimator_cases"),
+    ("wrong horizon never believed wrong", "estimator.cpp", "belief_ += dt_s * (wrong - belief_);", "belief_ = 0.0f;", None, "estimator_cases"),
+    ("stop forgets LEVEL's target", "stabiliser.cpp", "(limited & axis_bit(PITCH))", "(state_ != Stabiliser_State::LEVEL && (limited & axis_bit(PITCH)))", None, "review2/hold_level"),
+    ("vibration pulls the horizon", "estimator.cpp", "stock_ || starting || mean_norm_ < 0.5f ? length", "true ? length", None, "estimator_cases"),
+    ("trials thrown against the stop", "monitor.cpp", "if (known_ && (at_limit ||", "if (false && (at_limit ||", None, "envelope 110518 1"),
+    ("known motor tried once", "monitor.cpp", "WRONG_MAX = 4", "WRONG_MAX = 1", None, "envelope 112188 1"),
+    ("a joint at its limit is a stuck encoder", "stabiliser.cpp", "motion.near_stop_axes |= limited_axes_ ? uint8_t{7} : uint8_t{0};", "", None, "envelope 73341 1"),
+    ("speed of a carried joint is a runaway", "controller.cpp", "if (!tolerated(now_us, i, rate > 0.0f)) {", "{", None, "regressions violent-knock"),
+    ("lost attitude recentres", "stabiliser.cpp", "resume_ = !config_.stock_heading;", "resume_ = false;", None, "attitude-loss"),
+    ("yaw during a pause lost", "stabiliser.cpp", "yaw_turned_ + yaw_step;", "yaw_step;", None, "review2/pause"),
+    ("refused command wins the queue", "pointing.cpp", "return command.source == held_.lease_source ||", "return true ||", None, "review2/queue"),
+    ("reversed motor called known at once", "monitor.cpp", "moved_rad_ >= KNOWN_TRAVEL_RAD && now_us - started_us_ >= KNOWN_US", "true", None, "review2/opposed 1 300"),
 )
 
 
@@ -129,20 +173,23 @@ def stabiliser(evidence):
         evidence.run([gxx, *flags, *objects, "-lm", "-o", out / name])
         return out / name
 
-    def link_review(name, mcu, target):
-        evidence.run(["env", f"MCU={mcu}", "sh", MCU / "review/build.sh", mcu / f"review/{name}.cpp", target])
+    def link_review(name, mcu, target, folder="review"):
+        evidence.run(["env", f"MCU={mcu}", "sh", MCU / "review/build.sh", mcu / f"{folder}/{name}.cpp", target])
         return target
 
-    def review(program):
+    def review(program, folder="review"):
         name, *options = program.split()
-        return evidence.run([link_review(name, MCU, out / f"review-{name}"), *options], check=False)
+        target = out / "-".join([folder, *program.split()])  # one each, since a program may run twice
+        return evidence.run([link_review(name, MCU, target, folder), *options], check=False)
 
     found = {path.name for path in (MCU / "review").iterdir() if path.is_file()}
     left_out = sorted(found - REVIEW_OTHERS - {f"{name}.cpp" for name in REVIEW_PROGRAMS})
+    left_out += sorted({path.stem for path in (MCU / "review2").glob("*.cpp")} - {program.split()[0] for program in REVIEW2})
     evidence.check("STAB-REVIEW", "every review program is run", not left_out, [], left_out)
 
     shared = ["-O2", "-fPIC", "-shared"]
     reviews = {program: workers.submit(review, program) for program in REVIEW}
+    reviews |= {f"second review, {program}": workers.submit(review, program, "review2") for program in REVIEW2}
     jobs = {mode: workers.submit(link, f"test-{mode}", flags, ["tests/test_stabiliser.cpp"])
             for mode, flags in build.HOST_MODES.items()}
     chain_jobs = {mode: workers.submit(link_chain, f"pointing-{mode}", flags, MCU) for mode, flags in build.HOST_MODES.items()}
@@ -163,6 +210,8 @@ def stabiliser(evidence):
         built = {}
         if case and case.split()[0] in REVIEW_PROGRAMS:
             return {"test": link_review(case.split()[0], copy, copy / "test")}
+        if case and case.startswith("review2/"):
+            return {"test": link_review(case.split()[0][8:], copy, copy / "test", "review2")}
         if case in POINTING_CASES:
             return {"test": link_chain(f"mutant-{index}", ["-O2"], copy, strict=False)}
         for kind, flags, source in (("library", shared, "stabiliser_abi.cpp"), ("test", ["-O2"], "test_stabiliser.cpp")):
@@ -179,6 +228,11 @@ def stabiliser(evidence):
             for mode in jobs for case in CASES}
     runs.update({(mode, case): workers.submit(lambda m, c: evidence.run([chain_jobs[m].result(), c], check=False, **SANITIZER), mode, case)
                  for mode in chain_jobs for case in POINTING_CASES})
+    for counts in NEUTRALS:
+        other = {"env": {**SANITIZER["env"], "GIMBAL_NEUTRAL": counts}}
+        for group, cases in ((jobs, CASES), (chain_jobs, POINTING_CASES)):
+            runs.update({(f"neutral {counts}", case): workers.submit(lambda j, c, o: evidence.run([j.result(), c], check=False, **o), group["optimized"], case, other)
+                         for case in cases})
     replay_ready = REPLAY_PYTHON.is_file() and (EVIDENCE / "claude-control/replay.py").is_file()
 
     def compare(library, scenario, *options):
@@ -229,7 +283,7 @@ def stabiliser(evidence):
         built = job.result()
         if case:
             words = case.split()
-            reviewed = words[0] in REVIEW_PROGRAMS
+            reviewed = words[0] in REVIEW_PROGRAMS or words[0].startswith("review2/")
             done = evidence.run([built["test"], *(words[1:] if reviewed else words)], check=False)
             evidence.check("STAB-NEGATIVE", f"{name} fails the {case} tests", done.returncode == 1 and ("FAIL" if reviewed else '"fail"') in done.stdout, 1, done.returncode)
     for name, job in mutant_runs.items():

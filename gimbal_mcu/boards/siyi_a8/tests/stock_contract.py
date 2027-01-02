@@ -102,6 +102,7 @@ def limit(rule, broken):
 
 def main():
     shared.KNOWN = set()
+    shared.MUTANTS["ANGLE"] = [(MOTOR, "Gimbal::commutate(count[i], ", "Gimbal::commutate((count[i] + 100) & 4095, ")]
     shared.MUTANTS.pop("CURRENT", None)  # its text is stock_contract's own now
     bad = shared.main()
     for rule, (_, edits) in LIMITS.items():

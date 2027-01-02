@@ -34,15 +34,16 @@
 //      controller sees the joint at its target again.
 //  15. A gyro word on its rail is ignored for 5 ms, then the attitude counts as lost. Stock
 //      obeys it, which kicks the joint at 100 deg/s or more.
-//  16. A knock that outruns the motor ends in the controller's OVERSPEED fault with the motors
+//  16. A knock that outruns the motor ends, on the bench, in the controller's OVERSPEED fault with the motors
 //      off. Stock drives on and recentres, possibly facing the other way.
 //  17. hold() gives up what a joint limit kept from being reached, so a stopped camera does
-//      not move when the vehicle turns away from that limit.
-//  18. Without the vehicle's attitude, a force that is not 1 g, or that points more than 3.7
-//      degrees from estimated down, is not taken for gravity while the vehicle accelerates.
-//      Stock accepts up to 5 % too much, which is a 17 degree turn or 0.3 g along a line, and
-//      tilts by 17 to 19 degrees. Here the gyro carries the horizon, which then drifts with the
-//      gyro's remaining bias. After 2 s attitude_degraded says so. A start during an
+//      not move when the vehicle turns away from that limit. The end of a yaw rate holds yaw only.
+//  18. Without the vehicle's attitude, gravity counts less the more the force looks like an
+//      acceleration: too strong, or to one side of estimated down. It never stops counting, and a
+//      side force that would add up to more than 80 m/s is a wrong horizon after all. Stock takes
+//      any force within 5 % of 1 g, which is a 17 degree turn or 0.3 g along a line, and tilts by
+//      17 to 19 degrees. What the accelerometer reads at rest is learned, so its scale does not
+//      matter. attitude_degraded tells when the horizon rests on the gyro. A start during an
 //      acceleration cannot be told from a tilt: it is used, but degraded until the force is 1 g.
 //  19. A vehicle heading older than 80 ms is carried on by the gyro. Stock joins it to newer
 //      joint angles, so that a heading link that comes and goes throws the camera.
@@ -50,6 +51,15 @@
 //      are faults.
 //  21. Yaw whose count stands still in LEVEL while the gyro says it turned 5 degrees is held by
 //      the gyro. Otherwise a joint with a dead encoder, let go by a hand, turns without end.
+//  22. An attitude that was lost and found again is resumed from the pose that was held, and the
+//      camera eases back to its target. Stock recentres.
+//  23. LEVEL waits at a joint limit as long as it takes. Stock recentres after 10 s at a stop.
+//  24. A joint is slowed before its limit and above 310 deg/s. Following turns at most
+//      150 deg/s. In CENTRE, a joint that the vehicle swings faster than 170 deg/s is braked.
+//  25. The derivative terms skip the step after a pause.
+//  26. CENTRE accepts 15 degrees from neutral after 3 s, since a vehicle may never stop rocking.
+//  27. A target brakes before its goal as gently as it started. Stock brakes up to 7 times harder.
+//      A commanded speed is reached at accel_max_radss, in stock within 0.1 s.
 #pragma once
 
 #include "estimator.h"
@@ -86,6 +96,8 @@ struct Stabiliser_Config {
     float joint_max_rad[AXIS_COUNT] = {0.4141748f, 0.7286410f, 2.8685445f};
     // Fastest a target may move, commanded or slewed. At most the stock speed, the default.
     float rate_max_rads[AXIS_COUNT] = {1.3089969f, 1.3089969f, 1.3089969f};
+    // How fast a target may gain speed, and brake before a goal. A stop acts at once.
+    float accel_max_radss[AXIS_COUNT] = {1.3089969f, 1.3089969f, 1.3089969f};
 };
 
 // A complete target. Roll and pitch are relative to the horizon.
@@ -115,6 +127,7 @@ struct Stabiliser_Output {
     Stabiliser_State state;
     Mount mount;
     Attitude_Status attitude_status;
+    uint8_t implausible_axes;      // no life from the encoder, or a joint well beyond its stop
     bool attitude_degraded;        // usable, but the horizon may be off
     Euler attitude;              // relative to the detected mounting
     float joint_rad[AXIS_COUNT];
@@ -148,7 +161,7 @@ public:
     // Forget any target motion still to come, including the smoothing of a rate.
     void stop();
     // stop(), and a target that waits beyond a joint limit becomes the pose reached there.
-    void hold();
+    void hold(uint8_t axes = ALL_AXES);  // only these give up a target that is out of reach
     bool pointed() const { return pointed_; }
     bool recentre() { return command_angle(0.0f, 0.0f); }
 
@@ -170,15 +183,18 @@ private:
     uint32_t supervise(const Stabiliser_Input &input);
 
     void shape_targets(const Stabiliser_Input &input);
+    void slew(float &target, float goal, float &speed, uint8_t axis);
     void slew_angles(Yaw_Mode mode);
     void slew_to_point(Yaw_Mode mode);
     float heading_goal() const;
     uint32_t pause_max_us() const { return config_.timing == Timing_Rule::FLIGHT ? FLIGHT_PAUSE_MAX_US : 10000U; }
+    void find_heading();
     void turn_back();
     float reachable(uint8_t axis, float target_rad, float feedback_rad);
     void hold_heading(float joint_yaw_rad);
     void read_attitude();
     void read_joints();
+    void soften_limits();
     void update_limits(const Stabiliser_Input &input);
 
     void angle_loops(Yaw_Mode mode);
@@ -187,6 +203,7 @@ private:
     void centre_loops();
     void rate_loops(const Camera_Trig &trig, uint8_t held_axes);
     void lose_attitude();
+    void resume();
 
     void run_stabilise(const Stabiliser_Input &input);
     void run_level(const Stabiliser_Input &input);
@@ -216,19 +233,21 @@ private:
     float limit_v_[AXIS_COUNT]{};
 
     float target_pitch_{}, target_yaw_{};
-    float target_roll_{}, goal_roll_{}, slew_roll_{};
+    float target_roll_{}, goal_roll_{}, slew_roll_{}, roll_rads_{};
     float goal_pitch_{}, goal_yaw_{}, goal_heading_{};
     float slew_pitch_{}, slew_yaw_{};
     float stick_pitch_{}, stick_yaw_{};
     Camera_Trig target_trig_{0.0f, 1.0f, 0.0f, 1.0f}, camera_trig_{0.0f, 1.0f, 0.0f, 1.0f};
     float yaw_reference_{}, yaw_feedback_{};
     float heading_{}, heading_offset_{};
-    float yaw_rate_{}, previous_yaw_{}, camera_yaw_{};
+    bool resume_{}, gap_{};
+    float last_joint_rad_[AXIS_COUNT]{}, joint_rads_[AXIS_COUNT]{}, excess_rads_[AXIS_COUNT]{};
+    float yaw_turned_{}, previous_yaw_{}, camera_yaw_{};
     float follow_lp_{}, turn_left_{};
     float centre_lp_[AXIS_COUNT]{}, centre_aim_[AXIS_COUNT]{}, centre_rads_{};
 
     uint64_t last_us_{}, last_estimate_us_{};
-    uint32_t tick_{}, state_ticks_{}, stall_ticks_{}, stop_ticks_{}, overload_ticks_{};
+    uint32_t tick_{}, state_ticks_{}, stall_ticks_{}, centre_ticks_{}, stop_ticks_{}, overload_ticks_{};
     uint32_t faults_{};
     uint16_t ticks_per_ms_{}, ticks_per_angle_{}, angle_tick_{};
     Yaw_Mode previous_mode_{Yaw_Mode::FOLLOW};

@@ -5,6 +5,7 @@
 
 #include "../../../drivers/recovery.h"
 #include "../../../drivers/byte_queue.h"
+#include "../../../drivers/encoder_guard.h"
 #include "../../../drivers/heater_control.h"
 #include "../../../drivers/supervisor.h"
 
@@ -137,8 +138,42 @@ static void queue_checks()
     }
 }
 
+// The joint moves at up to 45 rad/s with noise, and one bit of its count flips in several patterns.
+static void encoder_guard_checks()
+{
+    uint32_t seed = 1;
+    const auto random = [&seed] { return (seed = seed * 1103515245 + 12345) >> 16; };
+    for (int speed = -73; speed <= 73; speed += 73) {  // tenths of a count per sample
+        for (int bit = 5; bit < 12; bit++) {
+            for (int pattern = 0; pattern < 6; pattern++) {
+                Gimbal::Encoder_Guard guard;
+                int stopped = -1;
+                for (int i = 0; i < 6000 && stopped < 0; i++) {
+                    const int real = (40960 + 1100 + speed * i / 10 + static_cast<int>(random() % 3)) & 4095;
+                    const int k = i - 2000;
+                    const bool wrong = k >= 0 && (pattern == 0 ? k % 8 != 0 : pattern == 1 ? k % 2 == 0 : pattern == 2 ? k % 8 == 0
+                                                  : pattern == 3 ? random() % 4 == 0 : pattern == 4 ? k < 4 : k % 20 == 0);
+                    const uint16_t used = guard.check(static_cast<uint16_t>(wrong ? real ^ (1 << bit) : real), 1);
+                    const int off = ((used - real + 6144) & 4095) - 2048;
+                    if (!guard.good()) {
+                        stopped = k;
+                    } else {
+                        CHECK(off < 12 && off > -12);
+                    }
+                }
+                CHECK(pattern < 4 ? stopped >= 4 && stopped < 200 : stopped == -1);
+            }
+        }
+    }
+    Gimbal::Encoder_Guard late;  // a lost sample allows a longer step, and passing zero is none
+    CHECK(late.check(100, 1) == 100 && late.check(135, 2) == 135 && late.good());
+    Gimbal::Encoder_Guard zero;
+    CHECK(zero.check(4090, 1) == 4090 && zero.check(3, 1) == 3 && zero.good());
+}
+
 int main()
 {
+    encoder_guard_checks();
     heater_checks();
     supervisor_checks();
     recovery_checks();

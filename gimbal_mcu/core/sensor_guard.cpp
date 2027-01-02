@@ -19,6 +19,19 @@ bool lasted(uint16_t &counter, bool evidence, uint16_t limit)
     return counter >= limit;
 }
 
+// As lasted(), but good readings take away only what bad ones added.
+bool mostly(uint16_t &counter, bool evidence, uint16_t limit)
+{
+    if (!evidence) {
+        counter = counter ? static_cast<uint16_t>(counter - 1U) : uint16_t{0};
+        return false;
+    }
+    if (counter < limit) {
+        counter++;
+    }
+    return counter >= limit;
+}
+
 bool saturated(int16_t word)
 {
     return word >= 32700 || word <= -32700;
@@ -26,19 +39,20 @@ bool saturated(int16_t word)
 
 }  // namespace
 
-void Sensor_Guard::configure(uint32_t tick_hz)
+void Sensor_Guard::configure(uint32_t tick_hz, bool flight)
 {
     *this = Sensor_Guard{};
+    flight_ = flight;
     ticks_per_ms_ = static_cast<uint16_t>(tick_hz / 1000U);
 }
 
 void Sensor_Guard::reset()
 {
-    configure(ticks_per_ms_ * 1000U);
+    configure(ticks_per_ms_ * 1000U, flight_);
 }
 
 uint32_t Sensor_Guard::check_raw(bool imu_valid, const Imu_Raw &imu, const Encoder_Raw &encoder,
-                                 uint16_t count[AXIS_COUNT])
+                                 uint16_t count[AXIS_COUNT], uint32_t elapsed_us)
 {
     uint32_t faults = 0;
     const int16_t word[6] = {imu.accel[0], imu.accel[1], imu.accel[2], imu.gyro[0], imu.gyro[1], imu.gyro[2]};
@@ -53,7 +67,7 @@ uint32_t Sensor_Guard::check_raw(bool imu_valid, const Imu_Raw &imu, const Encod
     }
     has_imu_ = true;
     const bool dead = !imu_valid || (same && (word[0] == 0 || word[0] == -1));
-    if (lasted(dead_ticks_, dead, ticks_from_ms(READ_MS))) {
+    if (mostly(dead_ticks_, dead, ticks_from_ms(READ_MS))) {
         faults |= sensor_fault_bit(Sensor_Fault::IMU_READ);
     }
     if (lasted(frozen_ticks_, frozen, ticks_from_ms(IMU_FROZEN_MS)) || one_stuck) {
@@ -70,16 +84,19 @@ uint32_t Sensor_Guard::check_raw(bool imu_valid, const Imu_Raw &imu, const Encod
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         const uint16_t raw = encoder.count[i];
         const bool bad = !(encoder.valid_axes & axis_bit(i)) || raw >= ENCODER_COUNTS;
+        alive_[i] = alive_[i] || (!bad && raw != 0 && raw != ENCODER_COUNTS - 1U);
         bool jump = false;
-        if (!bad && has_count_[i]) {
+        if (!bad && has_count_[i] && !(flight_ && elapsed_us > GAP_US)) {
             const int32_t moved = static_cast<int32_t>((raw - last_count_[i] + 6144U) % ENCODER_COUNTS) - 2048;
-            jump = moved >= JUMP_COUNTS || moved <= -int32_t{JUMP_COUNTS};
+            jump = moved >= JUMP_COUNTS || moved <= -JUMP_COUNTS;
         }
-        if (lasted(encoder_bad_[i], bad, ticks_from_ms(READ_MS))) {
+        // Counts readings of no use for any reason. A good one now and then does not clear a line on
+        // which most are wrong.
+        if (mostly(encoder_bad_[i], bad || jump, ticks_from_ms(READ_MS))) {
             faults |= sensor_fault_bit(Sensor_Fault::ENCODER_READ);
         }
         // Keeps counting while the reading stays away from the last good one.
-        if (lasted(encoder_jump_[i], jump, ticks_from_ms(JUMP_MS))) {
+        if (mostly(encoder_jump_[i], jump, ticks_from_ms(JUMP_MS))) {
             faults |= sensor_fault_bit(Sensor_Fault::ENCODER_JUMP);
         }
         if (!bad && !jump) {
@@ -88,12 +105,27 @@ uint32_t Sensor_Guard::check_raw(bool imu_valid, const Imu_Raw &imu, const Encod
         }
         count[i] = last_count_[i];
     }
-    return faults;
+    return shut_off(faults);
+}
+
+// In flight only a dead or frozen sensor switches the motors off. Anything else makes the horizon
+// doubtful, and is over when the evidence is.
+uint32_t Sensor_Guard::shut_off(uint32_t faults)
+{
+    constexpr uint32_t DEAD = sensor_fault_bit(Sensor_Fault::IMU_READ) | sensor_fault_bit(Sensor_Fault::IMU_STUCK) |
+                              sensor_fault_bit(Sensor_Fault::ENCODER_READ) | sensor_fault_bit(Sensor_Fault::ENCODER_JUMP) |
+                              sensor_fault_bit(Sensor_Fault::ENCODER_STUCK);
+    if (!flight_) {
+        return faults;
+    }
+    doubt_ms_ = faults & ~DEAD ? DOUBT_MS : doubt_ms_;
+    return faults & DEAD;
 }
 
 uint32_t Sensor_Guard::check_motion(const Motion &m)
 {
     uint32_t faults = 0;
+    doubt_ms_ = doubt_ms_ ? static_cast<uint16_t>(doubt_ms_ - 1U) : uint16_t{0};
     const float gravity = norm(m.mean_accel_g);
     if (settle_ms_ < 200) {
         settle_ms_++;  // the accelerometer average is still filling
@@ -112,12 +144,15 @@ uint32_t Sensor_Guard::check_motion(const Motion &m)
     }
 
     bool mismatch = false;
-    if (m.aided && fabsf(gravity - 1.0f) < 0.05f) {
+    const float along = m.mean_accel_g.x * m.aid_gravity.x + m.mean_accel_g.y * m.aid_gravity.y + m.mean_accel_g.z * m.aid_gravity.z;
+    // Two signs: another direction, and less than 1 g along the vehicle's down. In a turn the
+    // force also leans away, but the part along down stays 1 g.
+    if (m.aided && fabsf(gravity - m.reference_g) < 0.05f && along < 0.96f * m.reference_g) {
         const float scale = 1.0f / gravity;
         const Vector3 error = {m.mean_accel_g.x * scale - m.aid_gravity.x,
                                m.mean_accel_g.y * scale - m.aid_gravity.y,
                                m.mean_accel_g.z * scale - m.aid_gravity.z};
-        mismatch = norm(error) > 0.35f;  // 20 degrees. A level turn at this load reaches 18.
+        mismatch = norm(error) > 0.35f;  // 20 degrees
     }
     if (lasted(mismatch_ms_, mismatch, MISMATCH_MS)) {
         faults |= sensor_fault_bit(Sensor_Fault::GRAVITY_MISMATCH);
@@ -128,6 +163,8 @@ uint32_t Sensor_Guard::check_motion(const Motion &m)
     constexpr float DRIVEN_RAD = 0.0523599f;
     // Positive voltage lowers every count. The roll joint angle is minus its count.
     constexpr float JOINT_PER_VOLT[AXIS_COUNT] = {1.0f, -1.0f, -1.0f};
+    const bool resumed = m.stabilising && !stabilising_;  // what the vehicle turned while the joints were held is no evidence
+    stabilising_ = m.stabilising;
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         Frozen &f = frozen_[i];
         const bool watched = (m.stabilising || m.centring) && !(m.near_stop_axes & axis_bit(i)) &&
@@ -137,8 +174,8 @@ uint32_t Sensor_Guard::check_motion(const Motion &m)
         if (renumbered && m.centring) {
             f.camera_rad = m.camera_rad[i];  // what the encoder loop drove so far still counts
         }
-        if (!watched || (renumbered && !m.centring) || m.count[i] != f.count) {
-            f = {m.count[i], 0, 0, m.camera_rad[i], m.camera_rad[i], 0.0f, m.yaw_target_rad};
+        if (!watched || (renumbered && !m.centring) || m.count[i] != f.count || (resumed && flight_)) {
+            f = {m.count[i], 0, 0, 0, m.camera_rad[i], m.camera_rad[i], 0.0f, m.yaw_target_rad};
             continue;
         }
         f.last_camera_rad = m.camera_rad[i];
@@ -153,12 +190,18 @@ uint32_t Sensor_Guard::check_motion(const Motion &m)
             // In follow the demand turns the camera with the vehicle while the joint rests. Not if
             // its target has moved since the count last did.
             const bool follows = i == YAW && m.following && fabsf(m.yaw_target_rad - f.yaw_target_rad) < 0.1f;
+            // In flight a commanded turn can match the vehicle's for a moment.
+            const bool chance = flight_ && i == YAW;
             stuck = follows ? turned > FOLLOWED_RAD && f.still_ms >= FOLLOW_STUCK_MS
-                            : turned > TURNED_RAD && f.still_ms >= STABILISE_STUCK_MS;
+                            : turned > (chance ? 1.4f : 1.0f) * TURNED_RAD && f.still_ms >= (chance ? 560U : STABILISE_STUCK_MS);
             // A joint that something holds looks the same. Judge it once the controller sees it at
             // its target again: then it was the count that stood still.
             if (m.held_axes & axis_bit(i)) {
                 stuck = false;
+            }
+            if (follows && flight_ && stuck) {
+                f.probe_ms++;
+                stuck = f.probe_ms >= PROBE_MS;
             }
         } else {
             const float direction = m.q_v[i] * JOINT_PER_VOLT[i];
@@ -175,7 +218,7 @@ uint32_t Sensor_Guard::check_motion(const Motion &m)
             faults |= sensor_fault_bit(Sensor_Fault::ENCODER_STUCK);
         }
     }
-    return faults;
+    return shut_off(faults);
 }
 
 }  // namespace Gimbal

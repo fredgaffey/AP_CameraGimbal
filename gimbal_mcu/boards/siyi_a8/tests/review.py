@@ -188,17 +188,14 @@ def svpwm(count, volts):
 def independent_commutation():
     """Registers per axis, phase order, direction and size, derived without stock code."""
     m = active()
-    m.next_tick = None
+    suite.drive_by_hand(m)
     registers = [(0x40000838, 0x4000083C, 0x40000840), (0x40000434, 0x40000438, 0x4000043C),
                  (0x40000038, 0x4000003C, 0x40000040)]
     worst = 0
     for demand in (-10.0, -5.0, -1.7, -0.05, 0.0, 0.3, 2.0, 4.9, 7.0):
-        for axis in range(3):
-            m.put("motor_bench_demand_v", demand if axis != 1 else -demand, axis)
         for count in range(0, 4096, 7):
             counts = (count, (count + 911) % 4096, (count + 3001) % 4096)
-            m.uc.mem_write(0x2000E008, struct.pack("<3H", *counts) + b"\1\1\1")
-            m.call("motor_tick", 0x2000E000, 1)
+            suite.commutate_once(m, counts, (demand, -demand, demand))
             for axis in range(3):
                 want = svpwm(counts[axis], demand if axis != 1 else -demand)
                 got = [m.r32(r) & 0xFFFF for r in registers[axis]]

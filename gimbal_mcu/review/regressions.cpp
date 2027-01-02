@@ -17,10 +17,19 @@ double fastest(const Rig &r) { return std::fmax(fabs(r.plant.rate[0]), std::fmax
 int main(int n, char **v)
 {
     wanted = n > 1 ? v[1] : nullptr;
-    if (want("violent-knock")) {  // stronger than the motor: it must let go, not chase
-        Rig r; r.fly(4); r.fly(3, order(Mode::ANGLE, 4, 0, 0, 0, -120 * D)); r.fly(.5, order(Mode::HOLD, 7, 4, 0, 0, 0));
+    if (want("violent-knock")) {  // stronger than the motor: on the bench it lets go, in flight it catches the joint
+        for (Timing_Rule rule : {Timing_Rule::BENCH, Timing_Rule::FLIGHT}) {
+        Rig r(false, rule); r.fly(rule == Timing_Rule::BENCH ? 4 : 10); r.fly(3, order(Mode::ANGLE, 4, 0, 0, 0, -120 * D)); r.fly(.5, order(Mode::HOLD, 7, 4, 0, 0, 0));
         r.plant.outside[2] = 650; r.run(.06); r.plant.outside[2] = 0; r.run(.02);
-        check("the controller stops the motors", r.out.enabled_axes == 0 && r.out.fault_bits & OVERSPEED, r.out.fault_bits);
+        if (rule == Timing_Rule::BENCH) { check("the controller stops the motors", r.out.enabled_axes == 0 && r.out.fault_bits & OVERSPEED, r.out.fault_bits); continue; }
+        r.fly(10, keep_alive()); check("in flight it holds the camera again, elevation error deg", r.out.state == State::ACTIVE && fabs(r.plant.elevation()) < 1 * D, r.plant.elevation() / D);
+        }
+    }
+    if (want("sensor-doubt")) for (Timing_Rule rule : {Timing_Rule::BENCH, Timing_Rule::FLIGHT}) {  // the accelerometer fades for 2 s
+        Rig r(false, rule); r.fly(4); r.tamper = [](Rig &x) { for (auto &a : x.in.imu.accel) a = int16_t(a / 5); }; r.fly(2, keep_alive()); const bool doubt = r.pointing.status().horizon_degraded;
+        if (rule == Timing_Rule::BENCH) { check("the bench stops the motors", r.out.fault_bits, r.out.fault_bits); continue; }
+        check("flight reports it and holds the horizon, deg", doubt && !r.out.fault_bits && fabs(r.plant.elevation()) < 1 * D, r.plant.elevation() / D);
+        r.tamper = nullptr; r.fly(40, keep_alive()); check("and is sure again when it is back", !r.pointing.status().horizon_degraded && !r.out.fault_bits, r.pointing.status().horizon_degraded);
     }
     if (want("knock-heading")) {  // a slower push that LEVEL has to catch, then back to the old heading
         for (double at : {-120., -50., 60.}) {

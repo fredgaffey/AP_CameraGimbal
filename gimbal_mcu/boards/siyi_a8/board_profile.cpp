@@ -1,6 +1,7 @@
 #include "board_profile.h"
 
 #include "core/units.h"
+#include "hardware/motor_load.h"
 #include "limits.h"
 #include "rules.h"
 
@@ -46,10 +47,7 @@ constexpr Axis_Protection protection()
     p.degraded_demand = REDUCED_V / OUTPUT_MAX_V;
     p.yield_error_rad = radians_from_deg(3.0f);
     p.recover_us = 200000;
-    // Stock's times under load.
-    p.held_max_us = STALL_US;
-    p.sustained_demand = SUSTAINED_V / OUTPUT_MAX_V;
-    p.sustained_us = SUSTAINED_OFF_US;
+    p.held_max_us = STALL_US;  // stock's
     return p;
 }
 
@@ -64,6 +62,7 @@ const Profile board_profile = {
     "siyi_a8", 2, true, 1000, 500, 1500, 5000, 5000000, 5000000,
     {A8_AXIS(-23.7f, 23.7f), A8_AXIS(-90.0f, 25.0f), A8_AXIS(-135.0f, 135.0f)},
     TIMING,
+    &MOTOR_LOAD,
 };
 
 // Stock's own joint angle loop, core/stabiliser.cpp CENTRE: V per rad, and V per rad/s after its

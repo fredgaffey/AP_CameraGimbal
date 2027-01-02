@@ -63,8 +63,18 @@ bool protection_valid(const Axis_Profile &axis, uint32_t period_max_us)
     return stall_set && fraction(p.opposed_demand) && positive(p.opposed_travel_rad) &&
            fraction(p.opposed_slowing) && positive(p.mismatch_rad) && p.mismatch_us > period_max_us &&
            positive(p.probe_speed_rads) && p.probe_settle_us > 0 && p.probe_us > p.probe_settle_us && fraction(p.degraded_demand) &&
-           fraction(p.sustained_demand) && p.sustained_us > p.stall_us &&
+           (axis.drive == Drive_Kind::VOLTAGE ? p.sustained_demand == 0.0f && p.sustained_us == 0
+                                              : fraction(p.sustained_demand) && p.sustained_us > p.stall_us) &&
            (startup_set || startup_unset(p));
+}
+
+bool load_valid(const Motor_Load_Rules *rules)
+{
+    const auto valid = [](const Motor_Load_Limits &l) {
+        return l.recentre_us > 0 && l.off_us > l.recentre_us;
+    };
+    return rules && positive(rules->hot_v) && positive(rules->reduced_v) &&
+           rules->strong_v > rules->reduced_v && valid(rules->bench) && valid(rules->flight);
 }
 
 bool unused(const Axis_Profile &axis, const Axis_Gains &gains)
@@ -159,7 +169,8 @@ Config_Error validate_config(const Profile &profile, const Gain_Set &gains,
         if (!limits_valid(axis)) {
             return Config_Error::AXIS_LIMITS;
         }
-        if (!protection_valid(axis, profile.period_max_us)) {
+        if (!protection_valid(axis, profile.period_max_us) ||
+            (axis.drive == Drive_Kind::VOLTAGE && !load_valid(profile.motor_load))) {
             return Config_Error::PROTECTION;
         }
         if (!gains_valid(gains.axis[i], axis.drive)) {

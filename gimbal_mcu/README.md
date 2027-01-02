@@ -64,17 +64,23 @@ A case that this machine cannot run is reported as skipped, with the reason. Aft
 
 ## Known problems
 
-Independent audits found these. Fixes are being written or are on the named branch, and are not in this one yet.
+Independent reviews found these. All are reproduced, and fixes are being written.
 
-* A corrupted encoder reading can reverse a motor's torque for as long as it lasts.
-* Arming again clears the motor load timers. A roll encoder stuck at zero does not prevent arming. The stored
-  acceleration limits have no effect. Fixed on `gimbal-mcu-stab`, where a board must also supply its load rules.
-* The camera asks the autopilot for its attitude at 10 Hz. The stabiliser needs more than 16 Hz, so it refuses
-  earth-frame targets, without telling the pilot.
-* Mounted upside down, the angles in SIYI message 0x0D make ArduPilot report a wrong camera direction.
-* Looking straight down, the camera software loses the yaw angle.
-* The A8 test `independent-commutation` fails. It asks for more than 5 V for longer than the overload rule and the
-  debugger's limits now allow. The test has to change.
+A8 board (`gimbal-mcu-audit-storage`)
+
+* An impossible heater setting gives full heat. The heater is off in the default build.
+* A newer settings record with values out of range replaces a valid older one.
+* Every 12.4 days, one lost sensor reading at the counter's rollover does not stop the motors.
+* A user trim that takes the accelerometer scale out of range prevents the start.
+
+Links
+
+* Mounted upside down and controlled over SIYI's protocol, ArduPilot points the camera wrongly. Use MAVLink there.
+
+Simulation (`gimbal-mcu-audit-sim`)
+
+* The model is wrong at joint stops and in a motor's first milliseconds, and the random gimbals have impossible
+  inertias. Comparisons with stock need to be repeated after the fix.
 
 ## Not known without hardware
 
@@ -125,6 +131,15 @@ joint lags behind it.
 Arming needs `Sample::calibrated_axes` for every fitted joint. Without it the controller
 waits in CHECKS and names the joints in `Output::uncalibrated_axes`.
 
+`Pointing` also refuses to arm, and names the joint in `Pointing_Status::implausible_axes`, when
+
+* an encoder has read only 0 or only 4095 since power-up. A camera that really rests there arms after a small push by hand;
+* a joint lies more than 10 degrees beyond the stop that stock assumes (roll 25, pitch -131 and 44, yaw 166 degrees).
+  A limp camera on its stops is inside that, so it starts, and comes in slowly.
+
+The profile's `rate_max_rads` and `accel_max_radss` bound every commanded move of a target: angles, speeds
+and the neutral pose. A stop acts at once. Following the vehicle and levelling are not commands.
+
 A joint that is held or kept far from its target is degraded, not faulted. It keeps trying
 at reduced demand, with its setpoint close to the joint, and goes back at normal speed once
 it is free. No new arm is needed. `Output::degraded_axes` and `degraded_reason` report it.
@@ -138,7 +153,7 @@ What the stabiliser promises without the vehicle's attitude, and what it cannot 
 
 | Run | Camera here | Stock |
 | --- | --- | --- |
-| 120 s turn at 17 degrees of bank | 0.9 degrees off, degraded after 2 s | 19 degrees off, reported good |
+| 120 s turn at 17 degrees of bank | 0.2 degrees off, degraded after 2 s | 19 degrees off, reported good |
 | 90 s turn at 45 degrees of bank, 0.3 deg/s gyro bias | 27 degrees off, degraded, right 3 s later | 27 degrees off, 3.6 degrees 3 s later |
 | 10 s at 0.3 g along a line | 0.16 degrees off, 0.02 with the vehicle's attitude | 9.5 degrees off |
 | Power-up during 0.3 g | 17 degrees off, degraded until the force is 1 g | 17 degrees off, reported good |
@@ -148,9 +163,41 @@ accelerometer alone cannot tell acceleration from tilt. Send the vehicle's attit
 A degraded horizon sets health `DEGRADED` in `6B/60` and `MAV_STATE_CRITICAL` in the heartbeat.
 
 `Profile::timing` decides what a late tick means, and a board's watchdogs should follow it.
-`BENCH`, the default, makes each one a fault. `FLIGHT` counts up to 5 ms, turns the drives off after
+`BENCH`, the default, makes each one a fault. `FLIGHT` counts up to 5 ms, lowers the drives after
 a longer pause until ticks were good for 20 ms, and faults beyond 50 ms or when more than 100 ms were
 lost to pauses. Lost time is forgiven at 1 % of real time.
+
+### Protections
+
+Stock's, with its values:
+
+* at most 5 V on a motor while it stabilises, and 2 V while it levels or centres;
+* above 4.5 V on one axis, or 10 V in all, for 0.25 s: 2 V;
+* 60 s without settling, or 10 s at a joint's stop: neutral pose at 2 V. Not while we wait at a limit for the vehicle to turn back;
+* sustained load, by [motor_load.h](core/motor_load.h): neutral pose after 114 s above 1.9 V, motors off after 174 s.
+  `BENCH` halves these to 57 s and 87 s, and above 3 V for 10 s it lowers that drive to 2 V until the load is gone.
+  The time belongs to the motor: arming, faults and a new init do not clear it, only rest does, as long as the load was.
+  `Pointing::motor_load()` and `restore_motor_load()` let a board keep it over a warm reset. After a power-up
+  a motor counts as half way to its neutral pose.
+  The numbers belong to the board ([motor_load.h](boards/siyi_a8/hardware/motor_load.h)). It is the only such rule.
+
+Ours, for clear faults that stock misses. In `FLIGHT` nothing else switches the motors off:
+
+* a dead or frozen IMU or encoder, an encoder whose count jumps, and a driver fault;
+* a joint without calibration;
+* a motor that runs the wrong way. Travel and speed limits only count here, until a motor has followed its demand;
+* a control loop or a sample that stops for more than 50 ms.
+
+In `FLIGHT` an uncertain horizon is only reported. `BENCH` also stops for travel, speed, a saturated
+or implausible IMU, gravity that disagrees with the vehicle, and any late tick.
+
+A load above about 1.1 V in the first 10 s can look like a motor that runs the wrong way, since the
+first drive is limited to 1.5 V. Balance the camera before the first start.
+
+A board must let the voltages fade when the control loop stops. The last voltage otherwise stays on
+during a pause, and throws a light joint.
+
+A camera whose attitude was lost stays where it is, and eases back to its target when the attitude returns.
 
 Know the limits. The bounds in [test_protection.py](tests/test_protection.py) hold for the
 synthetic loads and gains, and count motion before inhibit only. A free joint coasts on.
@@ -203,6 +250,17 @@ capture. Regenerate them with `tests/make_protocol_vectors.py`.
   `6B/63` releases the motors whoever is in control: call `take_disarm()` before each controller step.
 - SDK `08` uses the native preset numbers. Lock and follow can be selected once stabilised. Joint
   control always answers FPV. Replies state the mode in use.
+- Upside down, use ArduPilot's MAVLink mount (`MNT1_TYPE 6`), not its SIYI one (`MNT1_TYPE 8`). Two faults:
+  - Open: in SITL, targets relative to the nose end 90 to 160 degrees from where they were asked. Targets
+    relative to north arrive. The cause is not known, and may be in our links. The case
+    `siyi-inverted` of `tests/test_ardupilot_gimbal_mcu.py` fails because of it.
+  - ArduPilot publishes a wrong direction. Its `send_target_angles()` turns our `0D` reply over for an
+    upside-down gimbal, and its `get_attitude_quaternion()` does not. Stock firmware's `0D` code knows no
+    mounting either, so we keep the reply.
+- A fixed heading needs the vehicle's attitude at 16 Hz or more. The camera asks the autopilot for 50 Hz on our
+  link, unless at least 40 Hz arrive already. Below 16 Hz the target is refused, and the pilot gets a message.
+- Travel is told as the sender sees it: pitch -90 to +25 degrees, or -25 to +90 upside down. A target beyond it
+  goes to the end, with a limit flag in `GIMBAL_DEVICE_ATTITUDE_STATUS` and a message to the pilot.
 - MAVLink stays silent for 3 s after the first autopilot heartbeat, to hear other vehicles. An autopilot
   that addresses this gimbal wins over one that does not. Only that autopilot (component 1) may steer.
   Where several vehicles are in radio range, configure the system ID.

@@ -215,6 +215,7 @@ void motor_off();           // any context. Counts as a trip if they were driven
 bool motor_hold(bool pause);  // main loop. Nothing is driven from a true answer to motor_release(),
                               // for flash writes. Driven motors refuse, or with pause they wait
 void motor_release();
+uint32_t motor_encoder_jumps();  // impossible steps of an encoder since power-up
 void motor_disarm();          // off until the power is cycled. Main loop only
 void motor_permit();          // bench: lets a later request end that. Main loop only
 bool motor_reduced();         // to stock's 2 V, after too much current for too long

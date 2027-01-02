@@ -11,6 +11,8 @@ namespace Gimbal {
 // Everything that a new arm forgets.
 struct Axis_Monitor_State {
     float demand_{};         // signed, drive unit
+    float probe_demand_{};
+    float opposed_entry_rads_{};
     float opposed_from_rad_{};
     float opposed_speed_rads_{};
     float farthest_rad_{};
@@ -26,8 +28,11 @@ struct Axis_Monitor_State {
     uint64_t tracking_since_us_{};
     uint64_t recover_since_us_{};
     uint64_t limit_test_us_{};
+    uint64_t pressed_since_us_{};
+    uint64_t wrong_us_{};     // when the last of them ended
     uint64_t mismatch_since_us_{};
     uint64_t previous_us_{};
+    uint64_t gap_us_{};      // when a pause ended, 0 once its readings have settled
     uint64_t hold_since_us_{};
     uint64_t held_us_{};
     uint64_t sustained_us_{};
@@ -38,12 +43,21 @@ struct Axis_Monitor_State {
     bool probing_{};
     bool probe_settled_{};
     bool fast_{};
+    bool gentle_{};
+    bool limit_tested_{};
+    uint8_t wrong_{};  // trials in a row that a known motor failed
+    bool pressed_{};
+    bool full_probe_{};  // the joint gains speed and may run away: stop it with all there is
     bool proven_{true};
+    bool known_{};  // moved a lot since arming without running away, so the wiring is right
+    float moved_rad_{}, moved_from_rad_{};
+    uint64_t started_us_{};
 };
 
 class Axis_Monitor : private Axis_Monitor_State {
 public:
-    void configure(const Axis_Profile &axis);
+    // In flight a probe is no stronger than what it questions. Full demand would throw a healthy joint.
+    void configure(const Axis_Profile &axis, bool flight = false);
     // Begin a new arm. Nothing from an earlier one is kept.
     void start(uint64_t now_us, uint64_t sample_us, float angle_rad);
     // Judge the newest sample against the demand applied since the previous tick.
@@ -51,23 +65,29 @@ public:
     // In the drive's unit, reduced while unproven or degraded.
     float demand_limit() const;
     // Turn a control demand into the one to apply. A test replaces it with its own.
-    void shape(Axis_Output &demand);
+    // cap: what the motor may get, whatever asks for it.
+    void shape(Axis_Output &demand, float cap);
+    float demand() const { return demand_; }  // what the drive does now
     bool probing() const { return probing_; }
     bool testing() const { return probing_ || limit_test_us_; }
-    // The drive is off for now, so the last demand moved nothing.
-    void idle() { demand_ = 0.0f; probing_ = false; }
+    // Nobody watched for a while, so what was suspected before says nothing now.
+    void interrupt() { probing_ = false; opposed_direction_ = 0; }
+    // Reduced demand for now, except to brake.
+    void set_gentle(bool gentle) { gentle_ = gentle; }
     // Another axis starts a probe. Take part if this joint moves against its demand too, as
     // it does when two motors are swapped and each joint answers to the other's demand.
     void join_probe(uint64_t now_us, float angle_rad, float rate_rads);
 
     bool proven() const { return proven_; }
+    bool known() const { return known_; }
     Degraded degraded() const { return degraded_; }
     const Axis_Protection &limits() const { return limits_; }
+
+    float undegraded_limit() const;
 
 private:
     float joint_demand(const Axis_Output &demand) const;
     bool effort() const { return full_limit_ > 0.0f; }
-    float undegraded_limit() const;
     bool opposed(uint64_t now_us, float angle_rad, float rate_rads);
     bool probe(uint64_t now_us, float angle_rad, float speed_rads);
     void begin_probe(uint64_t now_us, float angle_rad);
@@ -84,6 +104,7 @@ private:
     float rate_max_rads_{};
     float low_rad_{};        // at or beyond these the joint may rest on a stop
     float high_rad_{};
+    bool flight_{};
     bool has_rate_{};
     bool continuous_{};
 };

@@ -1,5 +1,7 @@
-"""What a debugger's fixed demand may do. suite.py runs these cases."""
-import struct
+"""What a debugger's fixed demand may do, and what wrong encoder counts may do. suite.py runs these cases."""
+import math
+
+from trials import forked
 
 S = None  # the running suite, set by it
 FIXED = 1
@@ -73,6 +75,8 @@ def fixed_limits():
         need(9.9 < took < 10.1 and m.get("motor_trip_reasons") & EXPIRED, f"{took} s")
         refused_at = m.get("fixed_ticks")
         need(refused_at > 39000, "no count")
+        m.put("motor_bench_request", 0)
+        m.run(0.05)
         granted(m, 1.0)  # a little rest gives a little time
         m.run(0.2, until=lambda x: x.motors() != "driven")
         need(m.motors() != "driven", "a second request starts the time again")
@@ -128,4 +132,74 @@ def fixed_limits():
         ("encoders gone", fault(no_encoders)), ("no supply readings", adc)])
 
 
-CASES = {"fixed-limits": fixed_limits}
+def torque_angle(compares, count):
+    """Degrees between the field that the phases make and the one for the true count, or None without voltage."""
+    a, b, c = (600 - x for x in compares)
+    alpha, beta = (2 * a - b - c) / 3, (b - c) / math.sqrt(3)
+    if math.hypot(alpha, beta) < 20:
+        return None
+    rotor = (4095 - count) * 4 % 4096 * 2 * math.pi / 4096
+    q = -alpha * math.sin(rotor) + beta * math.cos(rotor)
+    d = alpha * math.cos(rotor) + beta * math.sin(rotor)
+    return math.degrees(math.atan2(d, q))
+
+
+PATTERNS = {"seven of eight": lambda i: i % 8 != 0, "every second": lambda i: i % 2 == 1, "one of eight": lambda i: i % 8 == 1,
+            "stays": lambda i: True, "bursts of four": lambda i: i % 40 < 4}
+
+
+def rare(i):
+    return i % 40 == 1
+
+
+def encoder_jumps():
+    """A count that no joint can reach never turns the field, and too many of them stop the motor, also with good ones in
+    between. Each bit, pattern and axis, with joints at rest and up to 45 rad/s, under a demand of the controller."""
+    def trial(axis, bit, speed, wrong, stops_ms):
+        def run(m):
+            true = float(m.encoders[axis])
+            worst, used, samples = [0.0], [], [0]
+            volts = [0.5, 0.5, 0.5]
+            volts[axis] = 2.0
+
+            def sense(x):
+                nonlocal true
+                if used and x.motors() == "driven":  # what the last update made of the last sample
+                    off = torque_angle([x.r32(a) & 0xFFFF for a in S.COMPARES[3 * axis:3 * axis + 3]], used[-1])
+                    worst[0] = max(worst[0], abs(off or 0.0))
+                samples[0] += 1
+                true += speed * min(samples[0], 400) / 400
+                real = int(true) % 4096
+                used.append(real)
+                i = samples[0] - 600
+                x.encoders[axis] = real ^ (1 << bit) if i >= 0 and wrong(i) else real
+            S.drive(m, *volts)
+            need(m.run(0.05) is None and m.motors() == "driven", f"no drive: {m.motors()}")
+            m.sense = sense
+            need(m.run(0.149) is None and m.motors() == "driven",
+                 f"stopped without a wrong count, trips {m.get('motor_trip_reasons'):#x}")
+            began = m.time
+            m.run(0.1, until=lambda x: x.motors() != "driven")
+            took = (m.time - began) / 1000
+            need(worst[0] < 12, f"the field was {worst[0]:.0f} degrees off")
+            if stops_ms is None:
+                need(m.motors() == "driven", f"stopped after {took:.1f} ms, trips {m.get('motor_trip_reasons'):#x}")
+            else:
+                need(m.motors() == "off" and took < stops_ms, f"{m.motors()} after {took:.1f} ms")
+                need(m.get("motor_trip_reasons") & 8, f"trips {m.get('motor_trip_reasons'):#x}")
+                m.run(0.1, until=lambda x: need(x.motors() != "driven", "driven again"))
+        return run
+    trials = []
+    for bit in (5, 8, 9, 10):  # test_drivers.cpp tries all of them with every speed
+        for k, (name, wrong) in enumerate(PATTERNS.items()):
+            speed = (0, 1.7, -7.3)[(bit + k) % 3]
+            trials.append((f"bit {bit}, {name}, {speed} counts", trial(k % 3, bit, speed, wrong, 40)))
+    for axis, speed in enumerate((0, 7.3, -7.3)):
+        trials.append((f"rare, {speed} counts", trial(axis, 9, speed, rare, None)))
+    found = forked(ready(S.whole_path.records()), trials)
+    bad = {k: v for k, v in found.items() if v}
+    need(not bad, f"{len(bad)} of {len(found)}: {bad}")
+    return f"{len(found)} patterns"
+
+
+CASES = {"fixed-limits": fixed_limits, "encoder-jumps": encoder_jumps}

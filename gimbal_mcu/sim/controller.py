@@ -48,7 +48,8 @@ class Output(ct.Structure):
                 ("stop_reason", ct.c_uint8), ("command_result", ct.c_uint8), ("lease_source", ct.c_uint8),
                 ("saturated_axes", ct.c_uint8), ("setpoint_rad", Vector), ("setpoint_rads", Vector), ("unproven_axes", ct.c_uint8), ("degraded_axes", ct.c_uint8),
                 ("degraded_reason", ct.c_uint8 * 3), ("uncalibrated_axes", ct.c_uint8),
-                ("drive_fault_time_us", ct.c_uint64), ("probing", ct.c_bool)]
+                ("drive_fault_time_us", ct.c_uint64), ("probing", ct.c_bool),
+                ("recentre", ct.c_bool)]
 
 
 library = ct.CDLL(str(LIBRARY))
