@@ -840,6 +840,12 @@ gimbal-mcu-sd-test:
 
 # A8 USB install tool, against the original loader and stock applications in Unicorn 2.
 # Exits nonzero while anything in gimbal_mcu/tests/updater_gate.py was not run.
+# The USB page, without hardware. The second needs Playwright.
+.PHONY: gimbal-mcu-ui-test
+gimbal-mcu-ui-test:
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/tools/test_a8_ui.py
+	GIMBAL_MCU_PYTHON=$(GIMBAL_MCU_PYTHON) python3 -B gimbal_mcu/tools/test_a8_ui_page.py
+
 .PHONY: gimbal-mcu-updater-test
 gimbal-mcu-updater-test:
 	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/tests/updater_gate.py

@@ -42,6 +42,7 @@ Run from the repository root, with `make -f tools/dev.mk TARGET`. Tests and imag
 | `gimbal-mcu-flash-writer`, `-flash-writer-test`, `-swd-flash-test` | The program in RAM that writes flash pages, and its PC tool | Unicorn. The tool's test needs the stock image |
 | `gimbal-mcu-port-test` | The A8 image in an emulator, its motor output against stock, and broken versions | Unicorn, stock image, MuJoCo |
 | `gimbal-mcu-usbdev-test` | USB and the boot guard with the original loader | Unicorn, stock image |
+| `gimbal-mcu-ui-test` | The USB control page, its server and who is refused | Unicorn, stock image, MuJoCo, Playwright |
 | `gimbal-mcu-updater-test`, `gimbal-mcu-install-test` | The installer, with cable pulls and power cuts | Unicorn, stock image |
 | `gimbal-mcu-renode-test`, `gimbal-mcu-renode-plant-test` | The controller on an emulated Cortex-M | Renode |
 
@@ -71,6 +72,26 @@ A case that this machine cannot run is reported as skipped, with the reason. Aft
   place at a time and lists the changes that no host test notices. The same `--seed` gives the same changes.
   `--list` shows them, and `--only IDS.json` repeats some.
 * Exit status 2 with `BLOCKED` means that a part can only be tested on hardware. It is not a pass.
+
+## Control page over USB
+
+**Never run on hardware.** `gimbal_mcu/tools/a8_ui.py` shows what our firmware does, in the browser. It needs only
+Python. It serves one page on this computer, which needs no network.
+
+```sh
+python3 gimbal_mcu/tools/a8_ui.py --simulate     # a simulated gimbal. No hardware is touched
+python3 gimbal_mcu/tools/a8_ui.py                # the gimbal on USB. --port PATH if there are several
+python3 gimbal_mcu/tools/a8_ui.py status         # also watch and record: the same as JSON
+```
+
+- It first asks what runs. SIYI's firmware gets only the version question, then the page refuses to go on. The
+  same holds for anything that does not say that it is ours.
+- So far it only reads. Control over USB, and the angles of the camera, need requests that the firmware does not have yet.
+- Missing or old readings are shown as such, never as a number.
+- Recordings go to `~/a8-recordings`, one JSON object per line. They hold data of one unit: keep them private.
+- `--simulate` runs the built image in the emulator, so it needs what `gimbal-mcu-port-test` needs. It runs at about
+  1/20 of real time, and the page says how fast. `--simulate motors` runs the image that may drive its motors.
+- One program at a time can use the port. Close the page's program before you use the commands.
 
 ## Known problems
 

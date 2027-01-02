@@ -70,12 +70,14 @@ COMMANDS = {
     **{f"host/swd-flash-{part}": (f"{MAKE}gimbal-mcu-swd-flash-test SWD_FLASH_PARTS={part}", ("arm", "unicorn", "stock")) for part in ("refusals", "work")},
     **{f"host/swd-flash-cuts-{i}": (f"{MAKE}gimbal-mcu-swd-flash-test SWD_FLASH_PARTS=cuts SWD_FLASH_CUTS={i}of8", ("arm", "unicorn", "stock")) for i in range(1, 9)},
     "updater/simulation": (MAKE + "gimbal-mcu-usb-test", ()),
+    "host/usb-page": ("$GIMBAL_MCU_PYTHON -B gimbal_mcu/tools/test_a8_ui.py", ("unicorn", "stock")),
     "updater/sd": (MAKE + "gimbal-mcu-sd-test", ("unicorn", "stock")),
     **{f"updater/updater-{i}": (f"UPDATER_PART={i}of5 {MAKE}gimbal-mcu-updater-test", ("unicorn", "stock")) for i in range(1, 6)},
     "updater/install": (MAKE + "gimbal-mcu-bench-package && " + MAKE + "gimbal-mcu-install-test", ("arm", "unicorn", "stock")),
     "renode/controller": (MAKE + "gimbal-mcu-renode-test", ("arm", "renode")),
     "renode/plant": (MAKE + "gimbal-mcu-renode-plant-test", ("arm", "renode")),
     "web/camera-link": ("make -C camera_app gimbal-mcu-link-test", ()),
+    "web/usb-page": ("python3 -B gimbal_mcu/tools/test_a8_ui_page.py", ("web", "arm", "unicorn", "stock", "mujoco")),
     "web/page": (MAKE + "gimbal-mcu-web-test", ("web",)),
 }
 STABILISER = "python3 -B -m gimbal_mcu.tests.run_stabiliser "    # its units are the cases "stabiliser/..."
