@@ -359,6 +359,8 @@ def copy_tree(target):
     shutil.copytree(ROOT / "gimbal_mcu", target / "gimbal_mcu", ignore=ignore)
     for folder in ("include", "sitl", "camera_app/include"):
         shutil.copytree(ROOT / folder, target / folder, ignore=shutil.ignore_patterns("__pycache__"))
+    (target / "tools").mkdir()
+    shutil.copy(ROOT / "tools/export_targets.py", target / "tools")
     # The closed-loop tests also load the reference PID on its own.
     library = target / "build/gimbal_mcu/axis_pid.so"
     library.parent.mkdir(parents=True)
