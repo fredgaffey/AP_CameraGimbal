@@ -512,6 +512,7 @@ def service_faults():
         need(0.15e6 < x.time - began < 0.25e6 and x.get("motor_trip_reasons") == 16, "inhibit timing")
         need(x.run(2.5) is None and x.call("adc_health") == FAILED and WARM not in x.marks(), "reset")
     each_forked(active("flight"), [("ADC dead", adc_dead)])
+    whole_path.drives_without_readings()
     return same_flight({
         "ADC hangs once": (adc_pause, readings, 1.3),
         "heater over temperature": (lambda x: setattr(x, "temperature", 75.0),
@@ -1434,20 +1435,42 @@ def motor_trips():
         c = [x.r32(a) & 0xFFFF for a in COMPARES]
         return max(max(c[i:i + 3]) - min(c[i:i + 3]) for i in (0, 3, 6))
 
+    def peak(volts, share):
+        """Stock: 0.25 s above 4.5 V on an axis, or 10 V in all, is followed by at most 2 V."""
+        def run(x):
+            x.put("motor_bench_deadline", x.get("ticks") + 400000)
+            for axis, v in enumerate(volts):
+                x.put("motor_bench_demand_v", v, axis)
+            x.run(0.23)
+            full = spread(x)
+            x.run(0.03)
+            need(x.motors() == "driven" and abs(spread(x) / full - share) < 0.02, f"{spread(x)} of {full}")
+            x.run(0.3)
+            need(abs(spread(x) / full - share) < 0.02, "came back")
+            for axis in range(3):
+                x.put("motor_bench_demand_v", 1.0, axis)
+            x.run(0.01)
+            x.put("motor_bench_demand_v", volts[0], 0)
+            x.run(0.05)
+            need(spread(x) == full, "not free again")
+        return run
+
     def current(code, limited):
         """Stock: 10 s in 30 s at the limit reduce every axis to 2 V, and nothing goes off."""
         def run(x):
             x.put("motor_bench_deadline", x.get("ticks") + 400000)
             for axis in range(3):
-                x.put("motor_bench_demand_v", 4.0, axis)
+                x.put("motor_bench_demand_v", 3.0, axis)
             x.run(0.05)
             full = spread(x)
             adc(1, 7, code)(x)
-            x.run(9.9)
+            x.put("current_hits", 9000)  # the whole 10 s run in stock_contract.py
+            x.put("current_checks", 9000)
+            x.run(0.95)
             need(x.motors() == "driven" and spread(x) == full, f"reduced too early, {spread(x)} of {full}")
-            x.run(0.3)
+            x.run(0.1)
             need(x.motors() == "driven" and x.reset_cause is None, x.motors())
-            need(abs(spread(x) / full - (0.5 if limited else 1)) < 0.02, f"{spread(x)} of {full}")
+            need(abs(spread(x) / full - (2 / 3 if limited else 1)) < 0.02, f"{spread(x)} of {full}")
             if limited:
                 need(x.status()[0] == 2, "not reported")
                 adc(1, 7, 0x800)(x)
@@ -1462,6 +1485,8 @@ def motor_trips():
         ("supply zero", trip(16, adc(2, 13, 0), adc(2, 13, 1400))),
         ("supply saturated", trip(16, adc(2, 13, 4095), adc(2, 13, 1400))),
         ("supply readings stop", trip(16, lambda x: setattr(x, "adc_hang", True))),
+        ("one axis above 4.5 V", peak((4.6, 0, 0), 2 / 4.6)), ("sum above 10 V", peak((3.5, 3.4, 3.2), 2 / 3.5)),
+        ("just below both", peak((4.4, 3.0, 2.5), 1)),
         ("current", current(2823, True)), ("current below the limit", current(2822, False)),
         ("encoder line low", trip(8, encoders([0, 0, 0]), encoders(good))),
         ("encoder line high", trip(8, encoders(None), encoders(good))),
@@ -1640,7 +1665,8 @@ MUTANTS = {
                               "now_us - changed_us_ <= limits_.unchanged_us", "true"),
     "limit-raised": ("stock-limits", "locked", B + "limits.h", "OUTPUT_MAX_V = 5.0f", "OUTPUT_MAX_V = 5.04f"),
     "flight-times-halved": ("stock-limits", "locked", B + "limits.h", "Timing_Rule::BENCH ? 2 : 1", "Timing_Rule::BENCH ? 2 : 2"),
-    "start-demand-raised": ("stock-limits", "locked", B + "board_profile.cpp", "FIRST_DEMAND = START_V / OUTPUT_MAX_V", "FIRST_DEMAND = 0.5f"),
+    "start-demand-raised": ("stock-limits", "locked", B + "board_profile.cpp", "startup_demand = START_V / OUTPUT_MAX_V", "startup_demand = 0.5f"),
+    "peak-not-limited": ("motor-trips", "unlocked", B + "motor.cpp", "peak_ticks >= Stock::PEAK_TICKS", "peak_ticks >= 1100"),
     "current-not-limited": ("motor-trips", "unlocked", B + "motor.cpp", "current_limited = true;", "current_limited = false;"),
     "no-supply-check": ("motor-trips", "unlocked", B + "motor.cpp", "trips |= TRIP_SUPPLY;", ""),
     "pwm-mode-1": ("motor-config", "unlocked", B + "motor.cpp", "timer_setup(TIM3, 0, 0x7878", "timer_setup(TIM3, 0, 0x6868"),

@@ -730,6 +730,12 @@ gimbal-mcu-port-review-test:
 	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/review2.py
 	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/joined.py
 
+# The same images under the contract that the evidence repository derives from stock's motor code.
+# A8_MOTOR_CONTRACT names its folder. Exits 2 if it is not there.
+.PHONY: gimbal-mcu-port-contract-test
+gimbal-mcu-port-contract-test:
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/stock_contract.py
+
 # USB port of the A8 image against the original loader and stock application. Also needs the
 # vendor's 0.4.12 image (A8_VENDOR_0412). Exits 2 if anything could not be run.
 .PHONY: gimbal-mcu-usbdev-test
