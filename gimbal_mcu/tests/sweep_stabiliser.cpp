@@ -1,11 +1,13 @@
 // Closed-loop sweep over SYNTHETIC motor and inertia values.
 // Usage: sweep_stabiliser FIRST_SEED COUNT   random plants inside the declared range
+//        sweep_stabiliser file PATH         the gimbal of one board, such as boards/siyi_a8/plant.txt
 //        sweep_stabiliser gain               one-axis loop gain from far below to far above
 // Prints one JSON line per plant. Exit status 1 if any plant in the declared range fails.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
+#include "../sim/plant_file.h"
 #include "random_plant.h"
 #include "stabiliser_rig.h"
 
@@ -84,6 +86,15 @@ int main(int argc, char **argv)
         return 0;
     }
     if (argc != 3) return 2;
+    if (!strcmp(argv[1], "file")) {
+        Sim::Plant_Config c;
+        std::ifstream in(argv[2]);
+        const std::string wrong = read_plant(in, c);
+        if (!wrong.empty()) return fprintf(stderr, "%s: %s\n", argv[2], wrong.c_str()), 2;
+        const Result r = fly(c, 1);
+        print("file", 0, c, r);
+        return r.pass ? 0 : 1;
+    }
     int failed = 0;
     const uint32_t first = static_cast<uint32_t>(atoi(argv[1]));
     for (uint32_t seed = first; seed < first + static_cast<uint32_t>(atoi(argv[2])); seed++) {
