@@ -22,6 +22,13 @@ struct Imu_Calibration {
     Matrix3 gyro_alignment;  // applied after the offset, see gyro_alignment()
 };
 
+// A part within its data sheet needs only a few percent. Imu_Filter refuses anything else, so a board
+// checks the whole scale with this before it offers a calibration.
+constexpr bool accel_scale_good(float scale)
+{
+    return scale > 0.8f && scale < 1.2f;
+}
+
 // Alignment from two small angles, about Z and then X, as stored by the factory.
 Matrix3 gyro_alignment(float about_z_rad, float about_x_rad);
 

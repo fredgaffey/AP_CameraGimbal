@@ -82,12 +82,10 @@ Control (`gimbal-mcu-audit-fixes` has a case for each)
 * Centring can exceed its 2 V limit, up to 3.4 V for 20 ms.
 * A pitch rate goes on after the same sender has changed to a yaw-only command.
 
-A8 board (`gimbal-mcu-audit-storage`)
+A8 timing
 
-* An impossible heater setting gives full heat. The heater is off in the default build.
-* A newer settings record with values out of range replaces a valid older one.
-* Every 12.4 days, one lost sensor reading at the counter's rollover does not stop the motors.
-* A user trim that takes the accelerometer scale out of range prevents the start.
+* `path-timing` fails: with every fetch waiting for flash, control takes up to 140 us of its 138, and all interrupts of
+  one tick 208 us of 203. A tick is 250 us long.
 
 Links
 

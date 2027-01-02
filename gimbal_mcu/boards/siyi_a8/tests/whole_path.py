@@ -254,6 +254,7 @@ def locked_never_arms():
     need(state(m) == FAULT, "dead encoders not a fault")
     m.sense = flight.sense
     flight.until(lambda: state(m) == READY, 1.6, "READY again")
+    need(m.run(0.35) is None, "reset")  # STATUS says READY only once it has lasted 0.3 s
     status = flight.status()
     need(status["state"] == READY and status["links"] == (1, 1, 1, 0), status)
     need(m.heater_on() == 0, "heater")
@@ -326,8 +327,8 @@ def disarm():
         x.at("integration_tick", lambda y: disarmed.append(
             (y.uc.mem_read(y.names["disarm_wanted"], 1)[0], y.uc.mem_read(y.names["latest"] + 12, 1)[0])))
         flight.private(DISARM, struct.pack("<2I", 78, flight.boot_id))
-        flight.until(lambda: any(w for w, _ in disarmed), 0.01, "disarm handed over")
-        at = next(i for i, (w, _) in enumerate(disarmed) if w)
+        flight.until(lambda: any(x[0] for x in disarmed), 0.01, "disarm handed over")
+        at = next(i for i, x in enumerate(disarmed) if x[0])
         flight.until(lambda: len(disarmed) > at + 1, 0.01, "another step")
         need(disarmed[at][1] == 1 and disarmed[at + 1] == (0, 0), f"around the disarm: {disarmed[at:at + 2]}")
 
@@ -396,7 +397,7 @@ def overrun():
 
 def pause():
     """Control stands still, everything else goes on. The bench stops for good. Flight rides through
-    up to 50 ms, with the drives off after 5, and gives up when pauses add up."""
+    up to 50 ms, with the drives off after 5 until control is back, and gives up when pauses add up."""
     def hold(x, us):
         """Let control spend so long in its next step. Returns when and how often the motors changed."""
         entry = x.names["motor_demand"]
@@ -436,7 +437,7 @@ def pause():
                 need(not changes, changes)
                 return
             need([c[0] for c in changes] == ["off", "driven"], changes)
-            need(4.9 < changes[0][1] < 5.6 and us / 1000 + 15 < changes[1][1] < us / 1000 + back, changes)
+            need(4.9 < changes[0][1] < 5.6 and us / 1000 < changes[1][1] < us / 1000 + back, changes)
             print(f"{us} us: off after {changes[0][1]:.1f} ms, driven after {changes[1][1]:.1f} ms")
         return run
 
@@ -466,7 +467,7 @@ def pause():
     m.flight.siyi(0x0E, struct.pack("<2h", 0, 0))
     m.flight.until(lambda: m.motors() == "driven", 0.6, "drive")
     m.run(0.5)
-    done.append(S.each_forked(m, [("3 ms", flight(3000, False, 0)), ("11 ms", flight(11000, True, 27)), ("40 ms", flight(40000, True, 27)),
+    done.append(S.each_forked(m, [("3 ms", flight(3000, False, 0)), ("11 ms", flight(11000, True, 3)), ("40 ms", flight(40000, True, 3)),
                                   ("55 ms", too_long), ("hung", hung), ("added up", added_up)]))
     return " and ".join(done)
 
@@ -637,7 +638,8 @@ def settings_power_cuts():
 
     def stored():
         found = m.call(load, buffer) & 0xFF
-        return bytes(m.uc.mem_read(buffer, 28)) if found else None
+        data = bytes(m.uc.mem_read(buffer, 28))
+        return data if found and any(data) else None
 
     def image():
         m._settle()
@@ -749,6 +751,8 @@ def settings_damaged():
         flight.until(lambda: m.next_tick is not None, 1.5, "start")
         flight.until(lambda: state(m) == READY, 2.5, "READY")
         need(m.run(0.3) is None and m.motors() == "released", f"{name}: motors {m.motors()}")
+        unsaved = flight.status()["flags"] & 4
+        need(bool(unsaved) == (name not in ("good", "never used")), f"{name}: settings reported as flags {unsaved}")
         value = read_parameter(flight, "pitch_rate_max")
         need(value == (20.0 if name == "good" else 75.0) or name == "good" and value in slow, f"{name}: {value}")
         need(write_parameter(flight, "yaw_rate_max", 33.0)[0] == 0, f"{name}: cannot save")
@@ -933,7 +937,7 @@ def fault_lasts():
 
 
 def silent_camera():
-    """A camera that never answers 6B/64, such as one from another release: the flight rules and open
+    """A camera that has not answered 6B/64: the flight rules and open
     permits are not enough, and no request from any link moves anything."""
     m = board("flightrules")
     flight = Flight(m)
@@ -1014,6 +1018,40 @@ def calibration_equal():
         m.call("calibration_load", target)
         need(m.uc.mem_read(target + S.IMU_VALID, 1)[0] == 0, f"{value} at {at:#x} accepted")
     return f"40 records, {checked} table entries"
+
+
+def user_trim():
+    """A user's trim that does not fit the factory's calibration is left out and reported. The gimbal
+    works without it. What the board accepts, the core accepts."""
+    def page(factory, **trims):
+        p = bytearray(records())
+        struct.pack_into("<f", p, 0x1028, factory)
+        p[0x1801:0x1803] = b"\x8C\x9C"
+        for at, value in trims.items():
+            struct.pack_into("<f", p, int(at[1:], 16), value)
+        return bytes(p)
+
+    def look(pages):
+        m = board("unlocked", records=pages)
+        flight = Flight(m)
+        flight.until(lambda: m.next_tick is not None, 1.5, "start")
+        m.run(1.5)
+        at = m.names["calibration"]
+        used = struct.unpack("<9f", m.uc.mem_read(at + S.IMU_RECORD + 195 * 4, 36))
+        accepted = m.uc.mem_read(m.names["profile_accepted"], 1)[0]
+        return m.uc.mem_read(at + S.IMU_VALID, 1)[0], accepted, flight.status(0.6), used
+    for factory, trims, want in (
+            (1.1, {"x1844": 0.05}, 1.15), (1.1, {"x1844": 0.15}, None), (0.85, {"x1844": -0.05}, None),
+            (1.0, {"x1848": 0.3}, None), (1.0, {"x1838": math.nan}, None), (1.0, {"x1814": 2000.0}, None)):
+        valid, accepted, status, used = look(page(factory, **trims))
+        name = f"scale {factory}, trim {trims}"
+        need(valid and accepted and status["state"] == READY, f"{name}: {valid}, {accepted}, {status}")
+        need(status["health"] == (1 if want else 2), f"{name}: health {status['health']}")
+        need(abs(used[6] - (want or factory)) < 1e-6 and all(x == 0 for x in used[:6]), f"{name}: {used}")
+    for factory in (0.8, 1.2, 1.3, math.nan):
+        valid, accepted, status, _ = look(page(factory))
+        need(not valid and accepted and status["state"] == CHECKS and status["uncalibrated"] == 7,
+             f"factory scale {factory}: {valid}, {accepted}, {status}")
 
 
 def timing():
@@ -1105,4 +1143,4 @@ CASES = {"calibrated-axes": calibrated_axes, "path-levels-and-points": levels_an
          "path-overrun": overrun, "path-pause": pause, "path-shared-data": shared_data, "path-settings": settings,
          "path-settings-power-cuts": settings_power_cuts, "path-settings-damaged": settings_damaged, "path-horizon": doubtful_horizon, "path-reports": reports, "path-rules": rules, "path-silent-camera": silent_camera,
          "path-fault-lasts": fault_lasts, "path-timing": timing,
-         "imu-calibration-equal": calibration_equal}
+         "imu-calibration-equal": calibration_equal, "user-trim": user_trim,}

@@ -36,6 +36,7 @@ volatile uint32_t control_done_cycles;
 uint32_t seen_control, seen_main, seen_sensors;
 uint32_t control_quiet_us, main_quiet_us, sensor_quiet_us;
 uint32_t seen_frames, lost_frames;  // the second in a row
+bool round_asked;  // by an earlier tick, so there should be a frame
 
 void keep_largest(uint16_t &largest, uint32_t value)
 {
@@ -147,7 +148,7 @@ void tick_irq()
     if (!stack_intact()) {
         fault_raise(CAUSE_STACK_OVERFLOW);
     }
-    if (sensors_accepted() != seen_frames || tick_count() == 1) {
+    if (sensors_accepted() != seen_frames || !round_asked) {
         seen_frames = sensors_accepted();
         lost_frames = 0;
     } else {
@@ -157,6 +158,7 @@ void tick_irq()
         request_control();  // on a stale frame, which it can tell
     }
     sensors_start();
+    round_asked = true;
     const uint32_t control_limit = clock_state.crystal_ok ? RULES.control_stall_us : SLOW_CONTROL_STALL_US;
     if (quiet_time(control_ticks, seen_control, control_quiet_us) >= control_limit) {
         fault_raise(CAUSE_CONTROL_STALL);

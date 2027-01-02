@@ -80,14 +80,14 @@ Stock also reads, controls and drives at 4 kHz. Neither firmware has a 10 kHz mo
   its next step. Nothing received later overtakes it.
 * **Timing budget.** In the worst case, when every fetch waits for flash, control may take 138 us and all
   interrupts of one 250 us tick together 203. `path-timing` fails if the estimate grows past either. It
-  counts instructions, so measure it on the part. It now gives 135 and
-  202, so nothing is left to spare. If control does miss a tick,
+  counts instructions, so measure it on the part. It does now, with 140
+  and 208. If control does miss a tick,
   the overrun is counted, and a core that stays too slow turns the motors off.
 * **An IMU that was reset** loses its scales and filters as well as its power. Each round reads the whole setup
   before the sample. After two wrong reads all of it is written again, and samples count 50 ms after that, as at a
   start. That is long enough for a fault, so the motors go off.
 * **The camera must answer first.** No link can move a motor until the camera has answered message `6B/64`
-  since the last reset. With a camera from another release, which never does, the motors stay off.
+  since the last reset, with this start's `boot_id`.
 
 ## Where the limits and gains come from
 
@@ -115,6 +115,8 @@ Stock also reads, controls and drives at 4 kHz. Neither firmware has a 10 kHz mo
 | Motors off without calibration, without control for some ticks, or after a firmware fault | `motor.cpp`, `control.cpp` | **Ours** |
 | Motors off without supply and current readings for 0.2 s, bench only | `rules.h` | **Ours** |
 | Lost frames and late control | `rules.h` | **Ours** |
+| Heater setting -50 to 100, no heat with any other | `storage.cpp` | Stock |
+| Accelerometer scale 0.8 to 1.2, factory and user trim together | `core/imu.h` | **Ours**. A user trim that does not fit is left out, and health says degraded |
 | Heater gains | `heater_control` | Not measured. The heater is off by default |
 
 Stock has two more limits, for its FPV mode, which this firmware does not have.
@@ -125,8 +127,9 @@ The case `stock-limits` compares `limits.h`, `hardware/motor_load.h` and both pr
 ## Settings
 
 Two flash pages, `0x0807C000` and `0x0807C800`, hold numbered records with a CRC. Saving only programs
-blank words, and only with motors off and the controller at rest. Damaged or impossible records are ignored:
-the older record counts, or else the built-in values. Motors stay off either way. Pages are erased at start alone, before
+blank words, and only with motors off and the controller at rest. A save that power loss cut short is
+skipped, and the one before it counts. There is one format. If nothing valid is left, or the newest record has a value
+that is not allowed, the built-in values are used and STATUS says that the settings are not saved. Motors stay off either way. Pages are erased at start alone, before
 sensors and motors run. One start has room for 15 to 55 saves, after that saving fails until the next one.
 
 ## Boot guard
