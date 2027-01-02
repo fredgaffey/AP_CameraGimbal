@@ -1837,6 +1837,7 @@ MUTANTS = {
     "heater-setting-unchecked": ("heater-setting", "heater", B + "storage.cpp", "setting <= 100.0f", "setting <= 1000.0f"),
     "trim-scale-unchecked": ("user-trim", "unlocked", B + "storage.cpp", "user_accel && Gimbal::accel_scale_good(factory + trim)", "user_accel && Gimbal::accel_scale_good(factory + 0.0f * trim)"),
     "trim-refused-silently": ("user-trim", "unlocked", B + "health.cpp", " || calibration_trim_refused()", ""),
+    "unfit-settings-win": ("path-settings-unfit", "unlocked", B + "settings_flash.cpp", "const bool fit = settings_fit(data);", "const bool fit = true;"),
     "first-tick-by-count": ("tick-wraps", "unlocked", B + "main.cpp", "|| !round_asked)", "|| tick_count() == 1)"),
     "imu-repair-skips-one": ("imu-reset", "path", B + "sensors.cpp", "setup_step = imu_ok && !good && setup_lost ? 0 :", "setup_step = imu_ok && !good && setup_lost ? 2 :"),
     "imu-power-alone-checked": ("imu-reset", "path", B + "sensors.cpp", "(setup_read & SETUP_MASK) == SETUP_VALUE", "(setup_read >> 16 & 15) == 15"),

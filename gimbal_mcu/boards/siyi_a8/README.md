@@ -127,8 +127,8 @@ The case `stock-limits` compares `limits.h`, `hardware/motor_load.h` and both pr
 ## Settings
 
 Two flash pages, `0x0807C000` and `0x0807C800`, hold numbered records with a CRC. Saving only programs
-blank words, and only with motors off and the controller at rest. Damaged or impossible records are ignored:
-the older record counts, or else the built-in values. Motors stay off either way. Pages are erased at start alone, before
+blank words, and only with motors off and the controller at rest. Damaged records, and those with values
+that this build does not allow, are ignored: the older record counts, or else the built-in values. Motors stay off either way. Pages are erased at start alone, before
 sensors and motors run. One start has room for 15 to 55 saves, after that saving fails until the next one.
 
 ## Boot guard

@@ -101,6 +101,12 @@ uint32_t number_after(uint32_t number)
     return number >= BLANK - 1 ? 1 : number + 1;
 }
 
+// Of two numbers in use, across the turn.
+bool newer(uint32_t a, uint32_t b)
+{
+    return static_cast<int32_t>(a - b) > 0;
+}
+
 // The last slot is kept for the note below.
 bool settings_append(uint32_t number, const uint32_t (&record)[SETTINGS_WORDS], uint32_t slots = SLOTS - 1)
 {
@@ -163,7 +169,8 @@ void find_room(bool found, const uint32_t (&record)[SETTINGS_WORDS])
 
 bool settings_flash_load(uint32_t (&record)[SETTINGS_WORDS])
 {
-    bool found = false;
+    bool found = false, fits = false;
+    uint32_t chosen = 0;
     worn = false;
     newest_number = 0;
     page = 0;
@@ -171,7 +178,7 @@ bool settings_flash_load(uint32_t (&record)[SETTINGS_WORDS])
     for (uint32_t p = 0; p < PAGES; p++) {
         for (uint32_t slot = 0; slot < SLOTS; slot++) {
             const uint32_t number = word(p, slot, 0);
-            if (number == BLANK || (number != 0 && found && static_cast<int32_t>(number - newest_number) <= 0)) {
+            if (number == BLANK) {
                 continue;
             }
             uint32_t data[SETTINGS_WORDS];
@@ -188,8 +195,15 @@ bool settings_flash_load(uint32_t (&record)[SETTINGS_WORDS])
                 }
                 continue;
             }
+            // The next record gets a number above all, used or not.
+            newest_number = !found || newer(number, newest_number) ? number : newest_number;
+            const bool fit = settings_fit(data);
+            if (found && (fits == fit ? !newer(number, chosen) : fits)) {
+                continue;
+            }
             found = true;
-            newest_number = number;
+            fits = fit;
+            chosen = number;
             page = p;
             for (uint32_t i = 0; i < SETTINGS_WORDS; i++) {
                 record[i] = data[i];

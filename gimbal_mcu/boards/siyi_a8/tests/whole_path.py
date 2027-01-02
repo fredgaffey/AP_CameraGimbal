@@ -749,6 +749,50 @@ def settings_damaged():
     return f"{len(images)} kinds of damage"
 
 
+def settings_unfit():
+    """A record that this build cannot use, say from a build with other limits, never hides an older one
+    that fits. The next save counts as newer than both."""
+    def record(number, rate, layout=1):
+        data = struct.pack("<2I6f", number, layout, rate, 20.0, 21.0, 21.0, 22.0, 22.0)
+        return data + struct.pack("<I", zlib.crc32(data))
+
+    def start_with(pages):
+        m = S.machine("unlocked", records=records())
+        m.bench = True
+        image = bytearray(m.flash)
+        image[SETTINGS - FLASH:SETTINGS - FLASH + 4096] = pages
+        m.flash = m.original = bytes(image)
+        m.boot(power_loss=True)
+        return m, look(m)
+
+    def look(m):
+        flight = Flight(m)
+        flight.until(lambda: m.next_tick is not None, 1.5, "start")
+        flight.until(lambda: state(m) == READY, 2.5, "READY")
+        return flight
+    page = lambda data: data.ljust(2048, b"\xff")  # noqa: E731
+    fits = [record(4, 29.0) + record(5, 30.0), record(0xFFFFFFFD, 30.0), record(0x7FFFFFFF, 30.0)]
+    images = {"too fast": page(fits[0] + record(6, 100.0)) + page(b""), "not a number": page(fits[0] + record(6, math.nan)) + page(b""),
+              "layout": page(fits[0] + record(6, 31.0, layout=2)) + page(b""), "two": page(fits[0] + record(6, 100.0) + record(7, 100.0)) + page(b""),
+              "other page": page(fits[0]) + page(record(6, 100.0)), "first page": page(record(6, 100.0)) + page(fits[0]),
+              "number turns": page(fits[1] + record(1, 100.0)) + page(b""), "number turns sign": page(fits[2] + record(0x80000000, 100.0)) + page(b""),
+              "full": page(record(3, 30.0) + record(4, 100.0) * 54) + page(b""),
+              "full, other page": page(record(6, 100.0)) + page(record(3, 30.0) * 55)}
+    for name, pages in images.items():
+        m, flight = start_with(pages)
+        value = read_parameter(flight, "roll_rate_max")
+        need(value == 30.0, f"{name}: {value} deg/s")
+        need(write_parameter(flight, "roll_rate_max", 33.0) == (0, 33.0), f"{name}: cannot save")
+        m.reset()
+        m.boot()
+        value = read_parameter(look(m), "roll_rate_max")
+        need(value == 33.0, f"{name}: {value} deg/s after a save of 33")
+        S.clean(m)
+    m, flight = start_with(page(record(6, 100.0)) + page(b""))
+    need(read_parameter(flight, "roll_rate_max") == 75.0 and m.motors() == "released", "nothing fits")
+    return f"{len(images)} histories"
+
+
 def reports():
     """STATUS says which link failed, which image runs, and that a reset happened."""
     m = board("path")
@@ -1130,6 +1174,6 @@ def timing():
 
 CASES = {"calibrated-axes": calibrated_axes, "path-levels-and-points": levels_and_points, "path-locked": locked_never_arms, "path-disarm": disarm,
          "path-overrun": overrun, "path-pause": pause, "path-shared-data": shared_data, "path-settings": settings,
-         "path-settings-power-cuts": settings_power_cuts, "path-settings-damaged": settings_damaged, "path-horizon": doubtful_horizon, "path-reports": reports, "path-rules": rules, "path-old-camera": old_camera,
+         "path-settings-unfit": settings_unfit, "path-settings-power-cuts": settings_power_cuts, "path-settings-damaged": settings_damaged, "path-horizon": doubtful_horizon, "path-reports": reports, "path-rules": rules, "path-old-camera": old_camera,
          "path-fault-lasts": fault_lasts, "path-timing": timing,
          "imu-calibration-equal": calibration_equal, "user-trim": user_trim,}

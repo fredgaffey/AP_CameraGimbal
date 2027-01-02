@@ -39,6 +39,9 @@ public:
     // as a whole and the compiled ones are used.
     Config_Error begin(const Stored_Settings *stored);
 
+    // Layout and every value within what this build allows.
+    bool valid(const Stored_Settings &settings) const;
+
     Profile profile() const { return build(current_); }  // with the settings in use
 
     uint8_t count() const override;
@@ -47,7 +50,6 @@ public:
     bool failed() const override { return failed_; }
 
 private:
-    bool valid(const Stored_Settings &settings) const;
     Profile build(const Stored_Settings &settings) const;
 
     Controller &controller_;

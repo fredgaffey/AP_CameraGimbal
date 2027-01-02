@@ -46,6 +46,7 @@ public:
         core_.begin(found ? &stored : nullptr);
         return core_.profile();
     }
+    bool fit(const Stored_Settings &stored) const { return core_.valid(stored); }
     uint8_t count() const override { return core_.count(); }
     bool read(uint8_t index, apcam_gmcu_param &out) const override { return core_.read(index, out); }
     bool failed() const override { return core_.failed(); }
@@ -176,6 +177,13 @@ void transmit(uint64_t now_us)
 }
 
 }  // namespace
+
+bool settings_fit(const uint32_t (&record)[SETTINGS_WORDS])
+{
+    Stored_Settings stored;
+    memcpy(&stored, record, sizeof(stored));
+    return settings.fit(stored);
+}
 
 void integration_init(const Calibration &calibration)
 {
