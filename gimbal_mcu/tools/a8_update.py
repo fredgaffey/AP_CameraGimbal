@@ -74,13 +74,14 @@ CHECK_BLOCK = struct.Struct("<8sII")
 CHECK_REPLY = struct.Struct("<BBHII4I")
 CALIBRATION = ("the settings record", "the motor record", "the factory IMU record", "the user IMU record",
                "the yaw aim", "the roll aim", "the pitch aim", "the IMU values")
-KINDS = {"release": 1, "diagnostic": 2, "simulation": 3, "bench": 4}
+KINDS = {"release": 1, "diagnostic": 2, "simulation": 3, "bench": 4, "motor-test": 5}
 
 NOT_RELEASES = {
     "diagnostic": "Its motors are locked: the gimbal stays limp and does not hold the camera. It "
                   "only reads the sensors and tests the links, on a bench.",
     "simulation": "It is for the simulator and must not go on a gimbal.",
     "bench": "It can drive the motors with unproven settings.",
+    "motor-test": "It can turn one motor at a time, weakly, when a8_motor_test.py asks for it. Otherwise it stays limp.",
 }
 
 # SHA-256 of the exact application images known to boot with the original loader.
@@ -1051,7 +1052,7 @@ def parser():
         if name != "identify":
             command.add_argument("file")
         if name in ("check", "install"):
-            for kind in ("diagnostic", "simulation", "bench"):
+            for kind in ("diagnostic", "simulation", "bench", "motor-test"):
                 command.add_argument(f"--allow-{kind}", dest="allowed", action="append_const",
                                      const=kind, default=[], help=f"accept a {kind} image")
         if name == "install":

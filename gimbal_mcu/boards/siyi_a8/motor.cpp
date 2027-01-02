@@ -5,6 +5,7 @@
 #include "board.h"
 #include "control.h"
 #include "limits.h"
+#include "motor_test.h"
 #include "registers.h"
 #include "retained.h"
 
@@ -15,9 +16,12 @@
 
 namespace Siyi_A8 {
 
-#if !SIYI_A8_MOTOR_UNLOCK
-
+#if !SIYI_A8_MOTOR_UNLOCK || SIYI_A8_MOTOR_TEST
+#if SIYI_A8_MOTOR_UNLOCK
+static void release_pins()
+#else
 void motor_off()
+#endif
 {
     constexpr uint8_t PORT_A_PINS[] = {1, 2, 3, 9}, PORT_B_PINS[] = {7, 8, 9};
     constexpr uint8_t PORT_C_PINS[] = {6, 7, 8, 9};
@@ -32,6 +36,9 @@ void motor_off()
         pin_mode(GPIOC, pin, PIN_FLOATING);
     }
 }
+#endif
+
+#if !SIYI_A8_MOTOR_UNLOCK
 
 void motor_init()
 {
@@ -142,6 +149,9 @@ volatile uint32_t off_calls;
 volatile bool held;  // for a flash write, see motor_hold()
 uint32_t off_seen;  // off_calls as the last update found it. motor_tick() only
 uint32_t current_calls, current_checks, current_hits;
+#if SIYI_A8_MOTOR_TEST
+Motor_Test::Drive test_drive;  // motor_tick() only
+#endif
 uint64_t readings_us;  // last good supply and current readings
 volatile bool current_limited;
 uint32_t peak_ticks;
@@ -197,6 +207,10 @@ __attribute__((noinline)) bool motor_commit(const Compares &compares, uint32_t o
     if (wanted) {
         stage = Stage::ACTIVE;
         motor_write_compares(compares);
+#if SIYI_A8_MOTOR_TEST
+        // Here, so that no stop can come before it and be undone. All phases were equal for EQUAL_MS by then.
+        reg32(GPIOA + GPIO_SET) = 1U << (test_drive.awake ? 9 : 9 + 16);
+#endif
     }
     unmask_tick(mask);
     return wanted;
@@ -295,7 +309,7 @@ uint32_t check(const Sensor_Frame &frame, bool healthy, const float (&demand_v)[
     // FIXED is for finding out which way a motor turns, before anything is calibrated. So it gets little
     // voltage, for a short time, and only while everything that could notice a mistake works.
     if (request() == FIXED) {
-        const float most = control_calibrated() ? FIXED_MAX_V : FIXED_UNCALIBRATED_V;
+        const float most = control_calibrated() && !SIYI_A8_MOTOR_TEST ? FIXED_MAX_V : FIXED_UNCALIBRATED_V;
         for (float demand : demand_v) {
             if (!(demand >= -most && demand <= most)) {
                 trips |= TRIP_DEMAND;
@@ -325,10 +339,11 @@ uint32_t check(const Sensor_Frame &frame, bool healthy, const float (&demand_v)[
     return trips;
 }
 
-// Stock pin setup in stock order: NSLEEP high, then the phases [driver_enable] [log].
+// Stock pin setup in stock order: NSLEEP high, then the phases [driver_enable] [log]. The motor test holds
+// it low here and raises it in motor_commit(), after the phases have been equal for a while.
 void connect_pins()
 {
-    reg32(GPIOA + GPIO_SET) = 1U << 9;
+    reg32(GPIOA + GPIO_SET) = 1U << (SIYI_A8_MOTOR_TEST ? 9 + 16 : 9);
     pin_mode(GPIOA, 9, PIN_OUTPUT);
     for (uint32_t pin = 1; pin <= 3; pin++) {
         pin_mode(GPIOA, pin, PIN_ALTERNATE);
@@ -363,6 +378,9 @@ __attribute__((noinline)) void motor_off()
 // Stock starts with compare 36 on every phase, which is equally free of winding voltage.
 void motor_init()
 {
+#if SIYI_A8_MOTOR_TEST
+    release_pins();  // as in the locked image, until somebody asks for a test
+#endif
     reg32(RCC_APB1_EN) = reg32(RCC_APB1_EN) | APB1_TIM2_3_4;
     reg_touch(RCC_APB1_EN);
     // Stock ends with 0x0F000C00 here, this port with 0x02000C00.
@@ -485,6 +503,24 @@ void motor_tick(const Sensor_Frame &frame, bool healthy)
 {
     uint16_t count[ENCODER_COUNT];
     judge_encoders(frame, count);
+#if SIYI_A8_MOTOR_TEST
+    // The test makes the same request that a debugger makes on the bench, so every trip below holds for it.
+    const uint32_t trips_before = stage != Stage::TRIPPED ? 0U : motor_trip_reasons != 0 ? motor_trip_reasons : TRIP_UNHEALTHY;
+    const bool was_on = test_drive.on;
+    test_drive = Motor_Test::step(frame, count, trips_before, stage == Stage::ACTIVE);
+    if (test_drive.on && !was_on) {
+        motor_bench_deadline = tick_count() + (Motor_Test::EQUAL_MS + Motor_Test::AWAKE_MAX_MS) * 1000 / clock_state.tick_us;
+        motor_bench_after = motor_bench_stops;
+    }
+    for (uint8_t i = 0; i < ENCODER_COUNT; i++) {
+        motor_bench_demand_v[i] = i == test_drive.axis ? test_drive.demand_v : 0.0f;
+    }
+    motor_bench_permits = PERMIT_ALL;
+    motor_bench_request = test_drive.on ? FIXED : STOP;
+    if (test_drive.on) {
+        count[test_drive.axis] = test_drive.field;  // open loop
+    }
+#endif
     const uint32_t off_before = off_calls;
     const bool stopped = off_before != off_seen;  // since the last update
     off_seen = off_before;

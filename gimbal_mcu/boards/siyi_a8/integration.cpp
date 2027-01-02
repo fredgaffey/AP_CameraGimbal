@@ -84,7 +84,7 @@ uint32_t last_missed;
 // Version, kind and the start of the build ID, as the camera's web page shows it
 void make_build_text()
 {
-    const char *const KIND = SIYI_A8_MOTOR_UNLOCK ? "-bench-" : "-diag-";
+    const char *const KIND = SIYI_A8_MOTOR_TEST ? "-motor-test-" : SIYI_A8_MOTOR_UNLOCK ? "-bench-" : "-diag-";
     constexpr char HEX[] = "0123456789abcdef";
     size_t n = 0;
     for (int shift = 16; shift >= 0; shift -= 8) {
@@ -190,7 +190,7 @@ void integration_init(const Calibration &calibration)
     make_build_text();
     Config config{};
     config.stabilised = true;
-    config.accept_motion = SIYI_A8_MOTOR_UNLOCK != 0;  // nothing can follow it otherwise
+    config.accept_motion = SIYI_A8_MOTOR_UNLOCK != 0 && !SIYI_A8_MOTOR_TEST;  // nothing can follow it otherwise
     config.camera_must_answer = true;  // it must be there to show and stop motion
     config.boot_id = boot_id();
     config.firmware_version = FIRMWARE_VERSION;

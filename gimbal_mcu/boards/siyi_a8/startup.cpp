@@ -49,8 +49,9 @@ __attribute__((section(".vectors"), used)) const Vector_Table vectors = {
 
 // Device family marker checked by the loader [loader.image_marker]. Bench and test
 // builds carry a wrong marker, so the loader refuses to install them.
+// The motor test installs over USB, and a8_update.py asks for --allow-motor-test.
 __attribute__((section(".marker"), used)) const uint8_t marker[4] = {
-#if SIYI_A8_MOTOR_UNLOCK || SIYI_A8_TEST_UPDATE_ENTRY
+#if (SIYI_A8_MOTOR_UNLOCK && !SIYI_A8_MOTOR_TEST) || SIYI_A8_TEST_UPDATE_ENTRY
     0, 0, 0, 0
 #else
     0x2E, 0x73, 0, 0

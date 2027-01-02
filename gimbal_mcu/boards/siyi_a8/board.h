@@ -7,13 +7,20 @@
 #include "../../drivers/recovery.h"
 #include "rules.h"
 
+// The first motor test over USB, see motor_test.h. An image of its own.
+#ifndef SIYI_A8_MOTOR_TEST
+#define SIYI_A8_MOTOR_TEST 0
+#endif
+#if SIYI_A8_MOTOR_TEST && !defined(SIYI_A8_MOTOR_UNLOCK)
+#define SIYI_A8_MOTOR_UNLOCK 1
+#endif
 #ifndef SIYI_A8_MOTOR_UNLOCK
 #define SIYI_A8_MOTOR_UNLOCK 0
 #endif
 // Optional extra step after the 50 percent off state. Off by default because the PA9
 // polarity is unverified [driver_enable_polarity].
 #ifndef SIYI_A8_OFF_DRIVES_PA9_LOW
-#define SIYI_A8_OFF_DRIVES_PA9_LOW 0
+#define SIYI_A8_OFF_DRIVES_PA9_LOW SIYI_A8_MOTOR_TEST
 #endif
 
 // The hardware test that runs from RAM, see ram_probe/.
@@ -38,6 +45,10 @@
 // Test builds only: stands in for the USB driver.
 #ifndef SIYI_A8_TEST_UPDATE_ENTRY
 #define SIYI_A8_TEST_UPDATE_ENTRY 0
+#endif
+
+#if SIYI_A8_MOTOR_TEST && (!SIYI_A8_MOTOR_UNLOCK || SIYI_A8_HEATER || SIYI_A8_FLIGHT_RULES || !SIYI_A8_OFF_DRIVES_PA9_LOW)
+#error "the motor test needs motors, bench rules, PA9 low when off, and no heater"
 #endif
 
 namespace Siyi_A8 {
@@ -231,6 +242,7 @@ void motor_release();
 uint32_t motor_encoder_jumps();  // impossible steps of an encoder since power-up
 void motor_disarm();          // off until the power is cycled. Main loop only
 void motor_permit();          // bench: lets a later request end that. Main loop only
+extern "C" volatile uint32_t motor_bench_stops;  // changes with every DISARM
 bool motor_reduced();         // to stock's 2 V, after too much current for too long
 void motor_stop();          // main loop, on request. Off, and no fault
 bool motor_active();
