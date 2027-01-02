@@ -87,7 +87,7 @@ Stock also reads, controls and drives at 4 kHz. Neither firmware has a 10 kHz mo
   before the sample. After two wrong reads all of it is written again, and samples count 50 ms after that, as at a
   start. That is long enough for a fault, so the motors go off.
 * **The camera must answer first.** No link can move a motor until the camera has answered message `6B/64`
-  since the last reset. An older camera build never does, so with it the motors stay off.
+  since the last reset. With a camera from another release, which never does, the motors stay off.
 
 ## Where the limits and gains come from
 

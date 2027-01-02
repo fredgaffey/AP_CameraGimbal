@@ -13,6 +13,7 @@ static const gimbal_error &gimbal_error_for(int result)
     static const gimbal_error errors[] = {
         {-ENODEV, 503, "Service Unavailable", "unavailable", S_GIMBAL_E_UNAVAILABLE},
         {-ENOTCONN, 503, "Service Unavailable", "stale", S_GIMBAL_E_STALE},
+        {-EPROTO, 503, "Service Unavailable", "version_mismatch", S_GIMBAL_E_MISMATCH},
         {-ETIMEDOUT, 504, "Gateway Timeout", "no_answer", S_GIMBAL_E_NO_ANSWER},
         {-ENOENT, 404, "Not Found", "unknown_parameter", S_GIMBAL_E_UNKNOWN},
         {-ERANGE, 400, "Bad Request", "out_of_range", S_GIMBAL_E_RANGE},
@@ -145,7 +146,7 @@ static void send_gimbal_status(int fd)
     if (known) json_text(json, status.version);
     else if (running && stock_gimbal_version(version, sizeof(version))) json_text(json, version);
     else json.append("null");
-    json.appendf(",\"freshness\":\"%s\",", freshness(reply.status_age_ms));
+    json.appendf(",\"freshness\":\"%s\",", reply.mismatched ? "mismatch" : freshness(reply.status_age_ms));
     json_age(json, "age_ms", reply.status_age_ms);
     json_name(json, "state", states, 6, status.state, known);
     json_name(json, "mode", modes, 4, status.mode, known && status.mode != 255);
@@ -155,9 +156,9 @@ static void send_gimbal_status(int fd)
     json_name(json, "refusal", refusals, 15, status.flags >> APCAM_GMCU_REFUSAL_SHIFT, known);
     json.appendf(",\"yielding\":%s", !known ? "null" : status.flags & APCAM_GMCU_REDUCED ? "true" : "false");
     json_name(json, "stop_reason", stops, 5, status.stop_reason, known);
-    // False for firmware without the message. Stock firmware sends a pose but no status. Else null.
-    json.appendf(",\"motors_off_supported\":%s", known ? (status.flags & APCAM_GMCU_HAS_DISARM ? "true" : "false") :
-                 running && reply.pose_age_ms <= APCAM_GMCU_FRESH_MS ? "false" : "null");
+    // False for stock firmware, which sends a pose but no status. Null while there is no link.
+    json.appendf(",\"motors_off_supported\":%s", known ? "true" :
+                 reply.mismatched ? "null" : running && reply.pose_age_ms <= APCAM_GMCU_FRESH_MS ? "false" : "null");
     json.appendf(",\"motors_latched_off\":%s", !known ? "null" : reply.motors_latched ? "true" : "false");
     json.append(",\"faults\":");
     if (known) {
@@ -259,8 +260,8 @@ static void send_gimbal_failure(int fd, int result, const apcam_gmcu_param *para
 static void switch_gimbal_motors_off(int fd, const char *peer)
 {
     static const gimbal_error errors[] = {
-        {-ENODEV, 503, "Service Unavailable", "unsupported", S_GIMBAL_OFF_OLD},
-        {-EOPNOTSUPP, 503, "Service Unavailable", "unsupported", S_GIMBAL_OFF_OLD},
+        {-ENODEV, 503, "Service Unavailable", "unsupported", S_GIMBAL_OFF_STOCK},
+        {-EPROTO, 503, "Service Unavailable", "version_mismatch", S_GIMBAL_E_MISMATCH},
         {-ENOTCONN, 503, "Service Unavailable", "stale", S_GIMBAL_OFF_LOST},
         {-EBUSY, 409, "Conflict", "busy", S_GIMBAL_OFF_PENDING},
         {-EHOSTDOWN, 503, "Service Unavailable", "camera_unavailable", S_E_CAMERA_NOT_RUNNING},
@@ -269,7 +270,7 @@ static void switch_gimbal_motors_off(int fd, const char *peer)
     apcam_gmcu_ipc packet{};
     packet.action = APCAM_GMCU_IPC_DISARM;
     int result = gimbal_exchange(packet);
-    if (result == -ENODEV) {  // no status was ever received: old firmware, or no gimbal at all
+    if (result == -ENODEV) {  // no status was ever received: stock firmware, or no gimbal at all
         apcam_gmcu_ipc status{};
         status.action = APCAM_GMCU_IPC_STATUS;
         if (gimbal_exchange(status) || status.pose_age_ms > APCAM_GMCU_FRESH_MS) result = -ENOTCONN;

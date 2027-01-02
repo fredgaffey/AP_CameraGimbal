@@ -392,10 +392,14 @@ def test_motors_off(rig):
     wait_for(lambda: rig.status()["state"] == "active", "not active again")
     code, reply = off()
     assert code == 504 and reply["error"] == "no_answer" and "may still be on" in reply["message"], reply
-    rig.control(old=True)
-    wait_for(lambda: rig.status()["motors_off_supported"] is False, "support still reported")
-    code, reply = off()
-    assert code == 503 and reply["error"] == "unsupported" and "too old" in reply["message"], reply
+    # Firmware of another release: refused, with the reason, and nothing is sent to it.
+    rig.control(layout=2)
+    data = wait_for(lambda: (s := rig.status())["freshness"] == "mismatch" and s, "the mismatch is not shown")
+    assert data["state"] is None and data["motors_off_supported"] is None, data
+    for code, reply in (off(), rig.drive("acquire"), rig.save("yaw_rate_max", 20)):
+        assert code == 503 and reply["error"] == "version_mismatch" and "same release" in reply["message"], reply
+    rig.control()
+    wait_for(lambda: rig.status()["freshness"] == "fresh", "status did not return")
     rig.control(status=False)
     wait_for(lambda: rig.status()["freshness"] == "stale", "status did not become stale")
     code, reply = off()
@@ -573,9 +577,12 @@ def test_browser_motors_off(rig):
         page.unroute("**/gimbal/motors-off")
         time.sleep(1.5)
         assert sent() == before + 1
-        rig.control(old=True)
-        expect_text(page, result, "too old")
+        rig.control(layout=2)
+        expect_text(page, result, "do not match")
+        expect_text(page, "#gimbal-freshness", "do not match")
         expect(button).to_be_disabled()
+        rig.control()
+        expect_text(page, "#gimbal-freshness", "current")
         rig.control(status=False)
         expect_text(page, result, "link to the gimbal is lost")
         expect(button).to_be_disabled()
@@ -598,8 +605,8 @@ def test_browser_motors_off(rig):
                 expect(button).to_be_enabled()
                 box = button.bounding_box()
                 assert box["height"] >= 44 and box["x"] >= 0 and box["x"] + box["width"] <= width, (width, language, box)
-                texts = page.evaluate("[GimbalText.offSending,GimbalText.offDone,GimbalText.offOld,GimbalText.offLost,GimbalText.offNoAnswer]")
-                assert len(set(texts)) == 5 and (language == "en" or not any(text.isascii() for text in texts)), texts
+                texts = page.evaluate("[GimbalText.offSending,GimbalText.offDone,GimbalText.offStock,GimbalText.mismatch,GimbalText.offLost,GimbalText.offNoAnswer]")
+                assert len(set(texts)) == 6 and (language == "en" or not any(text.isascii() for text in texts)), texts
                 page.evaluate("t => { document.getElementById('gimbal-off-result').textContent = t }", max(texts, key=len))
                 box = page.locator(result).bounding_box()
                 assert box["x"] >= 0 and box["x"] + box["width"] <= width, (width, language, box)
@@ -635,12 +642,12 @@ def test_stock(rig, browser):
             for name in ("mode", "owner", "health", "faults", "freshness"):
                 expect_text(page, f"#gimbal-{name}", "Unavailable")
             expect_text(page, "#gimbal-pose", "Roll 0.0°")
-            expect_text(page, "#gimbal-off-result", "too old")
+            expect_text(page, "#gimbal-off-result", "SIYI's own gimbal firmware cannot")
             assert page.locator("#gimbal-off").is_disabled()
             page.goto(url + "/parameters")
             page.click("#gimbal-parameters summary")
             expect_text(page, "#gimbal-parameters-status", "does not offer settings")
-    # A gimbal that is gone is not called old.
+    # A gimbal that is gone is not called stock.
     rig.stop("gimbal")
     wait_for(lambda: rig.status()["pose"]["freshness"] == "stale", "pose did not become stale")
     assert data_off(rig) == (None, 503, "stale")

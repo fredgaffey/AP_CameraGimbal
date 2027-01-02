@@ -4,8 +4,8 @@
 // sitl_gimbal EXTERNAL_TCP_PORT CAMERA_UDP_PORT upright|inverted
 //   EXTERNAL_TCP_PORT  ArduPilot connects here, as to the gimbal's serial port at 115200 baud
 //   CAMERA_UDP_PORT    the camera application's udp:// port, 0 for none
-// Standard input: "roll pitch yaw" of the vehicle in degrees. The gimbal is switched on by the first. Standard output: one JSON line each 0.2 s,
-// with the true direction of the camera.
+// Standard input: "roll pitch yaw" of the vehicle in degrees. The gimbal is switched on by the
+// first, and off and on again by any other line. Standard output: one JSON line each 0.2 s, with the true direction of the camera.
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/tcp.h>
@@ -63,44 +63,17 @@ Sim::Base_Motion base_of(const double rpy[3], bool inverted)
     return m;
 }
 
-}  // namespace
-
-int main(int argc, char **argv)
+// Until the test ends or the power is switched off.
+int run(int external, int camera, bool inverted, int &autopilot, double wanted[3], double rpy[3], bool &off)
 {
-    if (argc != 4) return 2;
-    const int external_port = atoi(argv[1]), camera_port = atoi(argv[2]);
-    const bool inverted = !strcmp(argv[3], "inverted");
-    const int external = listener(SOCK_STREAM, external_port);
-    const int camera = camera_port ? listener(SOCK_DGRAM, camera_port) : -1;
-    fcntl(0, F_SETFL, O_NONBLOCK);
-    sockaddr_in camera_peer{};
-    int autopilot = -1;
-
-    double wanted[3] = {0, 0, 0}, rpy[3];
-    {
-        char line[128] = "";
-        size_t size = 0;
-        while (!strchr(line, '\n') && size < sizeof(line) - 1) {
-            const ssize_t n = read(0, line + size, sizeof(line) - 1 - size);
-            if (n == 0) return 0;
-            size += n > 0 ? static_cast<size_t>(n) : 0;
-            line[size] = 0;
-            usleep(1000);
-            uint8_t lost[4096];  // sent to a gimbal without power
-            if (autopilot < 0) autopilot = accept4(external, nullptr, nullptr, SOCK_NONBLOCK);
-            while (autopilot >= 0 && read(autopilot, lost, sizeof(lost)) > 0) {}
-            while (camera >= 0 && read(camera, lost, sizeof(lost)) > 0) {}
-        }
-        if (sscanf(line, "%lf %lf %lf", &wanted[0], &wanted[1], &wanted[2]) != 3) return 2;
-        memcpy(rpy, wanted, sizeof(rpy));
-    }
+    static sockaddr_in camera_peer{};  // kept: a serial port needs no address
     Sim::Gimbal_Plant plant{Sim::Plant_Config{}};
     plant.set_base(base_of(rpy, inverted));
     Pointing pointing;
     if (!pointing.init(sim_a8_voltage_profile, sim_a8_voltage_gains, Sim::Gimbal_Plant::controller_config(4000))) return 2;
     P::Config config;
     config.stabilised = true;
-    config.camera_must_answer = camera_port != 0;
+    config.camera_must_answer = camera >= 0;
     config.boot_id = static_cast<uint32_t>(clock_us()) | 1U;
     config.build_id = "sitl";
     config.firmware_version = 0x00040900;
@@ -124,11 +97,12 @@ int main(int argc, char **argv)
             text_size += static_cast<size_t>(n);
             text[text_size] = 0;
             while (char *end = static_cast<char *>(memchr(text, '\n', text_size))) {
-                sscanf(text, "%lf %lf %lf", &wanted[0], &wanted[1], &wanted[2]);
+                off |= sscanf(text, "%lf %lf %lf", &wanted[0], &wanted[1], &wanted[2]) != 3;
                 text_size -= static_cast<size_t>(end + 1 - text);
                 memmove(text, end + 1, text_size + 1);
             }
             if (text_size == sizeof(text) - 1) text_size = 0;
+            if (off) return 0;
         }
         if (autopilot < 0 && (autopilot = accept4(external, nullptr, nullptr, SOCK_NONBLOCK)) >= 0) {
             const int on = 1;
@@ -198,4 +172,49 @@ int main(int argc, char **argv)
             seen = attitudes;
         }
     }
+}
+
+}  // namespace
+
+int main(int argc, char **argv)
+{
+    if (argc != 4) return 2;
+    const int external_port = atoi(argv[1]), camera_port = atoi(argv[2]);
+    const bool inverted = !strcmp(argv[3], "inverted");
+    const int external = listener(SOCK_STREAM, external_port);
+    const int camera = camera_port ? listener(SOCK_DGRAM, camera_port) : -1;
+    fcntl(0, F_SETFL, O_NONBLOCK);
+    int autopilot = -1;
+
+    double wanted[3] = {0, 0, 0}, rpy[3];
+    {
+        char line[128] = "";
+        size_t size = 0;
+        while (!strchr(line, '\n') && size < sizeof(line) - 1) {
+            const ssize_t n = read(0, line + size, sizeof(line) - 1 - size);
+            if (n == 0) return 0;
+            size += n > 0 ? static_cast<size_t>(n) : 0;
+            line[size] = 0;
+            usleep(1000);
+            uint8_t lost[4096];  // sent to a gimbal without power
+            if (autopilot < 0) autopilot = accept4(external, nullptr, nullptr, SOCK_NONBLOCK);
+            while (autopilot >= 0 && read(autopilot, lost, sizeof(lost)) > 0) {}
+            while (camera >= 0 && read(camera, lost, sizeof(lost)) > 0) {}
+        }
+        if (sscanf(line, "%lf %lf %lf", &wanted[0], &wanted[1], &wanted[2]) != 3) return 2;
+        memcpy(rpy, wanted, sizeof(rpy));
+    }
+    bool off = false;
+    do {
+        // Everything new, as after a start. Two seconds without power come before a restart.
+        uint8_t lost[4096];
+        for (int i = 0; off && i < 2000; i++) {
+            usleep(1000);
+            if (read(autopilot, lost, sizeof(lost)) == 0) return 0;
+            while (camera >= 0 && read(camera, lost, sizeof(lost)) > 0) {}
+        }
+        off = false;
+        if (run(external, camera, inverted, autopilot, wanted, rpy, off)) return 2;
+    } while (off);
+    return 0;
 }
