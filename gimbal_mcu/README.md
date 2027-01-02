@@ -50,6 +50,8 @@ python3 gimbal_mcu/tests/run_all.py --shard 1/8 --jobs 4 --results shard1.json
 python3 gimbal_mcu/tests/run_all.py --merge shard*.json
 ```
 
+`--quick` runs a few fast cases in under a minute. GitHub runs them for each push, and all shards for pull requests.
+A long case has parts, such as `port/off-wins@2of8`. `--merge` fails unless the parts made every trial once.
 A case that this machine cannot run is reported as skipped, with the reason. After adding a case, run it with
 `--update-cases`.
 
