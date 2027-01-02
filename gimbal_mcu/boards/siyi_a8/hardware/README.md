@@ -11,6 +11,7 @@ python3 network.py                  # the lumped model, best values
 python3 heat3d.py                   # lumped model against the heat equation in 3D
 python3 sample.py stall --where bench --axis pitch   # ranges. All runs: see "Redo the results"
 python3 measure.py my-readings.toml --write          # put bench readings into hardware.toml
+python3 identify.py --units 20      # motor values from the supply's current, on simulated units
 python3 test_hardware.py            # all tests, each also on a broken version
 ```
 
@@ -54,7 +55,7 @@ held at 3.5 to 4.5 V has only the 174 s.
 **Are our bench limits safe?** The settings in this tree are: 1 V for a held joint, and off after 10 s above 1.9 V. They hold in
 all but 0.3 % of cases even at 5 V. Half of stock's times, 57 and 87 s, are safe up to 3 V, but at 5 V 20 % of
 cases pass a limit. So **keep 10 s above 3 V.** If the 57 and 87 s rule is used, use it for 1.9 to 3 V only. Raising
-this needs the winding resistance first.
+this needs the motor's resistance first.
 
 ### Limit on the power supply
 
@@ -96,7 +97,7 @@ the same as 4.5 V at 10 ohm. It protects against shorts and wrong wiring. The fi
 | Accelerometer | Best for minutes. Offset up to 50 mg = 3 deg uncorrected, 0.05 to 1 mg per K | vibration, turns of the vehicle, offset | size is not 1 g. An offset is not seen | noise 0.002 g (0.001 to 0.008). Do not fault below 50 mg, or 3 deg |
 | Encoder | No drift over time. 0.7 deg straightness, 1.1 over temperature, 0.015 deg per K | stuck or wrong reply, weak magnet when hot | joint speed, gyro | noise 0.03 deg (0.015 to 0.2), step 0.088. Do not compare absolute angles closer than 2 deg |
 | IMU temperature | Within about 3 K. It is not the motor's temperature | frozen value | no change in a second | Never use it to judge a motor |
-| Motor temperature | **No sensor.** | | only by voltage and time | the time limits above, or a heat model with a measured resistance |
+| Motor temperature | **No sensor.** | | only by voltage and time | the time limits above. Later perhaps by resistance, see below |
 
 The core's own checks (`core/sensor_guard.cpp`: 20 deg between gravity and joints, 10 and 15 deg for a stuck encoder, 3 deg for a joint
 that does not answer) lie well above these errors, so they need no change.
@@ -104,25 +105,107 @@ that does not answer) lie well above these errors, so they need no change.
 Above 85 degC no claim holds for the IMU or the image sensor. The encoder family is rated to 125 degC. The IMU and encoder types are not read from their
 markings, so these figures are for the families that their registers resemble.
 
+## Motor values without touching the motor wires
+
+`identify.py` holds the procedure: steps, stop rules and sums. It does not move anything itself. A machine with
+`run(step)` does, and today that is only the simulation in `identify_sim.py`. **It has never run on hardware.**
+No step uses more than 2 V, which is safe for an hour on a bench in every sample above. One motor takes about five minutes.
+
+1. **Direction.** A vector that stands still moves 80 electrical degrees to each side. The rotor must follow, the same way and in the same place.
+2. **Resistance.** The joint loop holds the joint. Volts along the rotor's field are added, which make heat and no torque:
+   `input power = 1.5 V^2 / R / efficiency`. 24 readings at 1.5 and 2 V, both signs and four angles, each between two at 0 V, so that
+   the drifting load of the camera drops out. The result includes the driver and wiring, as the motor model needs.
+3. **The MCU's nine current inputs.** The same runs show which input follows which phase, and the supply gives the scale.
+   Stock turns these readings into `(volts - 1.65) * 4000`, probably mA, which would be 310 counts per ampere.
+   If that agrees with the supply, both are used.
+4. **Torque constant.** Best: stick a known weight on the camera (0.74 mN m in the simulation, such as 5 g at 15 mm) and turn slowly
+   both ways with and without it. Yaw does not feel a weight, unless the unit lies on its side. Or: the volts that remain beyond the current when the joint turns at 126 deg/s.
+5. **Friction and cogging** from a slow turn both ways, **inertia** from short pushes.
+6. **Winding temperature.** The same resistance reading before and after two minutes at 2 V.
+
+Simulated units with everything drawn from the bounds, 80 per row. The error is from the truth. All have the 9 V rail measured with a
+voltmeter at its test point, except one row.
+
+| Resistance: supply and MCU readings | Typical error | 95 % below |
+| --- | --- | --- |
+| Display in steps of 10 mA, MCU inputs usable in some units | 2.2 % | 7 % |
+| 1 mA, the same | 2.1 % | 6 % |
+| 1 mA, rail not measured | 3.2 % | 11 % |
+| 10 mA, MCU inputs useless | 3.2 % | 9 % |
+| 1 mA, MCU inputs useless | 2.7 % | 10 % |
+| Logger with 0.1 mA, 50 a second, MCU inputs useless | 2.5 % | 10 % |
+
+| Other values, 1 mA display | Typical error | 95 % below | Stated error holds the truth (2 standard errors) |
+| --- | --- | --- | --- |
+| Counts per ampere of the MCU inputs | 2 % | 7 % | 98 % |
+| Torque constant, by weight | 2.5 % | 10 % | 98 % |
+| Torque constant, by turning (needs the MCU inputs) | 10 % | 34 % | 97 % |
+| Friction in volts | 8 % | 20 % | 98 % |
+| Cogging in volts | 7 % | 43 % | 100 %, errors stated too large |
+| Inertia | 4.5 % | 32 %, or 12 % with the weight | 96 % |
+| Warming of the winding (needs the MCU inputs) | 1 K | 4.5 K | 100 % |
+| Inductance | not possible | | readings at 500 Hz, and the current settles in 0.2 ms |
+
+| Fault, 60 units each (open phase 40) | Stopped before the other tests |
+| --- | --- |
+| Wrong phase order | all, three of them named as reversed |
+| Reversed motor | all |
+| Disconnected motor | all, also with a 10 mA display. 3 to 5 named as jammed |
+| One open phase | all, but mostly named as reversed or a wrong encoder zero. A few get as far as the resistance step |
+| None | 1 healthy unit of 80 was stopped as well: a weak motor with much friction |
+
+**What limits it.** The converter's efficiency is not known, only guessed at 80 to 94 %. That alone is 3 % of resistance, and a better display does not help.
+The rail enters squared. The simulation assumes that the camera's load flickers by 2 to 12 mA. That helps a coarse display, because it
+moves the rounding. With a perfectly steady load, 10 mA steps would be worse than shown.
+
+**Temperature instead of a timer?** Only if the MCU's inputs turn out to measure phase current. Then 4.5 K is good enough to protect a
+motor that limits at 120 degC, and it could later replace the 10 s timer. The supply alone is too coarse: 3 % of resistance is 8 K in the best case, and
+the camera's load changes as much. Until the inputs are understood, the timers stay.
+
+### Which supply
+
+| | |
+| --- | --- |
+| Must have | 12 V, 1.5 A, adjustable current limit, display steps of 10 mA or finer |
+| Buy | steps of **1 mA**, readable by a computer over USB. Makers' examples: Korad KA3005P, Owon SPE series. Their low-current accuracy is from listings and forum posts, so check before buying. Only steps matter here, a constant error drops out |
+| Not needed | 0.1 mA. A Nordic PPK2 does not fit: it gives at most 5 V |
+
+One motor at 10 ohm and 2 V adds 0.05 A at 12 V, 0.02 A at 25 ohm, 0.17 A at 3 ohm.
+
+### What the firmware and the runner lack
+
+The runner, its safety rules and the link belong to `gimbal_mcu/rig` (branch `gimbal-mcu-tuning-rig`). It should import `identify.py`
+and give it a machine. The steps, limits and sums stay here, and only here. From its `docs/tuning-rig.md` and `bench_stream.h` as of 2 January 2027:
+
+| Missing | Why |
+| --- | --- |
+| The tuning requests 0x73 to 0x77 | No firmware answers them yet |
+| Test signal **field**: volts along the rotor's field, either sign, with the joint loop running | Step 2, 3 and 6. Our commutation has only torque volts today |
+| Test signal **still vector**: fixed electrical angle from the start position, rising in 0.2 s, loop of that motor off | Step 1 |
+| Whole vector at most 2 V during a test, both parts together | The limit of today counts torque volts only |
+| Field volts and vector angle in the stream | To know what was applied |
+| All **nine** raw current readings, as means over each frame | The stream has three, "per motor", and the largest. Nobody knows which input belongs to which motor |
+| Current inputs converted at a fixed point of the PWM cycle | They are now read one per pass of the main loop |
+| A reader for the supply, with the time of each reading | Step 2 |
+| The bench rule "1 V for a held joint, 5 s" must not count field volts | They do not push. The heat is covered by the 2 V limit |
+
 ## Measure these first
 
 Share of today's range (winding at 174 s and 5 V) that is left after a reading, from `measure.py --rank`:
 
-| Reading | Tool | Range left |
+| Reading | How | Range left |
 | --- | --- | --- |
-| 1. Resistance between motor wires, cold, all three motors | multimeter, power off | 54 % |
-| 2. Case temperature after ten minutes at 1.5 V, with 1 | sticker or infrared | 38 % |
-| 3. Are the arms metal or plastic, with 1 | look at a scratch, or continuity with a meter | 39 % |
-| 4. Wire resistance within 5 s of switching off, with 1 | multimeter | 42 % |
-| 5. Cooling curve of the case, with 1 | infrared and a clock | 52 % |
-| 6. Volts at the test point marked 9V, and input current | multimeter, supply | no change here, but every voltage scales with the rail |
+| 1. Resistance of all three motors | `identify.py`, no wires touched | 55 % |
+| 2. Case temperature after ten minutes at 2 V, with 1 | sticker or infrared | 35 % |
+| 3. Are the arms metal or plastic, with 1 | look at a scratch, or continuity with a meter | 40 % |
+| 4. Warming of the winding in two minutes at 2 V, with 1 | `identify.py`, if the MCU's inputs are usable | 44 % |
+| 5. Cooling curve of the case, with 1 | infrared and a clock | 53 % |
+| 6. Volts at the test point marked 9V, and input current | voltmeter, supply | no change here, but the worst errors of 1 fall from 11 to 6 % |
 
-Reading 1 decides most: below about 6 ohm between two wires (3 per phase), stop and ask again. The full drive of
-one motor plus the electronics stays within the maker's 12 W only above about 6 ohm per phase, which hints
-that the low end is unlikely. Readings at 1.5 V need more than the 1 V that the bench build allows a held joint, and must not be used to
-raise limits by themselves.
+Reading 1 decides most: below 3 ohm per phase, stop and ask again. The full drive of one motor plus the electronics stays within the
+maker's 12 W only above about 6 ohm per phase, which hints that the low end is unlikely.
 
-`readings-example.toml` shows the form. `measure.py` replaces the value for 1 and 6, and for the others keeps the samples that agree.
+`readings-example.toml` shows the form, and `identify.readings()` writes its part. `measure.py` replaces the values for 1 and 6, and for the others keeps the samples that agree.
 
 ## How the model is made and checked
 
@@ -154,4 +237,5 @@ Sources with links and dates are in `hardware.toml`. Nobody else's drawings, pic
 
 `results.json` comes from nine `sample.py stall` runs (`--where bench|hot|flight`, `--axis yaw|roll|pitch`, 3000 samples), one
 `sample.py steady --samples 5000`, and `sample.py merge`. The rows for 3 and 4 V come from 1500 samples and are not in the file. The test
-`results_are_current` fails when `hardware.toml` has changed since.
+`results_are_current` fails when `hardware.toml` has changed since. `identify-results.json` holds the
+`identify.py` runs: `--units 80` with `--resolution`, `--rate`, `--rail-measured` and `--readings`, and `--units 60 --fault`.

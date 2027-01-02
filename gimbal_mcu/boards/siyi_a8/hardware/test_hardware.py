@@ -21,6 +21,8 @@ from scipy.linalg import expm  # noqa: E402
 
 import hardware  # noqa: E402
 import heat3d  # noqa: E402
+import identify  # noqa: E402
+import identify_sim  # noqa: E402
 import measure  # noqa: E402
 import network  # noqa: E402
 import sample  # noqa: E402
@@ -215,15 +217,15 @@ def bench_readings():
     held = dict(axis="pitch", volts=1.9, seconds=600, room_c=21)
     told = dict(measure.predict(hw, truth, [held]))
     r = float(truth["motor.r_pitch_ohm"][0])
-    readings = {"date": "test", "winding": [dict(axis="pitch", between_wires_ohm=2 * r, room_c=25)],
-                "held": [dict(held, motor_case_c=float(told["case"][0]), half_cooled_s=float(told["half"][0]))]}
+    readings = {"date": "test", "identified": [dict(axis="pitch", resistance=r + hw["driver.r_bridge_ohm"], resistance_error=0.02 * r)],
+                "held": [dict(held, motor_case_c=float(told["case"][0]), winding_warmed=float(told["winding"][0]), half_cooled_s=float(told["half"][0]))]}
     with contextlib.redirect_stdout(io.StringIO()) as said:
         measure.direct(hw, readings)
         measure.narrow(hw, readings, n=1500)
     e = hw.entries["motor.r_pitch_ohm"]
     expect(e["low"] <= r <= e["high"] and e["kind"] == "measured", f"true {r:.3g} ohm, file says {e['low']:.3g} to {e['high']:.3g}")
     a, b, c, d = map(float, re.search(r"air: (\d+) to (\d+) before these temperatures, (\d+) to (\d+)", said.getvalue()).groups())
-    expect(d - c < 0.8 * (b - a), "two temperatures did not narrow the answer")
+    expect(d - c < 0.8 * (b - a), "the temperatures did not narrow the answer")
     with tempfile.TemporaryDirectory() as tmp:
         hw.path = Path(tmp) / "h.toml"
         hw.path.write_text(TOML)
@@ -239,7 +241,53 @@ def bench_readings():
     raise AssertionError("an impossible temperature was accepted")
 
 
-CHECKS = [definition, mass_and_size, network_keeps_energy, network_in_time, motor_loss, cubes_against_formulas,
+def motor_identified():
+    """Simulated units with unknown everything. 40 s each at most, so only a few here: see identify.py --units."""
+    hw = from_text(TOML)
+    for seed in (300, 301, 302, 304):      # roll, pitch and yaw, with and without usable current inputs
+        unit = identify_sim.Unit(hw, seed, identify.Meter(0.001), readings="dead" if seed == 304 else "good", rail_measured=True)
+        out = identify.Result(unit.axis)
+        identify.check_direction(unit, out)
+        identify.resistance(unit, *unit.rail_reading(), out)
+        value, error, _ = out.values["resistance"]
+        expect(abs(value - unit.r_cold) < 2.5 * error and error < 0.12 * value, f"unit {seed}: {value:.2f} +- {error:.2f} ohm, really {unit.r_cold:.2f}")
+        found = [out.channels[p][0] for p in "ABC"] if out.channels else None
+        expect(found == (None if seed == 304 else list(unit.place)), f"unit {seed}: wrong current inputs {found}")
+
+
+def motor_faults_stop(faults=("order", "reversed", "open", "one phase")):
+    hw = from_text(TOML)
+    words = {"order": "wrong way", "reversed": "pulls away", "open": "disconnected", "one phase": ""}
+    for fault in faults:
+        for seed in (1, 2, 3):
+            unit = identify_sim.Unit(hw, seed, identify.Meter(0.001), fault=fault)
+            try:
+                identify.identify(unit, unit.axis)
+            except identify.Stop as e:
+                expect(words[fault] in str(e) or "wrong phase order" in str(e), f"{fault}: {e}")
+                expect(getattr(unit, "stopped", False), f"{fault}: motors were left on")
+                continue
+            raise AssertionError(f"{fault}, unit {seed}: not noticed")
+
+
+def motor_voltage_is_small():
+    """No step may ask for more than 2 V or leave a small range of the joint."""
+    hw, steps = from_text(TOML), []
+    unit = identify_sim.Unit(hw, 301, identify.Meter(0.001), readings="good")
+    run = unit.run
+    def watch(step):
+        r = run(step)
+        steps.append((step, max(abs(step.volts), np.hypot(r.q_v, r.d_v).max()), np.abs(identify.joint_deg(r.count)).max()))
+        return r
+    unit.run = watch
+    identify.identify(unit, unit.axis)
+    worst = max(steps, key=lambda s: s[1])
+    expect(worst[1] <= 2.0 + 1e-6, f"{worst[0]} uses {worst[1]:.2f} V")
+    far = max(steps, key=lambda s: s[2])
+    expect(far[2] < 45, f"{far[0]} moves the joint {far[2]:.0f} deg from neutral")
+
+
+CHECKS = [motor_identified, motor_faults_stop, motor_voltage_is_small, definition, mass_and_size, network_keeps_energy, network_in_time, motor_loss, cubes_against_formulas,
           network_against_cubes, simulator_settings, fusion_follows_heat, results_are_current, bench_settings, bench_readings]
 
 
@@ -281,6 +329,9 @@ def loss_times_two(net, q):
 
 
 BROKEN = {
+    motor_identified: lambda: mock.patch.object(identify, "ASSUMED_RAIL_V", 8.0),
+    motor_faults_stop: lambda: mock.patch.object(identify, "check_direction", lambda machine, out: None),
+    motor_voltage_is_small: lambda: mock.patch.object(identify, "LEVELS", (3.0, -3.0)),
     definition: lambda: mock.patch.object(hardware, "KINDS", {"measured", "published", "derived", "guessed", "sure"}),
     mass_and_size: lambda: toml("rho = 7600", "rho = 23000"),
     network_keeps_energy: lambda: after(network.Network, "__init__", one_way),
@@ -292,7 +343,7 @@ BROKEN = {
     fusion_follows_heat: contextlib.nullcontext,
     results_are_current: lambda: toml("r_pitch_ohm = { value = 10, low = 3", "r_pitch_ohm = { value = 6, low = 2"),
     bench_settings: contextlib.nullcontext,
-    bench_readings: lambda: mock.patch.object(measure, "direct", lambda hw, r, _real=measure.direct: _real(hw, {**r, "winding": [dict(w, between_wires_ohm=1.5 * w["between_wires_ohm"]) for w in r["winding"]]})),
+    bench_readings: lambda: mock.patch.object(measure, "direct", lambda hw, r, _real=measure.direct: _real(hw, {**r, "identified": [dict(w, resistance=1.5 * w["resistance"]) for w in r["identified"]]})),
 }
 ARGUMENTS = {  # broken source text instead of a broken module
     fusion_follows_heat: lambda: (lambda s: s.replace("BIAS_LIMIT_RADS = 0.06108652f", "BIAS_LIMIT_RADS = 0.0f"),),

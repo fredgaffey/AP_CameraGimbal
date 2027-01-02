@@ -4,13 +4,15 @@
 # The numbers below are INVENTED.
 date = "2027-01-15"
 
-# Ohmmeter between two of the three motor wires, unit off and cold. Subtract the reading with the tips together.
-[[winding]]
+# Written by identify.py, one block per motor. Driver and wiring are included in the resistance.
+[[identified]]
 axis = "pitch"
-between_wires_ohm = 19.0
-room_c = 21
+resistance = 9.9             # ohm
+resistance_error = 0.5
+kt_from_weight = 0.031       # N m/A
+kt_from_weight_error = 0.003
 
-# Meter on the supply after ten minutes, motors locked.
+# The supply's reading after ten minutes, motors locked.
 [input]
 volts = 12.0
 amps = 0.38
@@ -19,14 +21,14 @@ amps = 0.38
 [rail]
 volts = 9.05
 
-# One motor held still at a small voltage, room air, no fan. Give any of the three results.
+# One motor held still with 2 V, room air, no fan. Give any of the three results.
 [[held]]
 axis = "pitch"
-volts = 1.0
+volts = 2.0
 seconds = 600
 room_c = 21
-motor_case_c = 26.0          # sticker or infrared on the fixed side of the motor
-between_wires_ohm = 19.6     # within 5 s of switching off: copper is its own thermometer
+motor_case_c = 32.0          # sticker or infrared on the fixed side of the motor
+winding_warmed = 17          # K, by its resistance, from identify.py
 half_cooled_s = 170          # until the case has lost half of its rise
 
 # Base of the unit after 30 minutes, motors locked.

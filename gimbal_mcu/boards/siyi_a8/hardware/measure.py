@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Puts bench readings into hardware.toml. See readings-example.toml.
 
-Resistance, rail and input power replace their values at once. Temperatures do not belong to one value:
+Resistance and torque constant (from identify.py), rail and input power replace their values at once. Temperatures do not belong to one value:
 the model runs many samples and keeps those that agree with the reading, which narrows several bounds.
 
     measure.py my-readings.toml [--write]
@@ -18,8 +18,7 @@ import numpy as np
 from hardware import load
 from network import AXES, ID, Network, junctions
 
-COPPER = 0.00393
-ERROR = {"case": 2.0, "copper": 4.0, "half": 0.15, "base": 3.0}  # K, K, share, K
+ERROR = {"case": 2.0, "winding": 4.0, "half": 0.15, "base": 3.0}  # K, K, share, K
 
 
 def put(hw, name, value, error, source):
@@ -31,9 +30,13 @@ def put(hw, name, value, error, source):
 
 def direct(hw, r):
     source = f"bench {r['date']}"
-    for w in r.get("winding", []):
-        phase = w["between_wires_ohm"] / 2 / (1 + COPPER * (w["room_c"] - 25))
-        put(hw, f"motor.r_{w['axis']}_ohm", phase, 0.05 * phase, source)
+    bridge = hw["driver.r_bridge_ohm"]
+    for m in r.get("identified", []):    # bridge and wiring are in the reading, and the copper is at 25 degC or so
+        put(hw, f"motor.r_{m['axis']}_ohm", m["resistance"] - bridge, 2 * m["resistance_error"], source)
+    found = [(m[k], m[k + "_error"]) for m in r.get("identified", []) for k in ("kt_from_weight", "kt_from_emf") if k in m]
+    if found:                            # one value for all three motors
+        value, error = min(found, key=lambda x: x[1] / x[0])
+        put(hw, "motor.kt_nm_per_a", value, 2 * error, source)
     if "rail" in r:
         put(hw, "supply.motor_rail_v", r["rail"]["volts"], 0.05, source)
     if "input" in r:
@@ -50,10 +53,11 @@ def predict(hw, values, held=(), base=None):
         warm = net.steady([[0, 0, 0]], room)
         for _, t, _ in net.run(warm, [[h["volts"] if k == i else 0 for k in range(3)]], room, [h["seconds"]], first_dt=1.0):
             pass
-        j = junctions(net, t, room)
+        j, j0 = junctions(net, t, room), junctions(net, warm, room)
         case, hot, cool = (j[:, ID[f"{p}_{h['axis']}"]] for p in ("bracket", "hot", "cool"))
-        out += [("case", case), ("copper", hot / 3 + cool * 2 / 3)]
-        before = junctions(net, warm, room)[:, ID["bracket_" + h["axis"]]]
+        copper0 = j0[:, ID[f"hot_{h['axis']}"]] / 3 + j0[:, ID[f"cool_{h['axis']}"]] * 2 / 3
+        out += [("case", case), ("winding", hot / 3 + cool * 2 / 3 - copper0)]
+        before = j0[:, ID["bracket_" + h["axis"]]]
         half, last, last_t = np.full(net.n, np.nan), case, 0.0
         for now, t, _ in net.run(t, [[0, 0, 0]], room, [2400], first_dt=2.0):
             c = junctions(net, t, room)[:, ID["bracket_" + h["axis"]]]
@@ -86,14 +90,7 @@ def narrow(hw, r, n=4000):
     told = predict(hw, values, held, r.get("base"))
     seen = []
     for h in held:
-        copper = None
-        if "between_wires_ohm" in h:
-            cold = [w for w in r.get("winding", []) if w["axis"] == h["axis"]]
-            if not cold:
-                raise SystemExit(f"{h['axis']}: a hot resistance needs the cold one under [[winding]] as well")
-            ratio = h["between_wires_ohm"] / cold[0]["between_wires_ohm"]
-            copper = (ratio * (1 + COPPER * (cold[0]["room_c"] - 25)) - 1) / COPPER + 25
-        seen += [h.get("motor_case_c"), copper, h.get("half_cooled_s")]
+        seen += [h.get("motor_case_c"), h.get("winding_warmed"), h.get("half_cooled_s")]
     seen += [r["base"]["celsius"]] if "base" in r else []
     log = sum((weigh(k, p, s) for (k, p), s in zip(told, seen) if s is not None), np.zeros(n))
     w = np.exp(log - log.max())
@@ -147,14 +144,15 @@ def rank(hw, n=3000, truths=60):
     for _, t, _ in net.run(net.steady([[0, 0, 0]], 25.0), [[0, 0, 5]], 25.0, [174]):
         pass
     answer = junctions(net, t, 25.0)[:, ID["hot_pitch"]]
-    told = dict(predict(hw, values, [dict(axis="pitch", volts=1.5, seconds=600, room_c=21)], dict(room_c=21)))
+    told = dict(predict(hw, values, [dict(axis="pitch", volts=2.0, seconds=600, room_c=21)], dict(room_c=21)))
+    told2 = dict(predict(hw, values, [dict(axis="pitch", volts=2.0, seconds=120, room_c=21)]))
     r = np.log(values["motor.r_pitch_ohm"])
     power = values["electronics.total_w"]
     arm = values["material.k_arm_w_mk"]
     errors = {
-        "winding resistance, cold": lambda i: -0.5 * ((r - r[i]) / 0.03) ** 2,
-        "case temperature held at 1.5 V": lambda i: weigh("case", told["case"], told["case"][i]),
-        "hot resistance held at 1.5 V": lambda i: weigh("copper", told["copper"], told["copper"][i]),
+        "resistance by power draw": lambda i: -0.5 * ((r - r[i]) / 0.06) ** 2,
+        "case temperature held at 2 V": lambda i: weigh("case", told["case"], told["case"][i]),
+        "winding warming at 2 V, by its resistance": lambda i: weigh("winding", told2["winding"], told2["winding"][i]),
         "cooling curve of the case": lambda i: weigh("half", told["half"], told["half"][i]),
         "are the arms metal or plastic": lambda i: np.where(arm == arm[i], 0.0, -50.0),
         "base temperature": lambda i: weigh("base", told["base"], told["base"][i]),
@@ -171,7 +169,7 @@ def rank(hw, n=3000, truths=60):
         return float(np.mean(widths))
 
     out = {k: left([k]) for k in errors}
-    first = "winding resistance, cold"
+    first = "resistance by power draw"
     for k in list(errors)[1:5]:
         out[f"{first} + {k}"] = left([first, k])
     return out

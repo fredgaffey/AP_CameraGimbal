@@ -1,0 +1,563 @@
+{
+ "dead1": {
+  "units": 80,
+  "resolution_a": 0.001,
+  "options": {
+   "fault": "",
+   "readings": "dead",
+   "rail_measured": true
+  },
+  "values": {
+   "resistance": {
+    "units": 79,
+    "error_half": 2.67,
+    "error_95": 10.03,
+    "said": 5.12,
+    "within_2": 0.987,
+    "in": "%"
+   },
+   "resistance_supply": {
+    "units": 79,
+    "error_half": 2.67,
+    "error_95": 10.03,
+    "said": 5.12,
+    "within_2": 0.987,
+    "in": "%"
+   },
+   "kt_from_weight": {
+    "units": 51,
+    "error_half": 2.59,
+    "error_95": 9.5,
+    "said": 7.63,
+    "within_2": 1.0,
+    "in": "%"
+   },
+   "torque_per_volt": {
+    "units": 51,
+    "error_half": 1.59,
+    "error_95": 7.28,
+    "said": 5.18,
+    "within_2": 1.0,
+    "in": "%"
+   },
+   "friction_volts": {
+    "units": 79,
+    "error_half": 7.94,
+    "error_95": 19.31,
+    "said": 13.08,
+    "within_2": 0.975,
+    "in": "%"
+   },
+   "cogging_volts_rms": {
+    "units": 79,
+    "error_half": 7.29,
+    "error_95": 42.6,
+    "said": 48.98,
+    "within_2": 1.0,
+    "in": "%"
+   },
+   "inertia": {
+    "units": 51,
+    "error_half": 3.74,
+    "error_95": 12.14,
+    "said": 7.49,
+    "within_2": 0.98,
+    "in": "%"
+   }
+  },
+  "stops": {
+   "the motor pulls away from where the vector points: reversed motor, wrong encoder zero or wrong phase order": 1
+  }
+ },
+ "dead10": {
+  "units": 80,
+  "resolution_a": 0.01,
+  "options": {
+   "fault": "",
+   "readings": "dead",
+   "rail_measured": true
+  },
+  "values": {
+   "resistance": {
+    "units": 79,
+    "error_half": 3.2,
+    "error_95": 9.19,
+    "said": 6.36,
+    "within_2": 0.987,
+    "in": "%"
+   },
+   "resistance_supply": {
+    "units": 79,
+    "error_half": 3.2,
+    "error_95": 9.19,
+    "said": 6.36,
+    "within_2": 0.987,
+    "in": "%"
+   },
+   "kt_from_weight": {
+    "units": 51,
+    "error_half": 3.02,
+    "error_95": 9.84,
+    "said": 8.81,
+    "within_2": 1.0,
+    "in": "%"
+   },
+   "torque_per_volt": {
+    "units": 51,
+    "error_half": 1.59,
+    "error_95": 7.28,
+    "said": 5.18,
+    "within_2": 1.0,
+    "in": "%"
+   },
+   "friction_volts": {
+    "units": 79,
+    "error_half": 7.94,
+    "error_95": 19.31,
+    "said": 13.08,
+    "within_2": 0.975,
+    "in": "%"
+   },
+   "cogging_volts_rms": {
+    "units": 79,
+    "error_half": 7.29,
+    "error_95": 42.6,
+    "said": 48.98,
+    "within_2": 1.0,
+    "in": "%"
+   },
+   "inertia": {
+    "units": 51,
+    "error_half": 3.74,
+    "error_95": 12.14,
+    "said": 7.49,
+    "within_2": 0.98,
+    "in": "%"
+   }
+  },
+  "stops": {
+   "the motor pulls away from where the vector points: reversed motor, wrong encoder zero or wrong phase order": 1
+  }
+ },
+ "deadlog": {
+  "units": 80,
+  "resolution_a": 0.0001,
+  "options": {
+   "fault": "",
+   "readings": "dead",
+   "rail_measured": true
+  },
+  "values": {
+   "resistance": {
+    "units": 79,
+    "error_half": 2.45,
+    "error_95": 9.67,
+    "said": 5.1,
+    "within_2": 0.962,
+    "in": "%"
+   },
+   "resistance_supply": {
+    "units": 79,
+    "error_half": 2.45,
+    "error_95": 9.67,
+    "said": 5.1,
+    "within_2": 0.962,
+    "in": "%"
+   },
+   "kt_from_weight": {
+    "units": 51,
+    "error_half": 3.2,
+    "error_95": 10.62,
+    "said": 7.56,
+    "within_2": 1.0,
+    "in": "%"
+   },
+   "torque_per_volt": {
+    "units": 51,
+    "error_half": 1.59,
+    "error_95": 7.28,
+    "said": 5.18,
+    "within_2": 1.0,
+    "in": "%"
+   },
+   "friction_volts": {
+    "units": 79,
+    "error_half": 7.94,
+    "error_95": 19.31,
+    "said": 13.08,
+    "within_2": 0.975,
+    "in": "%"
+   },
+   "cogging_volts_rms": {
+    "units": 79,
+    "error_half": 7.29,
+    "error_95": 42.6,
+    "said": 48.98,
+    "within_2": 1.0,
+    "in": "%"
+   },
+   "inertia": {
+    "units": 51,
+    "error_half": 3.74,
+    "error_95": 12.14,
+    "said": 7.49,
+    "within_2": 0.98,
+    "in": "%"
+   }
+  },
+  "stops": {
+   "the motor pulls away from where the vector points: reversed motor, wrong encoder zero or wrong phase order": 1
+  }
+ },
+ "onephase": {
+  "units": 40,
+  "resolution_a": 0.001,
+  "options": {
+   "fault": "one phase",
+   "readings": "",
+   "rail_measured": false
+  },
+  "values": {},
+  "stops": {
+   "the motor pulls away from where the vector points: reversed motor, wrong encoder zero or wrong phase order": 36,
+   "no current seen by the supply or the MCU: disconnected, or the display is too coarse": 4
+  }
+ },
+ "open": {
+  "units": 60,
+  "resolution_a": 0.001,
+  "options": {
+   "fault": "open",
+   "readings": "",
+   "rail_measured": false
+  },
+  "values": {},
+  "stops": {
+   "no movement and no current: the motor is disconnected": 57,
+   "current flows but the joint does not follow 2.0 V: jammed joint, open phase or very weak motor": 3
+  }
+ },
+ "open10": {
+  "units": 60,
+  "resolution_a": 0.01,
+  "options": {
+   "fault": "open",
+   "readings": "dead",
+   "rail_measured": false
+  },
+  "values": {},
+  "stops": {
+   "no movement and no current: the motor is disconnected": 55,
+   "current flows but the joint does not follow 2.0 V: jammed joint, open phase or very weak motor": 5
+  }
+ },
+ "order": {
+  "units": 60,
+  "resolution_a": 0.001,
+  "options": {
+   "fault": "order",
+   "readings": "",
+   "rail_measured": false
+  },
+  "values": {},
+  "stops": {
+   "the motor turns the wrong way: wrong phase order or encoder direction": 57,
+   "the motor pulls away from where the vector points: reversed motor, wrong encoder zero or wrong phase order": 3
+  }
+ },
+ "reversed": {
+  "units": 60,
+  "resolution_a": 0.001,
+  "options": {
+   "fault": "reversed",
+   "readings": "",
+   "rail_measured": false
+  },
+  "values": {},
+  "stops": {
+   "the motor pulls away from where the vector points: reversed motor, wrong encoder zero or wrong phase order": 60
+  }
+ },
+ "typ1": {
+  "units": 80,
+  "resolution_a": 0.001,
+  "options": {
+   "fault": "",
+   "readings": "",
+   "rail_measured": true
+  },
+  "values": {
+   "resistance": {
+    "units": 79,
+    "error_half": 2.05,
+    "error_95": 6.27,
+    "said": 4.09,
+    "within_2": 1.0,
+    "in": "%"
+   },
+   "resistance_supply": {
+    "units": 79,
+    "error_half": 2.81,
+    "error_95": 8.63,
+    "said": 5.26,
+    "within_2": 1.0,
+    "in": "%"
+   },
+   "counts_per_a": {
+    "units": 64,
+    "error_half": 2.31,
+    "error_95": 6.75,
+    "said": 3.76,
+    "within_2": 0.984,
+    "in": "%"
+   },
+   "kt_from_weight": {
+    "units": 51,
+    "error_half": 2.48,
+    "error_95": 9.6,
+    "said": 6.99,
+    "within_2": 0.98,
+    "in": "%"
+   },
+   "kt_from_emf": {
+    "units": 64,
+    "error_half": 10.09,
+    "error_95": 34.3,
+    "said": 18.25,
+    "within_2": 0.969,
+    "in": "%"
+   },
+   "torque_per_volt": {
+    "units": 75,
+    "error_half": 2.91,
+    "error_95": 31.04,
+    "said": 5.34,
+    "within_2": 0.96,
+    "in": "%"
+   },
+   "friction_volts": {
+    "units": 79,
+    "error_half": 7.62,
+    "error_95": 19.65,
+    "said": 13.08,
+    "within_2": 0.975,
+    "in": "%"
+   },
+   "cogging_volts_rms": {
+    "units": 79,
+    "error_half": 7.06,
+    "error_95": 42.59,
+    "said": 48.95,
+    "within_2": 1.0,
+    "in": "%"
+   },
+   "inertia": {
+    "units": 75,
+    "error_half": 4.49,
+    "error_95": 32.0,
+    "said": 7.89,
+    "within_2": 0.96,
+    "in": "%"
+   },
+   "winding_warmed": {
+    "units": 64,
+    "error_half": 0.95,
+    "error_95": 4.53,
+    "said": 3.99,
+    "within_2": 1.0,
+    "in": "K or deg"
+   }
+  },
+  "stops": {
+   "the motor pulls away from where the vector points: reversed motor, wrong encoder zero or wrong phase order": 1
+  }
+ },
+ "typ10": {
+  "units": 80,
+  "resolution_a": 0.01,
+  "options": {
+   "fault": "",
+   "readings": "",
+   "rail_measured": true
+  },
+  "values": {
+   "resistance": {
+    "units": 79,
+    "error_half": 2.24,
+    "error_95": 7.01,
+    "said": 4.39,
+    "within_2": 1.0,
+    "in": "%"
+   },
+   "resistance_supply": {
+    "units": 79,
+    "error_half": 3.08,
+    "error_95": 8.53,
+    "said": 6.36,
+    "within_2": 1.0,
+    "in": "%"
+   },
+   "counts_per_a": {
+    "units": 64,
+    "error_half": 2.49,
+    "error_95": 6.91,
+    "said": 4.13,
+    "within_2": 0.984,
+    "in": "%"
+   },
+   "kt_from_weight": {
+    "units": 51,
+    "error_half": 3.03,
+    "error_95": 9.22,
+    "said": 7.41,
+    "within_2": 0.98,
+    "in": "%"
+   },
+   "kt_from_emf": {
+    "units": 64,
+    "error_half": 10.09,
+    "error_95": 34.3,
+    "said": 18.25,
+    "within_2": 0.969,
+    "in": "%"
+   },
+   "torque_per_volt": {
+    "units": 75,
+    "error_half": 2.91,
+    "error_95": 31.49,
+    "said": 5.34,
+    "within_2": 0.96,
+    "in": "%"
+   },
+   "friction_volts": {
+    "units": 79,
+    "error_half": 7.62,
+    "error_95": 19.65,
+    "said": 13.08,
+    "within_2": 0.975,
+    "in": "%"
+   },
+   "cogging_volts_rms": {
+    "units": 79,
+    "error_half": 7.06,
+    "error_95": 42.59,
+    "said": 48.95,
+    "within_2": 1.0,
+    "in": "%"
+   },
+   "inertia": {
+    "units": 75,
+    "error_half": 4.43,
+    "error_95": 32.36,
+    "said": 7.89,
+    "within_2": 0.96,
+    "in": "%"
+   },
+   "winding_warmed": {
+    "units": 64,
+    "error_half": 0.95,
+    "error_95": 4.53,
+    "said": 3.99,
+    "within_2": 1.0,
+    "in": "K or deg"
+   }
+  },
+  "stops": {
+   "the motor pulls away from where the vector points: reversed motor, wrong encoder zero or wrong phase order": 1
+  }
+ },
+ "typ1norail": {
+  "units": 80,
+  "resolution_a": 0.001,
+  "options": {
+   "fault": "",
+   "readings": "",
+   "rail_measured": false
+  },
+  "values": {
+   "resistance": {
+    "units": 79,
+    "error_half": 3.18,
+    "error_95": 11.47,
+    "said": 4.35,
+    "within_2": 1.0,
+    "in": "%"
+   },
+   "resistance_supply": {
+    "units": 79,
+    "error_half": 4.0,
+    "error_95": 13.21,
+    "said": 7.13,
+    "within_2": 0.962,
+    "in": "%"
+   },
+   "counts_per_a": {
+    "units": 64,
+    "error_half": 2.22,
+    "error_95": 7.3,
+    "said": 4.2,
+    "within_2": 1.0,
+    "in": "%"
+   },
+   "kt_from_weight": {
+    "units": 51,
+    "error_half": 3.16,
+    "error_95": 10.14,
+    "said": 8.13,
+    "within_2": 0.98,
+    "in": "%"
+   },
+   "kt_from_emf": {
+    "units": 64,
+    "error_half": 11.88,
+    "error_95": 38.59,
+    "said": 17.71,
+    "within_2": 0.969,
+    "in": "%"
+   },
+   "torque_per_volt": {
+    "units": 75,
+    "error_half": 3.89,
+    "error_95": 24.35,
+    "said": 5.38,
+    "within_2": 0.973,
+    "in": "%"
+   },
+   "friction_volts": {
+    "units": 79,
+    "error_half": 7.57,
+    "error_95": 19.57,
+    "said": 13.03,
+    "within_2": 0.975,
+    "in": "%"
+   },
+   "cogging_volts_rms": {
+    "units": 79,
+    "error_half": 7.79,
+    "error_95": 39.6,
+    "said": 49.58,
+    "within_2": 1.0,
+    "in": "%"
+   },
+   "inertia": {
+    "units": 75,
+    "error_half": 4.43,
+    "error_95": 26.17,
+    "said": 7.89,
+    "within_2": 0.973,
+    "in": "%"
+   },
+   "winding_warmed": {
+    "units": 64,
+    "error_half": 0.75,
+    "error_95": 4.32,
+    "said": 3.82,
+    "within_2": 1.0,
+    "in": "K or deg"
+   }
+  },
+  "stops": {
+   "the motor pulls away from where the vector points: reversed motor, wrong encoder zero or wrong phase order": 1
+  }
+ }
+}
