@@ -80,9 +80,12 @@ Stock also reads, controls and drives at 4 kHz. Neither firmware has a 10 kHz mo
   its next step. Nothing received later overtakes it.
 * **Timing budget.** In the worst case, when every fetch waits for flash, control may take 138 us and all
   interrupts of one 250 us tick together 203. `path-timing` fails if the estimate grows past either. It
-  counts instructions, so measure it on the part. It now
-  gives 135 and 203, so nothing is left to spare. If control does miss a tick,
+  counts instructions, so measure it on the part. It now gives 135 and
+  202, so nothing is left to spare. If control does miss a tick,
   the overrun is counted, and a core that stays too slow turns the motors off.
+* **An IMU that was reset** loses its scales and filters as well as its power. Each round reads the whole setup
+  before the sample. After two wrong reads all of it is written again, and samples count 50 ms after that, as at a
+  start. That is long enough for a fault, so the motors go off.
 * **The camera must answer first.** No link can move a motor until the camera has answered message `6B/64`
   since the last reset. An older camera build never does, so with it the motors stay off.
 
