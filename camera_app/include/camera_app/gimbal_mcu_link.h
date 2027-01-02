@@ -112,8 +112,9 @@ public:
             health_ = {};
         }
         update_disarm(now, send, send_opaque, done, done_opaque);
-        if (health_unanswered_) {
-            // The MCU allows no motion before this.
+        if (health_unanswered_ && fresh(now) && status_.boot_id == health_.boot_id) {
+            // The MCU allows no motion before this. So first have the status that a disarm needs, from the
+            // same start of the MCU: what is known of an earlier one is no help.
             health_unanswered_ = false;
             uint8_t payload[APCAM_GMCU_HEALTH_ANSWER_SIZE];
             apcam_gmcu_put_u32(payload, health_.boot_id);
