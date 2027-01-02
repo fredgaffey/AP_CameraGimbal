@@ -1,7 +1,11 @@
 // The adapter against the real controller core.
 #include "../core/controller.h"
+#include "../protocols/a8_units.h"
 #include "../protocols/adapter.h"
 #include "../boards/sim_a8/profile.h"
+#include "../boards/siyi_a8/hardware/motor_load.h"
+#include "../core/motor_load.h"
+#include "../protocols/core_settings.h"
 #include "model_motor.h"
 #include "protocol_check.h"
 #include "protocol_vectors.h"
@@ -51,9 +55,188 @@ static void old_camera()
     CHECK(asks());
 }
 
+static double deg(double radians) { return radians * 180.0 / M_PI; }
+
+struct Memory : Settings_Storage {
+    Stored_Settings last{};
+    bool save(const Stored_Settings &settings) override
+    {
+        last = settings;
+        return true;
+    }
+};
+
+// What the camera shows and stores are degrees, and what the controller uses are radians.
+static void settings()
+{
+    Gimbal::Profile profile = Gimbal::sim_a8_profile;
+    Gimbal::Gain_Set gains = Gimbal::sim_a8_gains;
+    for (uint8_t i = 0; i < 3; i++) {  // a different number everywhere
+        profile.axis[i].centre_rad = 0.01f * static_cast<float>(i + 1);
+        profile.axis[i].rate_max_rads = 1.0f + 0.1f * static_cast<float>(i);
+        profile.axis[i].accel_max_radss = 10.0f + static_cast<float>(i);
+    }
+    Gimbal::Controller controller{};
+    Memory memory;
+    Core_Settings fresh(controller, profile, gains, memory);
+    CHECK(fresh.begin(nullptr) == Gimbal::Config_Error::NONE && !fresh.failed());
+    CHECK(fresh.count() == 24);
+    for (uint8_t i = 0; i < 3; i++) {
+        const Gimbal::Axis_Profile &axis = profile.axis[i];
+        const Gimbal::Axis_Gains &gain = gains.axis[i];
+        const double shown[] = {deg(axis.rate_max_rads), deg(axis.accel_max_radss), deg(axis.min_rad), deg(axis.max_rad),
+                                deg(axis.centre_rad), gain.kp, gain.ki, gain.kd};
+        for (uint8_t field = 0; field < 8; field++) {
+            apcam_gmcu_param param{};
+            CHECK(fresh.read(static_cast<uint8_t>(8 * i + field), param) && close_to(param.value, shown[field], 1e-3));
+            CHECK(param.default_value == param.value && param.writable == (field < 2));
+            CHECK(field >= 2 || (param.minimum > 0.0f && param.minimum < param.maximum));
+        }
+    }
+
+    // One lowered limit changes that axis and that limit only, now and after a restart.
+    for (uint8_t i = 0; i < 3; i++) {
+        for (uint8_t field = 0; field < 2; field++) {
+            Core_Settings one(controller, profile, gains, memory);
+            one.begin(nullptr);
+            CHECK(one.write(static_cast<uint8_t>(8 * i + field), 45.0f) == APCAM_GMCU_STORED);
+            Core_Settings again(controller, profile, gains, memory);
+            CHECK(again.begin(&memory.last) == Gimbal::Config_Error::NONE && !again.failed());
+            for (const Core_Settings *used : {&one, &again}) {
+                const Gimbal::Profile now = used->profile();
+                for (uint8_t other = 0; other < 3; other++) {
+                    CHECK(close_to(now.axis[other].rate_max_rads, other == i && field == 0 ? rad(45) : profile.axis[other].rate_max_rads, 1e-5));
+                    CHECK(close_to(now.axis[other].accel_max_radss, other == i && field == 1 ? rad(45) : profile.axis[other].accel_max_radss, 1e-5));
+                }
+            }
+        }
+    }
+
+    // A record that does not fit is refused whole: erased or zeroed flash, and any limit above the compiled one.
+    Stored_Settings good = memory.last;
+    const auto refused = [&](const Stored_Settings &record) {
+        Core_Settings used(controller, profile, gains, memory);
+        used.begin(&record);
+        const Gimbal::Profile now = used.profile();
+        bool same = used.failed();
+        for (uint8_t i = 0; i < 3; i++) {
+            same = same && now.axis[i].rate_max_rads == profile.axis[i].rate_max_rads && now.axis[i].accel_max_radss == profile.axis[i].accel_max_radss;
+        }
+        return same;
+    };
+    CHECK(!refused(good));
+    Stored_Settings bad;
+    memset(&bad, 0xff, sizeof(bad));
+    CHECK(refused(bad));
+    memset(&bad, 0, sizeof(bad));
+    CHECK(refused(bad));
+    bad = good;
+    bad.layout++;
+    CHECK(refused(bad));
+    for (uint8_t i = 0; i < 3; i++) {
+        for (const float value : {0.0f, -45.0f, 1.0e6f, static_cast<float>(NAN)}) {
+            bad = good;
+            bad.rate_max_degs[i] = value;
+            CHECK(refused(bad));
+            bad = good;
+            bad.accel_max_degss[i] = value;
+            CHECK(refused(bad));
+        }
+    }
+}
+
+// Stock sends the camera to neutral after 113.971 s above 1.9 V and stops after 173.971 s (measured on 0.4.9).
+// After a power-up a motor counts as half way to neutral. Every motor, in both directions.
+static void motor_load()
+{
+    for (uint8_t i = 0; i < 3; i++) {
+        for (const float volts : {2.0f, -2.0f}) {
+            Gimbal::Motor_Load load;
+            load.configure(&Siyi_A8::MOTOR_LOAD, Gimbal::Timing_Rule::FLIGHT);
+            float drive[3]{};
+            drive[i] = volts;
+            uint32_t ms = 0, neutral_ms = 0;
+            while (!load.off() && ms < 400000) {
+                load.step(drive, 1000);
+                ms++;
+                neutral_ms = load.recentre() ? ms : neutral_ms;
+            }
+            CHECK(close_to(neutral_ms, 113971 / 2.0, 2));
+            CHECK(close_to(ms, 173971 - 113971 / 2.0, 2));
+        }
+        // On the bench 10 s above 3 V limits that motor alone to 2 V, until it has cooled.
+        Gimbal::Motor_Load load;
+        load.configure(&Siyi_A8::MOTOR_LOAD, Gimbal::Timing_Rule::BENCH);
+        float drive[3]{};
+        drive[i] = -4.0f;
+        const auto run = [&](uint32_t ms) { while (ms--) load.step(drive, 1000); };
+        const auto limited = [&]() { return (load.limit_v(0, 5) < 5) + 2 * (load.limit_v(1, 5) < 5) + 4 * (load.limit_v(2, 5) < 5); };
+        run(9990);
+        CHECK(limited() == 0);
+        run(20);
+        CHECK(limited() == 1 << i && load.limit_v(i, 5.0f) == 2.0f && load.limit_v(i, 1.0f) == 1.0f);
+        drive[i] = 0.0f;
+        run(20000);
+        CHECK(limited() == 1 << i);  // 38 s of heat from the start and the load need 38 s of rest
+        run(25000);
+        CHECK(limited() == 0 && !load.off());
+    }
+}
+
+// What the stabiliser measured reaches the links unchanged, and with the sign it had.
+static void pointing()
+{
+    Gimbal::Pointing_Status in{};
+    for (uint8_t i = 0; i < 3; i++) {
+        in.angle_rad[i] = 0.1f * static_cast<float>(i + 1);
+        in.rate_rads[i] = -0.2f * static_cast<float>(i + 1);
+    }
+    in.aligned = true;
+    Status out{};
+    in.yaw_mode = Gimbal::Yaw_Mode::LOCK;
+    add_pointing(in, 77, out);
+    CHECK(out.motion_mode == 0 && out.pose_us == 77 && out.pose_valid);
+    for (uint8_t i = 0; i < 3; i++) {
+        CHECK(out.angle_rad[i] == in.angle_rad[i] && out.rate_rads[i] == in.rate_rads[i]);
+    }
+    in.yaw_mode = Gimbal::Yaw_Mode::FOLLOW;
+    add_pointing(in, 77, out);
+    CHECK(out.motion_mode == 1);
+
+    // Roll is reported too, upright and hanging, in the SDK and in the private pose.
+    for (const Mounting mounting : {Mounting::UPRIGHT, Mounting::INVERTED}) {
+        Status tilted{};
+        tilted.mounting = mounting;
+        tilted.angle_rad[ROLL_AXIS] = static_cast<float>(rad(7));
+        uint8_t sdk[12], own[6];
+        CHECK(sdk_pose(tilted, sdk) && private_pose(tilted, own));
+        const int16_t sdk_roll = static_cast<int16_t>(get_u16(sdk + 4)), own_roll = static_cast<int16_t>(get_u16(own + 4));
+        CHECK(fabs(fabs(sdk_roll) - 70) <= 1 || fabs(fabs(sdk_roll) - 1730) <= 1);
+        CHECK(fabs(fabs(own_roll) - 70) <= 1 || fabs(fabs(own_roll) - 1730) <= 1);
+    }
+}
+
+static void mavlink_numbers()
+{
+    CHECK(static_cast<uint8_t>(Mav_Result::ACCEPTED) == Vectors::RESULT_ACCEPTED);
+    CHECK(static_cast<uint8_t>(Mav_Result::TEMPORARILY_REJECTED) == Vectors::RESULT_TEMPORARILY_REJECTED);
+    CHECK(static_cast<uint8_t>(Mav_Result::DENIED) == Vectors::RESULT_DENIED);
+    CHECK(static_cast<uint8_t>(Mav_Result::UNSUPPORTED) == Vectors::RESULT_UNSUPPORTED);
+    CHECK(static_cast<uint8_t>(Mav_Result::COMMAND_LONG_ONLY) == Vectors::RESULT_COMMAND_LONG_ONLY);
+    CHECK(STABILISED_CAPABILITIES == Vectors::STABILISED);
+    // MAVLink sends the widest fields first, so time_boot_ms leads the attitude status.
+    uint8_t payload[ATTITUDE_STATUS_SIZE];
+    encode_attitude_status(payload, Status{}, 0x01020304);
+    CHECK(get_u32(payload) == 0x01020304);
+}
+
 int main()
 {
     old_camera();
+    settings();
+    motor_load();
+    pointing();
+    mavlink_numbers();
     Gimbal::Controller controller{};
     CHECK(controller.init(Gimbal::sim_a8_profile, Gimbal::sim_a8_gains) == Gimbal::Config_Error::NONE);
     Gimbal::Sample sample{};
