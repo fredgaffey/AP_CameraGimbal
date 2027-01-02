@@ -758,7 +758,10 @@ gimbal-mcu-closed-loop-test: build/gimbal_mcu/axis_pid.so build/gimbal_mcu/contr
 
 # One case per defect the review found, random sequences against a model of the specification,
 # and random profiles and drive failures against invariants. All three algorithms.
-.PHONY: gimbal-mcu-review-test
+.PHONY: gimbal-mcu-review-test gimbal-mcu-rig-test
+gimbal-mcu-rig-test:
+	python3 -B -m unittest gimbal_mcu.rig.test_rig
+
 gimbal-mcu-review-test:
 	python3 -B -m gimbal_mcu.tests.review.run findings
 	python3 -B -m gimbal_mcu.tests.review.differential 0 1500

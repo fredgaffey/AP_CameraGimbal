@@ -20,6 +20,7 @@ from gimbal_mcu.rig import camera_sim, experiments, gains, hardware, measure, ru
 
 ROOT = Path(__file__).resolve().parents[2]
 LIMITS = safety.Limits()
+SCRATCH = tempfile.TemporaryDirectory(prefix="rig-test-")
 
 
 def degrees_off(a, b):
@@ -32,7 +33,7 @@ def rms(x):
 
 def make(seed=0, **options):
     gimbal = sim.Sim_Gimbal(sim.Plant.random(seed) if seed else sim.Plant(), seed=seed, **options)
-    return gimbal, runner.Store(tempfile.mkdtemp(prefix="rig-test-"))
+    return gimbal, runner.Store(tempfile.mkdtemp(dir=SCRATCH.name))
 
 
 def one(gimbal, store, motion, g=gains.STOCK, limits=LIMITS, **options):
@@ -106,6 +107,7 @@ class Measurement(unittest.TestCase):
 
     def test_motion_is_right_to_hundredths_of_a_degree(self):
         gimbal, store = make(2)
+        gimbal.camera.skew = Rot.from_rotvec(np.radians([1.5, -1.0, 1.0])).as_matrix()      # a crooked lens
         for name, limit in (("pan_fast", 0.03), ("base", 0.01)):
             result = one(gimbal, store, experiments.ALL[name])
             true, use = truth_for(gimbal, result), slice(7500, None)
@@ -263,6 +265,8 @@ class Tuning(unittest.TestCase):
             models = session.identify(gains.STOCK)
             for axis, true in zip(gains.ORDER, gimbal.plant.response()):
                 self.assertAlmostEqual(models[axis].response() / true, 1, delta=0.15, msg=axis)
+                hz, _, imaginary = models[axis].points.T
+                self.assertTrue((imaginary[(hz > 15) & (hz < 60)] < 0).all(), "speed follows the push later. Friction hides it below")
             hz, real, imaginary = models["yaw"].points.T
             inertia = np.hypot(real, imaginary) * hz
             high = (hz > 150) & (hz < 700)

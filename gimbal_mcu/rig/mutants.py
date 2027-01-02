@@ -1,6 +1,6 @@
 """Breaks the rig in one place at a time and expects the named test to fail.
 
-    python3 -m gimbal_mcu.rig.mutants [jobs]       about 15 minutes of processor time
+    python3 -m gimbal_mcu.rig.mutants [jobs] [text]       about 30 minutes of processor time
 """
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -18,10 +18,10 @@ MUTANTS = (
     ("measure.py", "timing.mount.T for p in used", "LENS_TO_GIMBAL.T for p in used", "Measurement.test_motion_is_right_to_hundredths_of_a_degree"),
     ("measure.py", "np.array([-1, 1, 1])", "np.array([1, 1, 1])", "Measurement.test_motion_is_right_to_hundredths_of_a_degree"),
     ("measure.py", "timing.jitter_s = float(", "_ = float(", "Measurement.test_time_stamps_that_wait_for_the_network_are_noticed"),
-    ("measure.py", "if np.ptp(smooth) < 0.1:", "if False:", "Measurement.test_no_wiggle_no_answer"),
+    ("measure.py", "or sigma > 0.004:", "or False:", "Measurement.test_no_wiggle_no_answer"),
     ("stream.py", "self.lost += (number - self.expected) & 0xFFFF", "pass", "Telemetry.test_damage_and_loss"),
     ("stream.py", "self.pending = buf[i:]", "self.pending = b''", "Telemetry.test_layout_and_rate"),
-    ("bench_stream.h", "AVERAGE = 4", "AVERAGE = 2", "Telemetry.test_layout_and_rate"),
+    ("bench_stream.h", "AVERAGE = 4", "AVERAGE = 5", "Telemetry.test_layout_and_rate"),
     ("bench_guard.h", "if (current_ms_ >= 20)", "if (false)", "Safety.test_each_rule_of_the_gimbal_alone"),
     ("bench_guard.h", "if (rate_ms_ >= 5)", "if (false)", "Safety.test_each_rule_of_the_gimbal_alone"),
     ("bench_guard.h", "if (joint) trip", "if (false) trip", "Safety.test_each_rule_of_the_gimbal_alone"),
@@ -35,7 +35,7 @@ MUTANTS = (
     ("safety.py", 'self.found.append("video lost")', "pass", "Safety.test_each_rule_of_the_computer_alone"),
     ("safety.py", 'self.found.append("telemetry lost")', "pass", "Safety.test_each_rule_of_the_computer_alone"),
     ("safety.py", 'self.found.append("run time")       #', "pass       #", "Safety.test_run_time_on_the_computer"),
-    ("safety.py", 'if not words or b"x" in words:', 'if b"x" in words:', "Safety.test_the_power_is_cut_when_the_program_dies"),
+    ("safety.py", 'if not words or b"x" in words:', 'if not words:\n            return 0\n        if b"x" in words:', "Safety.test_the_power_is_cut_when_the_program_dies"),
     ("safety.py", "[0], [], [], patience_s)", "[0], [], [], 60)", "Safety.test_the_power_is_cut_when_the_program_dies"),
     ("runner.py", "raw.append(gimbal.motors_off())", "pass", "Safety.test_an_error_in_the_program_turns_the_motors_off"),
     ("runner.py", "if gimbal.firmware not in approved:", "if False:", "Records.test_what_may_run_on_real_hardware"),
@@ -75,6 +75,8 @@ def survived(mutant):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 2:       # only those with this text
+        MUTANTS = [m for m in MUTANTS if sys.argv[2] in " ".join(m)]
     with ThreadPoolExecutor(int(sys.argv[1]) if len(sys.argv) > 1 else 2) as pool:
         left = [text for text in pool.map(survived, MUTANTS) if text]
     print("\n".join(left) or f"all {len(MUTANTS)} broken versions were noticed")

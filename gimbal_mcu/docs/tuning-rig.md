@@ -33,7 +33,8 @@ What you do by hand is in **bold**. Without `--real-hardware` every command uses
 1. **Print, glue and measure the board. Clamp the gimbal. Put the board upright within a few degrees.**
 2. Lens. **Motors off. Hold the board at 30 different places and tilts, still each time**, and save a picture
    of each as PNG at 1920 x 1080 and zoom 1. Then `python3 -m gimbal_mcu.rig calibrate PICTURES`. Expect an error under 0.5 pixels.
-3. `python3 -m gimbal_mcu.rig approve BUILD_ID`. It runs the simulation tests. A build that has not passed may not run.
+3. `python3 -m gimbal_mcu.rig approve BUILD_ID`. It runs the simulation tests, which need the private
+   evidence folder (`GIMBAL_A8_EVIDENCE`). A build that has not passed may not run. You give the build ID, so give the one you just tested.
 4. First motion: `python3 -m gimbal_mcu.rig run hold --real-hardware "I AM PRESENT"`.
    **Sit beside it with a hand on the supply switch.** Then `knock` and `pan_slow`, then the command `shutter`, which
    pans fast once and finds how long the camera takes from the first to the last row.
@@ -64,6 +65,7 @@ The score is the unsteadiness that a viewer sees, in degrees. Drift, lag and blu
 | Joined with the gyro, during motion | 0.003 to 0.02 degrees |
 | Base rotation | 0.08 degrees, set by the encoder steps of 0.09 |
 | Clock of the video against the gimbal | 1 to 3 ms |
+| Strength of a motor axis | up to 13 % too low, because dry friction hides a part. Below 15 Hz friction dominates |
 
 Errors that the simulation does not have come on top: a board that is not flat, glare, picture compression.
 

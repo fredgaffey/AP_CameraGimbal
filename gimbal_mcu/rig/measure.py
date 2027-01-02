@@ -163,7 +163,7 @@ class Timing:
 def align(frame_t, poses, t, rate, search_s=1.0):
     """Shift between the clocks, and the small angle between lens and gyro, from one wiggle.
 
-    Raises ValueError when the motion is too small to tell.
+    Raises ValueError when the answer is loose, as it is without enough motion.
     """
     turning = Turning(t, rate)
     cam = Rot.from_matrix(np.array([p.rotation for p in poses]))
@@ -173,8 +173,6 @@ def align(frame_t, poses, t, rate, search_s=1.0):
     speed = step.magnitude() / gap
     middle = float(np.mean(frame_t))
     smooth = np.convolve(np.linalg.norm(rate - np.median(rate, axis=0), axis=1), np.ones(33) / 33, "same")
-    if np.ptp(smooth) < 0.1:
-        raise ValueError("too little motion to align the clocks")
     centres = (frame_t[:-1] + frame_t[1:]) / 2
     shifts = np.arange(-search_s, search_s, 0.004)
     guess = t[0] - frame_t[0] if abs(t[0] - frame_t[0]) > 10 else 0.0
