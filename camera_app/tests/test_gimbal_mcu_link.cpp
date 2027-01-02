@@ -10,6 +10,12 @@ ca_gimbal_mcu_link *ca_backend_gimbal_mcu(ca_backend *) { return &link_state; }
 bool ca_backend_replacement_gimbal(const ca_backend *) { return link_state.known(); }
 int ca_backend_send_gimbal_mcu(void *, uint8_t, const uint8_t *, size_t) { return 0; }
 bool ca_mavlink_server_survey_owns_gimbal(const ca_mavlink_server *) { return false; }
+bool ca_mavlink_server_armed(const ca_mavlink_server *) { return false; }
+uint64_t ca_binlog_time_us(void) { return 0; }
+void ca_binlog_emit(uint8_t, const void *, size_t) {}
+static ca_siyi_gyro gyro;
+ca_siyi_gyro &ca_backend_gyro(ca_backend *) { return gyro; }
+int ca_backend_gyro_command(ca_backend *, uint8_t, uint8_t) { return 0; }
 void ca_mavlink_server_suspend_gimbal(ca_mavlink_server *) {}
 bool ca_backend_gimbal_attitude(const ca_backend *, ca_gimbal_attitude *) { return false; }
 int ca_backend_set_gimbal_rates(ca_backend *, float, float) { rate_commands++; return 0; }

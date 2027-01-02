@@ -9,8 +9,11 @@ and telemetry subscription commands still need decoding and tests.
 MT11 forwards private v3 gimbal frames unchanged to its MCU. A8 translates
 pan/tilt and preset requests to its native MCU commands, as described below.
 For other gimbal requests, A8/ZR10 convert the v3 network frames to their v2 MCU framing and convert replies back to v3,
-preserving source/destination IDs, sequence, link, command and payload. Their
-MCU payload limit is 255 bytes; longer requests are rejected. Camera replies
+preserving source/destination IDs, sequence, link, command and payload.
+For a client using ID 2C, the camera forwards `11/78` and `11/79` using
+source 34 on the MCU link to keep replies separate from local diagnostics.
+It restores destination 2C on the network reply.
+The MCU payload limit is 255 bytes; longer requests are rejected. Camera replies
 use network address 34 for the v3 endpoint queried by UniGCS, independently
 of the A8/ZR10 MCU transport's 2C address. Product IDs are MT11: 89, A8: 72,
 ZR10: 6B (hexadecimal; the ZR10 identity still needs vendor confirmation).
@@ -313,7 +316,7 @@ UniGCS link `11`, destination `2E` (or commands in the older A8 network format):
 
 | Command | Payload | Behaviour |
 | --- | --- | --- |
-| `9A` | Signed yaw and pitch bytes, each -100 to 100 | Same rate control as public SDK `07`; zero stops motion |
+| `9A` | Signed yaw and pitch bytes, each -100 to 100 | Private rate control; zero stops motion. UniGCS repeats the demand while a pan is held. Without a refresh, the demand expires after 1 s in SITL and on MT11, A8 and ZR10, or 150 ms on native ZT30 |
 | `9B` | `01` | Centre yaw and pitch |
 | `9B` | `02` | Centre yaw and look down |
 | `9B` | `03` | Centre yaw, preserving pitch |
@@ -324,6 +327,9 @@ requested. Invalid preset IDs return `00`; malformed lengths are ignored.
 Control `08` applies the command without an acknowledgement. Motion shares
 the simulator's public SDK state and motor response. Presets target a physical
 downward pitch of -90 degrees, clamped to the simulated gimbal's limits.
+
+On the MT11 camera an optical zoom can delay the 1 s stop until the lens move
+ends, up to about 2 s.
 
 The UniGCS capture on 2026-09-25 contains all four `9B` values. The stock
 MCU image (`5c78d9cc854ba9ff6f49697c761367cc8d447976f451fe727ed408d306c5b038`)

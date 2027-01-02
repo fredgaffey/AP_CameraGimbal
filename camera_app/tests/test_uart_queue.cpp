@@ -30,6 +30,7 @@ void ca_binlog_feedback(const ca_gimbal_attitude *) {}
 void ca_binlog_vendor(uint8_t, const uint8_t *, uint16_t) {}
 void ca_binlog_packet(bool, uint8_t, uint8_t, uint32_t, uint16_t, const uint8_t *, size_t, int) {}
 bool ca_mavlink_server_survey_owns_gimbal(const ca_mavlink_server *) { return false; }
+bool ca_mavlink_server_armed(const ca_mavlink_server *) { return false; }
 void ca_mavlink_server_suspend_gimbal(ca_mavlink_server *) {}
 const ca_config *ca_media_settings(const ca_media *) { static ca_config s{}; return &s; }
 float ca_media_zoom(const ca_media *) { return 1; }
