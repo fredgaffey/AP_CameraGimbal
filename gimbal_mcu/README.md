@@ -55,16 +55,8 @@ Run from the repository root, with `make -f tools/dev.mk TARGET`. Tests and imag
 
 Independent reviews found these. All are reproduced, and fixes are being written.
 
-Control (`gimbal-mcu-audit-control` has a case for each)
-
-* A heading command of the camera goes on after the vehicle took over with a command that leaves yaw out.
-* One bench check of the accelerometer does not run when the control loop runs at 1 kHz. The A8 runs at 4 kHz.
-* After whole turns of the vehicle, a new heading target can hardly move the camera.
-* A turn that begins right after the start can leave the horizon 10 degrees off without a warning.
-
 A8 board (`gimbal-mcu-audit-storage`)
 
-* After a reset of the IMU alone, its scales are not set again.
 * An impossible heater setting gives full heat. The heater is off in the default build.
 * A newer settings record with values out of range replaces a valid older one.
 * Every 12.4 days, one lost sensor reading at the counter's rollover does not stop the motors.
