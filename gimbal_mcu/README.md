@@ -72,15 +72,20 @@ A case that this machine cannot run is reported as skipped, with the reason. Aft
 
 ## Known problems
 
-Independent reviews found these. All are reproduced, and fixes are being written.
+Found by independent reviews and the full test run. Each one is reproduced, and fixes are being written.
 
-Control (`gimbal-mcu-audit-fixes` has a case for each)
+Starting and stopping (`gimbal-mcu-audit-joined` has a case for each in `boards/siyi_a8/tests/audit_joined.py`)
 
-* When the motors get hot in level mode, the camera is told to go to neutral but keeps pushing at 2 V.
-* A 20 ms pause during the start test can switch all motors off.
-* Two short trips beyond the travel limit, 0.3 s apart, count as one long one and switch the motors off.
-* Centring can exceed its 2 V limit, up to 3.4 V for 20 ms.
-* A pitch rate goes on after the same sender has changed to a yaw-only command.
+* A centre request during the start checks is refused, but starts the motors a moment later.
+* After a stop from the vehicle, the camera can take the motors within 2.2 s. The vehicle's reservation should last 5 s.
+* A joystick input too small to mean any speed starts the motors.
+* If the motion sensor resets while the motors are idle, its fault stays after it has recovered.
+* MAVLink does not show a DISARM that comes between two reports.
+
+Sensors
+
+* A gyro stuck at its highest value does not raise a fault (`joined/stops-from-real-drive`).
+* If the motion sensor resets in flight, the motors go off.
 
 A8 timing
 
@@ -92,10 +97,16 @@ Links
 * Mounted upside down and controlled over SIYI's protocol, ArduPilot publishes a wrong camera direction. Use
   MAVLink there.
 
-Simulation (`gimbal-mcu-audit-sim`)
+Simulation
 
-* The model is wrong at joint stops and in a motor's first milliseconds, and the random gimbals have impossible
-  inertias. Comparisons with stock need to be repeated after the fix.
+* All parameters of the simulated gimbal are invented. Comparisons with stock were made before its physics was
+  corrected, and need to be repeated.
+
+Tests
+
+* The full run on the joined code is not complete yet. Some tests of the tests fail in their own scripts.
+* Mutation testing of the core and links: 1,031 of 1,334 broken versions were noticed at first. Tests were added for 28
+  of the others, and the rest are not sorted yet. The board code has not had this.
 
 ## Not known without hardware
 
