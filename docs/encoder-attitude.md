@@ -1,5 +1,7 @@
 # Vehicle and encoder aided camera attitude
 
+**Algorithm designed by Pieter van Goor.**
+
 [Encoder_Attitude](../gimbal_mcu/core/encoder_attitude.h) is a standalone C++17 port of
 Pieter van Goor's `gimbal_attitude.py`. It can run alongside the existing estimator on
 an A8-mini or MT11 gimbal MCU. It needs the calibrated camera gyro, all three calibrated

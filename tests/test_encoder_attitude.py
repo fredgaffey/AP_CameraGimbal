@@ -1,4 +1,4 @@
-"""Host and optional Pieter van Goor Python reference tests."""
+"""Host and optional Python reference tests. Algorithm designed by Pieter van Goor."""
 import contextlib
 import os
 from pathlib import Path

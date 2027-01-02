@@ -1,3 +1,4 @@
+// Algorithm designed by Pieter van Goor (gimbal_attitude.py).
 #include "encoder_attitude.h"
 
 #include <assert.h>

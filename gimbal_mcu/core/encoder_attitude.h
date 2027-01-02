@@ -1,5 +1,5 @@
-// Gyro and vehicle/encoder attitude observer based on Pieter van Goor's
-// gimbal_attitude.py. Camera axes are right, forward, up (RFU).
+// Algorithm designed by Pieter van Goor (gimbal_attitude.py).
+// Gyro and vehicle/encoder attitude observer. Camera axes are right, forward, up (RFU).
 #pragma once
 
 #include <stdint.h>
