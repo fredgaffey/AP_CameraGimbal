@@ -145,8 +145,8 @@ void decide_arming()
             pointing.arm(Source::CAMERA);
         }
     }
-    // Only motion starts the motors, and only at the moment it arrives.
-    if (follow == Motor_Follow::ON_COMMAND && has_command && !in_flight && command.mode != Mode::KEEP_ALIVE &&
+    // Only accepted motion starts the motors, see Link::accepts(), and only at the moment it arrives.
+    if (follow == Motor_Follow::ON_COMMAND && has_command && !in_flight && command.takeover &&
         command.mode != Mode::HOLD && may_arm) {
         pointing.arm(command.source);
     }
@@ -329,6 +329,7 @@ void control_apply(const Profile *changed)
         profile_accepted = pointing.init(*changed, board_gains, setup);
         in_flight = answered = false;
         has_command = false;
+        published.state = static_cast<uint8_t>(State::CHECKS);
     }
     reserved = false;
 }

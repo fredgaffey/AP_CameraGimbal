@@ -73,7 +73,12 @@ private:
 
     bool rate_request(const uint8_t *payload, size_t size, Link_Source source, uint64_t now_us);
     bool preset_request(const uint8_t *payload, size_t size, Link_Source source, uint64_t now_us);
-    bool motion_allowed() const { return config_.accept_motion && !status_.motors_latched && (!config_.camera_must_answer || camera_answered_); }
+    // A disarm counts from its receipt, before the status can show it.
+    bool motion_allowed() const
+    {
+        return config_.accept_motion && !status_.motors_latched && !disarm_unanswered_ && (!config_.camera_must_answer || camera_answered_);
+    }
+    bool accepts(Link_Source source, uint64_t now_us) const;
     void submit(const Motion_Command &command);
     void start_request(Link_Source source, uint64_t now_us);
     void alive(Link_Source source, uint64_t now_us);

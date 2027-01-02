@@ -441,6 +441,9 @@ void Link::write_setting(const uint8_t *payload, size_t size, uint64_t now_us)
         write_reply_[20] = result;
         put_float(write_reply_ + 21, param.value);
         has_write_reply_ = result == APCAM_GMCU_STORED;
+        if (has_write_reply_) {
+            status_.state = APCAM_GMCU_CHECKS;  // they may start again, and the next update() tells
+        }
     }
     send_private(Priority::REPLY, FLAG_REPLY, APCAM_GMCU_PARAM_WRITE, write_reply_, sizeof(write_reply_), now_us);
 }
@@ -583,8 +586,7 @@ void Link::siyi_request(const uint8_t *data, size_t size, Link_Source source, ui
     const uint8_t opcode = data[7];
     const uint8_t *payload = data + SIYI_HEADER_SIZE;
     const size_t length = size - SIYI_OVERHEAD;
-    const bool listens = status_.state == APCAM_GMCU_READY || status_.state == APCAM_GMCU_ACTIVE;
-    const uint8_t received = motion_allowed() && listens ? 1 : 0;
+    const uint8_t received = accepts(source, now_us) ? 1 : 0;
 
     switch (opcode) {
     case SDK_RATE:
@@ -1084,6 +1086,14 @@ bool Link::preset_request(const uint8_t *payload, size_t size, Link_Source sourc
     return true;
 }
 
+// The one decision on a request: the reply tells it, and takeover carries it to the controller. Motors
+// start only for a request with takeover that asks for motion.
+bool Link::accepts(Link_Source source, uint64_t now_us) const
+{
+    return motion_allowed() && (status_.state == APCAM_GMCU_READY || status_.state == APCAM_GMCU_ACTIVE) &&
+           (source == Link_Source::VEHICLE || control_free(now_us));
+}
+
 // Who may take control from whom. The controller gives control to the source of the last
 // request that carries takeover, and polls or replies never carry it.
 // - The vehicle takes it at once with any request, a stop included.
@@ -1099,14 +1109,13 @@ void Link::submit(const Motion_Command &request)
         return;
     }
     Motion_Command command = request;
+    const bool accepted = accepts(command.source, command.receipt_us);
     if (command.source == Link_Source::VEHICLE) {
-        command.takeover = true;
         vehicle_request_us_ = command.receipt_us;
         has_vehicle_request_ = true;
-    } else {
-        command.takeover = command.motion != Motion::HOLD && control_free(command.receipt_us);
     }
-    if (command.source == Link_Source::VEHICLE || control_free(command.receipt_us)) {
+    command.takeover = accepted && (command.source == Link_Source::VEHICLE || command.motion != Motion::HOLD);
+    if (accepted) {
         beyond_axes_ = beyond_travel(command);
     }
     const uint8_t slot = index(command.source);
