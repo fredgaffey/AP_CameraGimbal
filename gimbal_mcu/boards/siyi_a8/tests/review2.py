@@ -543,7 +543,7 @@ GATES = {"sensors-not-judged": ("sensors-dead-before-request", "control.cpp", "r
 def gate(name):
     case, file, old, new = GATES[name]
     path_ = suite.SOURCE / "boards/siyi_a8" / file
-    source = suite.mutate(suite.BUILD / f"mutant-{name}", path_.relative_to(suite.SOURCE), old, new)
+    source = suite.mutate(suite.BUILD / f"mutant-{name}", str(path_.relative_to(suite.SOURCE)), old, new)
     for variant in ("unlocked", "flightrules"):
         result = suite.build(f"mutant-{name}/{variant}", source, variant)
         need(result.returncode == 0, result.stderr)
