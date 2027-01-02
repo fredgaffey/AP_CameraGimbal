@@ -15,7 +15,7 @@ import bus_cases
 from machine import COMPARES, SPI
 from suite import need
 import trials
-from trials import forked, more_than
+from trials import different, forked, more_than
 from unicorn.arm_const import UC_ARM_REG_PRIMASK
 from whole_path import ACTIVE, DISARM, FAULT, PARAM_WRITE, READY, Flight, state
 
@@ -577,6 +577,142 @@ def idle_reset():
     need(m.motors() == "off", m.motors())
 
 
+def breaking(m, kind):
+    """Starts a fault. Returns what removes its cause. The joints stay where they are from now on: a limp camera
+    sinks past a stop, and that fault would hide that the first one went away."""
+    if not hasattr(m, "sound"):
+        m.sound = m.sense, list(m.encoders)
+    plain, encoders = m.sound  # also if another fault is there already
+
+    def sense(change):
+        def run(y):
+            plain(y)
+            y.encoders = list(encoders)
+            change(y)
+        return run
+
+    def frozen(y):
+        y.imu_raw, y.imu_noise = (0, 4096, 0, 0, 0, 0), False
+
+    def lost(y):
+        y.encoders = None
+    m.imu_noise = True
+    m.sense = sense({"IMU frozen": frozen, "encoders gone": lost}.get(kind, lambda y: None))
+    if kind == "IMU reset":
+        m.imu = {0x75: 0x3D}  # the board sets it up again by itself
+    m.spi_hang = kind == "bus late"
+
+    def remove():
+        m.sense, m.imu_noise, m.spi_hang = sense(lambda y: None), True, False
+    return remove
+
+
+def stays(m, seconds, send=lambda m, i: None, what=""):
+    """In the fault with the motors off, whatever is sent 20 times per second."""
+    for i in range(round(seconds * 20)):
+        send(m, i)
+        need(m.run(0.05) is None, f"reset {m.reset_cause}")
+        need(state(m) == FAULT and m.motors() == "off", f"{what}, {i / 20:.2f} s: state {state(m)}, {m.motors()}")
+
+
+def clears(m, what=""):
+    """Out of the fault by itself, still off, and then a request counts again."""
+    m.flight.until(lambda: state(m) == READY, 2.5, f"{what}: READY once the cause is gone")
+    need(m.run(0.35) is None and state(m) == READY and m.motors() != "driven", f"{what}: {m.motors()} without a request")
+    m.flight.siyi(0x08, b"\x01")
+    m.flight.until(lambda: state(m) == ACTIVE, 0.05, f"{what}: a new start")
+
+
+def by_both_polls(m, i):
+    """Keep-alives: signs of life from the vehicle and the camera that ask for no motion."""
+    m.flight.siyi(0x0D, b"")
+    m.flight.private(0x16, path.siyi_frame(1, m.flight.sequence & 0xFFFF, 0x0D, b""))
+
+
+FAULTS = {"IMU reset": 0.1, "IMU frozen": 0.3, "encoders gone": 0.1, "bus late": 0.02}  # s that the cause lasts
+
+
+def driven_fault_stays():
+    """A fault that stopped driven motors outlasts its cause, every timeout and every request, until the power is
+    switched off. The same fault with the motors idle goes away with its cause."""
+    def driven(kind):
+        def run(x):
+            remove = breaking(x, kind)
+            need(x.run(FAULTS[kind]) is None, f"reset {x.reset_cause}")
+            remove()
+            # The vehicle asked last while it was driving. The camera may have control 5 s after that.
+            for send, seconds in ((by_camera, 7), (by_siyi, 1.5), (by_mavlink, 1.5), (by_both_polls, 6)):
+                stays(x, seconds, send, f"{kind}, {send.__name__}")
+            status = x.flight.status()
+            need(status["state"] == FAULT and status["faults"] and status["stop"] == 3 and status["health"] == 3, f"shown as {status}")
+            again(x, power_loss=True)
+            stream(x, by_siyi, 1, moves=True)
+        return run
+
+    def idle(kind):
+        def run(x):
+            remove = breaking(x, kind)
+            need(x.run(FAULTS[kind]) is None and state(x) == FAULT, f"{kind}: state {state(x)} while idle")
+            remove()
+            clears(x, kind)
+        return run
+    done = all_good(flying(), [(f"{k}, driven", driven(k)) for k in FAULTS])
+    done += all_good(ready(), [(f"{k}, idle", idle(k)) for k in FAULTS])
+    return f"{len(done)} faults"
+
+
+def fault_at_the_end():
+    """Faults around the end of the lease, and a second one as the first ends. What counts is whether the motors were
+    still driven when the fault came: then it stays, or else it goes away with its cause."""
+    m = flying()
+    end = float(forked(m, [("end", lambda x: x.flight.until(lambda: state(x) == READY, 5.5, "end of the lease") or x.time)])["end"])
+    need(m.run((end - m.time) / 1e6 - 0.06) is None and state(m) == ACTIVE and m.motors() == "driven", "not driven before the end")
+
+    def before(us):
+        def run(x):
+            x.run((end - us - x.time) / 1e6)
+            remove = breaking(x, "IMU reset")
+            last = [state(x)]
+
+            def faulted(y):
+                now = state(y)
+                last[0] = last[0] if now == FAULT else now
+                return now == FAULT
+            x.run(0.03, until=faulted)
+            need(state(x) == FAULT and last[0] in (ACTIVE, READY), f"state {state(x)} after {last[0]}")
+            x.run(0.1)
+            remove()
+            if last[0] == ACTIVE:
+                stays(x, 2.5, by_siyi, f"{us} us before the end")
+                return "driven"
+            clears(x, f"{us} us before the end")
+            return "idle"
+        return run
+
+    def second(first, other, ms, driven):
+        def run(x):
+            remove = breaking(x, first)
+            x.run(0.3)
+            need(state(x) == FAULT, f"state {state(x)}")
+            if ms >= 0:
+                remove()
+                x.run(ms / 1000)
+            remove = breaking(x, other)  # without a pause in between if ms is negative
+            x.run(0.3)
+            remove()
+            what = f"{first}, then {other} at {ms} ms"
+            stays(x, 3, by_siyi, what) if driven else clears(x, what)
+        return run
+    # The fault comes about 5.5 ms after the reset of the IMU.
+    found = all_good(m, [(f"{us} us", before(us)) for us in (50000, 30000, 15000, *range(8000, 2999, -500), 0)])
+    pairs = (("IMU frozen", "IMU reset"), ("IMU reset", "IMU frozen"))
+    trials = [(a, b, ms) for a, b in pairs for ms in (-1, 0, 2, 50)]
+    all_good(m, [(f"driven {t}", second(*t, True)) for t in trials])
+    all_good(ready(), [(f"idle {t}", second(*t, False)) for t in trials[::2]])
+    different(2, found, "sides of the end")
+    return f"{found.count('driven')} driven and {found.count('idle')} idle around the end of the lease, {len(trials)} pairs"
+
+
 def mav_disarm():
     """A DISARM between two reports shows in the next heartbeat and in every attitude status."""
     m = ready()
@@ -698,7 +834,7 @@ def one_decision():
 CASES = {f.__name__.replace("_", "-"): f for f in (usb_during_control, usb_during_saves, stops_from_real_drive, disarm_lasts,
                                                    disarm_outlives_resets, disarm_at_any_time, request_before_a_stop,
                                                    stop_path_at_every_instruction, refused_start, vehicle_stop, dead_zone,
-                                                   idle_reset, mav_disarm, one_decision)}
+                                                   idle_reset, driven_fault_stays, fault_at_the_end, mav_disarm, one_decision)}
 
 
 ARMS_ALL = ("control.cpp", "command.takeover &&\n        command.mode != Mode::HOLD", "command.mode != Mode::KEEP_ALIVE &&\n        command.mode != Mode::HOLD")
@@ -717,6 +853,7 @@ MUTANTS = {"no-latch-after-disarm": (("disarm-lasts",), *NO_LATCH),
            "reservation-ignored": (("vehicle-stop",), "protocols/link.cpp", "(source == Link_Source::VEHICLE || control_free(now_us))", "(source == Link_Source::VEHICLE || now_us != 0)"),
            "dead-zone-moves": (("dead-zone",), "protocols/link.cpp", "    if (command.rate_rads[PITCH_AXIS] == 0.0f &&", "    if (status_.mounting != Mounting::UNKNOWN && command.rate_rads[PITCH_AXIS] == 0.0f &&"),
            "idle-fault-lasts": (("idle-reset",), "control.cpp", "worked = output.state == State::ACTIVE || (worked && output.state == State::FAULT);", "worked = worked || output.state == State::ACTIVE;"),
+           "driven-fault-clears": (("driven-fault-stays", "fault-at-the-end"), "control.cpp", "worked = output.state == State::ACTIVE || (worked && output.state == State::FAULT);", "worked = false;"),
            "silent-after-disarm": (("mav-disarm",), "protocols/link.h", "return status_.motors_latched || pose_fresh(now_us);", "return pose_fresh(now_us);")}
 
 
