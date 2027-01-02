@@ -1088,6 +1088,17 @@ build/a8/test_gimbal_mcu_link: tests/test_gimbal_mcu_link.cpp src/protocol/manua
 	mkdir -p $(@D)
 	$(HOST_CXX) -g -fsanitize=address,undefined -Wall -Wextra -Werror -std=gnu++17 -Wno-missing-field-initializers -DAPCAM_TARGET=APCAM_TARGET_A8 -I../include -Iinclude -o $@ $< -lm
 
+.PHONY: uart-queue-test
+uart-queue-test: build/a8/test_uart_queue
+	./build/a8/test_uart_queue
+manual-control-test: uart-queue-test
+
+build/a8/test_uart_queue: tests/test_uart_queue.cpp src/backends/siyi/control.cpp src/protocol/manual_control.cpp src/protocol/siyi.cpp src/protocol/private_uart.cpp \
+		$(wildcard include/camera_app/*.h) ../include/apcam/gimbal_mcu_link.h build/binlog_version.h
+	mkdir -p $(@D)
+	$(HOST_CXX) -g -fsanitize=address,undefined -Wall -Wextra -Werror -std=gnu++17 -Wno-missing-field-initializers -DAPCAM_TARGET=APCAM_TARGET_A8 -Ibuild -I../include -Iinclude -o $@ $< \
+		src/protocol/siyi.cpp src/protocol/private_uart.cpp -lm
+
 .PHONY: mavlink-components-test
 mavlink-components-test: host
 	$(PYTHON) tests/test_mavlink_components.py ./$(HOST_TARGET) ../sitl/gimbal_sim.py
