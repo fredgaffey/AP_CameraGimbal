@@ -1045,20 +1045,17 @@ bool Link::rate_request(const uint8_t *payload, size_t size, Link_Source source,
 {
     Motion_Command command = make_command(Motion::RATE, source, now_us);
     command.axes = POINTING_AXES;
-    if (!stop_rates(payload, size) && size == 2 && status_.mounting == Mounting::UNKNOWN &&
-        rates_from_wire(static_cast<int8_t>(payload[0]), static_cast<int8_t>(payload[1]), Mounting::UPRIGHT,
-                        command.rate_rads)) {
-        start_request(source, now_us);
-        return true;
-    }
     if (size != 2 || !rates_from_wire(static_cast<int8_t>(payload[0]), static_cast<int8_t>(payload[1]),
                                       status_.mounting, command.rate_rads)) {
         count(counters_.malformed);
         return false;
     }
     if (command.rate_rads[PITCH_AXIS] == 0.0f && command.rate_rads[YAW_AXIS] == 0.0f) {
-        command = make_command(Motion::HOLD, source, now_us);
+        command = make_command(Motion::HOLD, source, now_us);  // also within the dead zone of a stick
         command.axes = POINTING_AXES;
+    } else if (status_.mounting == Mounting::UNKNOWN) {
+        start_request(source, now_us);
+        return true;
     }
     add_horizon(command);
     if (config_.stabilised && yaw_lock_) {
