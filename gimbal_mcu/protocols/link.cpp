@@ -1014,8 +1014,7 @@ void Link::send_information(uint64_t now_us)
     }
 }
 
-// Motors that are latched off are reported also without a pose: then with the last one and its own
-// time, so that ArduPilot does not take it for a new one.
+// Motors that are latched off are reported also without a pose: then with the last one and its own time.
 void Link::send_attitude_status(Priority priority, uint64_t now_us)
 {
     uint8_t payload[ATTITUDE_STATUS_SIZE];
