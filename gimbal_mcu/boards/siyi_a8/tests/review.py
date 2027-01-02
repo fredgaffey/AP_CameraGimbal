@@ -12,6 +12,7 @@ import traceback
 
 import suite
 from machine import APP, ARM, COMPARES, FF, GPIO, READY, SPI, STATE, TICK, Machine
+from trials import share
 from suite import BUILD, COLD, HEALTHY, active, clean, identity, machine, need, request, undefined
 from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
 from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_PRIMASK
@@ -83,7 +84,7 @@ def tick_preempts_sensor_interrupt():
         m = active()
         saved = m.get("timeouts")
         need(saved == 0, "late transfers before the test")
-        for place in places:
+        for place in share(places):
             m.conflicts.clear()
             done = []
 

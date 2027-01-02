@@ -14,7 +14,7 @@ import zlib
 import suite
 import whole_path as path
 from machine import COMPARES, FF, FLASH, READY as READY_WORD, SETTINGS, STATE, Machine
-from trials import different, forked
+from trials import different, forked, share
 from suite import COLD, HEALTHY, clean, identity, need
 from unicorn import UC_HOOK_MEM_WRITE
 from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R12
@@ -376,7 +376,7 @@ def long_uptime():
              "32-bit ticks, 12.4 days": (1 << 32, (1 << 32) * 250),
              "31-bit milliseconds, 24.9 days": ((1 << 31) * 4, (1 << 31) * 1000),
              "32-bit milliseconds, 49.7 days": ((1 << 32) * 4, (1 << 32) * 1000), "100 days": (100 * day // 250, 100 * day)}
-    for name, (ticks, us) in wraps.items():
+    for name, (ticks, us) in share(wraps.items()):
         before = 3_500_000  # the wrap comes that long after the first tick
         m = starts_near(ticks - before // 250, us - before)
         flight = start(m)

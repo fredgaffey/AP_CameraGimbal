@@ -65,7 +65,7 @@ COMMANDS = {
     "updater/simulation": (MAKE + "gimbal-mcu-usb-test", ()),
     "updater/sd": (MAKE + "gimbal-mcu-sd-test", ("unicorn", "stock")),
     "updater/updater": (MAKE + "gimbal-mcu-updater-test", ("unicorn", "stock")),
-    "updater/install": (MAKE + "gimbal-mcu-install-test", ("arm", "unicorn", "stock")),
+    "updater/install": (MAKE + "gimbal-mcu-bench-package && " + MAKE + "gimbal-mcu-install-test", ("arm", "unicorn", "stock")),
     "renode/controller": (MAKE + "gimbal-mcu-renode-test", ("arm", "renode")),
     "renode/plant": (MAKE + "gimbal-mcu-renode-plant-test", ("arm", "renode")),
     "web/camera-link": ("make -C camera_app gimbal-mcu-link-test", ()),
@@ -73,7 +73,18 @@ COMMANDS = {
 }
 STABILISER = "python3 -B -m gimbal_mcu.tests.run_stabiliser "    # its units are the cases "stabiliser/..."
 # Long cases, and into how many parts they go. See trials.py. The parts are cases of their own, "port/off-wins@2of8".
-PARTS = {}
+PARTS = {
+    "port/off-wins": 12, "port/not-early-stop-lost": 8, "port/motor-trips": 8, "port/bad-proof-word": 4, "port/not-proof-not-retried": 4,
+    "port/tick-preempts": 6, "port/imu-faults": 3, "port/usb-build-healthy": 2, "port/usb-faults": 2, "port/not-usb-fault-counts": 2,
+    "port/serial-faults-both": 5, "port/serial-faults-camera": 5, "port/serial-faults-external": 5, "port/path-fault-lasts": 3,
+    "port/path-rules": 4, "port/path-reports": 3, "port/not-boot-id-constant": 3, "review/tick-preempts-sensor-interrupt": 6,
+    "joined/stop-path-at-every-instruction": 12, "joined/request-before-a-stop": 12, "joined/not-stop-not-counted-first": 6,
+    "joined/not-request-outlives-stop": 6, "joined/disarm-lasts": 6, "joined/disarm-outlives-resets": 6, "joined/stops-from-real-drive": 5,
+    "joined/not-no-latch-after-disarm": 3, "joined/not-no-latch-over-resets": 3, "joined/not-forgotten-by-reset": 3,
+    "review2/stops-at-every-phase": 6, "review2/healthy-mark-erase-while-driven": 6, "review2/not-erase-not-held-apart": 6,
+    "review2/loader-entry-during-save": 8, "review2/sensors-dead-before-request": 3, "review2/not-sensors-not-judged": 3,
+    "review2/old-motion-arms-later": 2, "review2/not-request-kept": 2, "review2/keep-alive-arms": 2, "review2/long-uptime": 5,
+    "review2/fixed-request-during-save": 2, "review2/not-flash-not-held-apart": 2, "usb-review/entry-inside-the-healthy-mark": 3}
 # For each push: under two minutes with the builds, on four cores and without the stock image.
 QUICK = ("host/simulation", "host/profiles", "host/links-review", "host/review-findings", "updater/simulation",
          "port/stalls", "port/stack-margin", "port/injected-faults", "port/early-crash-startup", "port/early-hang-startup",

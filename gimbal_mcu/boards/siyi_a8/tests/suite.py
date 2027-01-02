@@ -358,7 +358,8 @@ def same_flight(faults, seconds):
             check(x)
         return run
     try:
-        return each_forked(m, [("no fault", record)] + [(n, faulty(*f)) for n, f in faults.items()])
+        each_forked(m, [("no fault", record)])    # every part compares with it
+        return each_forked(m, [(n, faulty(*f)) for n, f in faults.items()])
     finally:
         baseline.unlink(missing_ok=True)
 
