@@ -42,7 +42,7 @@ uint32_t last_tick, blind_steps;  // to keep the drives off after a pause
 uint32_t steps;       // since the stabiliser began, which spreads its own work over four
 Output answer;        // the one with the result of command, until it is reported
 bool answered;
-bool worked;         // ACTIVE since the last cleared fault or disarm
+bool worked;         // the motors are driven, or were when the present fault came
 uint32_t idle_fault_ms;
 volatile uint32_t unsafe_ms;  // since the last fault in UNSAFE, counted down
 
@@ -92,7 +92,7 @@ constexpr uint32_t LIGHT_STEP = 3;
 // nothing was driven, such as a sensor gap at start, goes away with its cause.
 void clear_idle_fault()
 {
-    worked = worked || output.state == State::ACTIVE;
+    worked = output.state == State::ACTIVE || (worked && output.state == State::FAULT);
     if (output.state != State::FAULT || worked) {
         idle_fault_ms = 0;
     } else if (++idle_fault_ms >= 1000) {
@@ -147,8 +147,8 @@ void decide_arming()
             pointing.arm(Source::CAMERA);
         }
     }
-    // Only motion starts the motors, and only at the moment it arrives.
-    if (follow == Motor_Follow::ON_COMMAND && has_command && !in_flight && command.mode != Mode::KEEP_ALIVE &&
+    // Only accepted motion starts the motors, see Link::accepts(), and only at the moment it arrives.
+    if (follow == Motor_Follow::ON_COMMAND && has_command && !in_flight && command.takeover &&
         command.mode != Mode::HOLD && may_arm) {
         pointing.arm(command.source);
     }
@@ -331,6 +331,7 @@ void control_apply(const Profile *changed)
         profile_accepted = pointing.init(*changed, board_gains, setup);
         in_flight = answered = false;
         has_command = false;
+        published.state = static_cast<uint8_t>(State::CHECKS);
     }
     reserved = false;
 }

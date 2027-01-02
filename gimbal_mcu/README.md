@@ -274,7 +274,8 @@ capture. Regenerate them with `tests/make_protocol_vectors.py`.
 
 - A request lives 500 ms for rates and 5 s for angles, then expires. Rates must be repeated.
 - Control: any vehicle request, a stop included, takes it at once. The camera link (camera, web,
-  tracking) may take it only 5 s after the vehicle's last request, and never from a diagnostic session.
+  tracking) may take it, or start the motors, only 5 s after the vehicle's last request, and never from a
+  diagnostic session.
   An autopilot that streams targets, even zero rates, keeps it. Polls and replies only keep the motors
   powered. A camera stop cannot end a vehicle's move, because the camera program sends stops by itself.
   `6B/63` releases the motors whoever is in control: call `take_disarm()` before each controller step.

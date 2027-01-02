@@ -285,7 +285,8 @@ fault while nothing was driven clears by itself after a second, under both.
 Arming needs good checks for 300 ms without a break, longer than the core needs to notice a dead or frozen IMU.
 STATUS says READY only after that, so a motion command sent after READY starts the motors. One that comes
 earlier, in a fault or during a save is refused and not kept: STATUS names the refusal for a second, and SIYI rate
-and centre requests are answered with 0. After arming the motors get 0 V for 500 ms, then they move. Settings reads, keep-alive
+and centre requests are answered with 0. `Link::accepts()` decides this for the reply and for the motors alike.
+After a request or stop from the vehicle the camera's requests are refused for 5 s, also with the motors off. After arming the motors get 0 V for 500 ms, then they move. Settings reads, keep-alive
 and hold never arm. How the gimbal is mounted shows only once the motors have levelled the camera, so a first
 angle or rate request starts the gimbal and centres it, and the next one is followed.
 
@@ -295,8 +296,8 @@ record is two words of RAM that no start clears (`retained.h`), so it outlives t
 the loader. If those words are damaged the motors stay off. After a power loss they are random and count as
 no DISARM, unless they still hold the whole record: after a very short break in the supply the motors can stay
 off, so leave it off for some seconds. On a bench a debugger's request can end it, if it names the DISARM: see "Driving a motor from a debugger". Linux sees it in
-`6B/64`, MAVLink as a motor error in GIMBAL_DEVICE_ATTITUDE_STATUS, because requests to the device have no
-acknowledgement, and SIYI rate and centre requests are answered with 0.
+`6B/64`, MAVLink as a critical heartbeat and a motor error in GIMBAL_DEVICE_ATTITUDE_STATUS, which goes on with
+the last pose and its time, because requests to the device have no acknowledgement, and SIYI rate and centre requests are answered with 0.
 
 **Driving a motor from a debugger.** Only the bench build, and only after the facts in the last section are measured:
 

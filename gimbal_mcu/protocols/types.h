@@ -33,7 +33,7 @@ struct Motion_Command {
     Motion motion;
     uint8_t axes;
     uint8_t earth_axes;  // axes whose target is fixed to the horizon or north
-    bool takeover;       // may end another source's control, see Link::submit()
+    bool takeover;       // accepted: may start the motors or end another source's control, see Link::accepts()
 };
 
 // Vehicle attitude as last received, for the stabiliser. Newest by receipt time.
