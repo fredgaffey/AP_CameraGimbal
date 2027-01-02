@@ -471,6 +471,7 @@
  "port/user-trim@2of3": 284.5,
  "port/user-trim@3of3": 217.6,
  "port/watchdog-alone": 20.3,
+ "renode/controller": 60,
  "review/blank-mark-word-crashes": 0.8,
  "review/blank-mark-word-no-usb": 1.1,
  "review/heater-sample-newer-than-now": 22.9,

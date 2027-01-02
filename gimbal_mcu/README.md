@@ -29,7 +29,7 @@ Seen on that gimbal on 2 January 2027:
 | [boards/siyi_a8/](boards/siyi_a8/README.md) | The A8 port: drivers, motor output, boot guard, USB, settings. Start with its README |
 | [boards/](boards) | Also synthetic boards for simulation |
 | [tools/](tools) | Installer, status reader and package builder for the A8 |
-| [sim/](sim) | Mechanical models |
+| [sim/](sim) | Mechanical models, and [Renode](sim/renode/README.md) |
 | [tests/](tests), [review/](review) | Host tests. Tests that need the A8 image are in `boards/siyi_a8/tests` |
 | [docs/](docs) | [Sensor test from RAM](docs/ram-probe.md), which comes first, [writing flash by ST-Link and restoring SIYI's firmware](docs/swd-restore.md), simulation only, [installing](docs/install.md), [first bench test](docs/first-bench-test.md) |
 
@@ -56,6 +56,7 @@ Run from the repository root, with `make -f tools/dev.mk TARGET`. Tests and imag
 | `gimbal-mcu-port-test` | The A8 image in an emulator, its motor output against stock, and broken versions | Unicorn, stock image, MuJoCo |
 | `gimbal-mcu-usbdev-test` | USB and the boot guard with the original loader | Unicorn, stock image |
 | `gimbal-mcu-ui-test` | The USB control page, its server and who is refused | Unicorn, stock image, MuJoCo, Playwright |
+| `gimbal-mcu-renode-test` | The controller and its interrupts on an emulated Cortex-M4, run by hand | Renode |
 | `gimbal-mcu-updater-test`, `gimbal-mcu-install-test` | The installer, with cable pulls and power cuts | Unicorn, stock image |
 
 `gimbal_mcu/tests/run_all.py` runs all of these, in parallel or as independent shards:
@@ -105,6 +106,18 @@ python3 gimbal_mcu/tools/a8_ui.py status         # also watch and record: the sa
 - `--simulate` runs the built image in the emulator, so it needs what `gimbal-mcu-port-test` needs. It runs at about
   1/20 of real time, and the page says how fast. `--simulate motors` runs the image that may drive its motors.
 - One program at a time can use the port. Close the page's program before you use the commands.
+
+## Processor load
+
+Counted in an emulator while stabilising with the motors on. The lower number has no flash waits, the higher one has
+all of them and no cache.
+
+| | Average | Slowest 250 us tick |
+| --- | --- | --- |
+| This firmware, all interrupts | 27 to 33 % | 34 to 43 % |
+| Stock 0.4.9, control task, system tick and waiting for the sensor bus | 47 to 65 % | over 100 %, every 20 ms |
+
+Serial, USB and other background work is in neither. None of this has been measured on the board.
 
 ## Known problems
 

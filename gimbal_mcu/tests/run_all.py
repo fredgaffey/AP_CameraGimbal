@@ -34,6 +34,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from gimbal_mcu.sim import mujoco_build  # noqa: E402
+os.environ.setdefault("GIMBAL_ROBOT", str(ROOT / "build/gimbal_mcu/robot"))
 os.environ.setdefault("GIMBAL_MUJOCO", str(ROOT / "build/mujoco"))    # some cases run in a copy without build/
 BOARD = ROOT / "gimbal_mcu/boards/siyi_a8/tests"
 CASE_FILE = Path(__file__).with_name("cases.json")
@@ -73,6 +74,7 @@ COMMANDS = {
     **{f"updater/updater-{i}": (f"UPDATER_PART={i}of5 {MAKE}gimbal-mcu-updater-test", ("unicorn", "stock")) for i in range(1, 6)},
     **{f"updater/install-{i}": (f"{MAKE}gimbal-mcu-bench-package && INSTALL_PART={i}of13 {MAKE}gimbal-mcu-install-test",
                                 ("arm", "unicorn", "stock")) for i in range(1, 14)},
+    "renode/controller": (MAKE + "gimbal-mcu-renode-test", ("arm", "renode")),
     "web/camera-link": ("make -C camera_app gimbal-mcu-link-test", ()),
     "web/usb-page": ("python3 -B gimbal_mcu/tools/test_a8_ui_page.py", ("web", "arm", "unicorn", "stock", "mujoco")),
     "web/page": (MAKE + "gimbal-mcu-web-test", ("web",)),
@@ -105,7 +107,7 @@ CI_LONGEST = 60    # expected seconds of a case
 
 def for_ci(name, seconds):
     suite_name, case = name.split("/", 1)
-    return (suite_name != "bench" and not case.startswith(("not-", "mutant-")) and "stock" not in COMMANDS.get(name, ("", ()))[1]
+    return (suite_name not in ("bench", "renode") and not case.startswith(("not-", "mutant-")) and "stock" not in COMMANDS.get(name, ("", ()))[1]
             and seconds <= CI_LONGEST and ("@" not in case or "@1of" in case))
 
 
@@ -119,6 +121,9 @@ def missing(need):
         return None if shutil.which(ARM + "g++") else f"no Arm compiler at {ARM}g++ (A8_ARM)"
     if need == "stock":
         return None if stock_image().is_file() else "no stock image (A8_MCU_IMAGE)"
+    if need == "renode":
+        cached = Path.home() / ".cache/ardupilot/renode/selected.json"    # run.py looks there as well
+        return None if shutil.which("renode") or os.environ.get("RENODE") or cached.is_file() else "no Renode"
     if need == "mujoco":
         try:
             return mujoco_build.flags() and None
@@ -341,7 +346,7 @@ def run_case(name, seconds, builds):
 
 
 def run_all(chosen, builds, jobs, results_file, sources):
-    lacks = {n: missing(n) for n in ("arm", "mujoco", "unicorn", "stock", "web")}
+    lacks = {n: missing(n) for n in ("arm", "mujoco", "unicorn", "stock", "renode", "web")}
     results, ready = [], []
 
     def report(result):

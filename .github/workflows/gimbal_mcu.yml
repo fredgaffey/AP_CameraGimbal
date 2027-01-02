@@ -3,7 +3,9 @@ name: Gimbal MCU tests
 # The manufacturer's image is not in the repository. The cases that need it are shown as skipped, never as passed.
 on:
   push:
+    paths: ['gimbal_mcu/**', 'include/apcam/gimbal*', 'camera_app/**/*gimbal_mcu*', 'tools/dev.mk', '.github/workflows/gimbal_mcu.yml']
   pull_request:
+    paths: ['gimbal_mcu/**', 'include/apcam/gimbal*', 'camera_app/**/*gimbal_mcu*', 'tools/dev.mk', '.github/workflows/gimbal_mcu.yml']
   workflow_dispatch:
     inputs:
       everything:
