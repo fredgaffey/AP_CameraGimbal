@@ -128,7 +128,7 @@ class Flight:
         found = [p for port, command, p in frames if port == CAMERA and command == STATUS]
         health = [p for port, command, p in frames if port == CAMERA and command == HEALTH]
         need(found and health, "no STATUS or HEALTH on the camera link")
-        need(len(found[-1]) == 44, f"STATUS of {len(found[-1])} bytes, older Linux builds refuse it")
+        need(len(found[-1]) == 44, f"STATUS of {len(found[-1])} bytes")
         v = struct.unpack("<8B3I24s", found[-1])
         h = struct.unpack("<7BI", health[-1])
         need(h[0] == 1 and h[7] == v[9], f"HEALTH {h}")
@@ -932,8 +932,8 @@ def fault_lasts():
                              ("sensor bus late", breaks(lost, 0.02))])
 
 
-def old_camera():
-    """A camera that never answers 6B/64, such as an older build: the flight rules and open
+def silent_camera():
+    """A camera that never answers 6B/64, such as one from another release: the flight rules and open
     permits are not enough, and no request from any link moves anything."""
     m = board("flightrules")
     flight = Flight(m)
@@ -1103,6 +1103,6 @@ def timing():
 
 CASES = {"calibrated-axes": calibrated_axes, "path-levels-and-points": levels_and_points, "path-locked": locked_never_arms, "path-disarm": disarm,
          "path-overrun": overrun, "path-pause": pause, "path-shared-data": shared_data, "path-settings": settings,
-         "path-settings-power-cuts": settings_power_cuts, "path-settings-damaged": settings_damaged, "path-horizon": doubtful_horizon, "path-reports": reports, "path-rules": rules, "path-old-camera": old_camera,
+         "path-settings-power-cuts": settings_power_cuts, "path-settings-damaged": settings_damaged, "path-horizon": doubtful_horizon, "path-reports": reports, "path-rules": rules, "path-silent-camera": silent_camera,
          "path-fault-lasts": fault_lasts, "path-timing": timing,
          "imu-calibration-equal": calibration_equal}

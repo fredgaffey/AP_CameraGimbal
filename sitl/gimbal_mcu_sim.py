@@ -23,7 +23,7 @@ except ImportError:
     import gimbal_sim as stock
 
 STATUS, PARAM_READ, PARAM_WRITE, DISARM, HEALTH = 0x60, 0x61, 0x62, 0x63, 0x64
-CONTROL_FREE, HAS_DISARM, UNSAVED, REDUCED, REFUSAL_SHIFT = 1, 2, 4, 8, 4
+CONTROL_FREE, UNSAVED, REDUCED, REFUSAL_SHIFT = 1, 4, 8, 4
 STATES = ("boot", "checks", "ready", "active", "fault", "update_pending")
 OWNERS = ("none", "camera", "vehicle", "web", "diagnostic")
 STORED, UNKNOWN, OUT_OF_RANGE, BUSY, STORAGE, READ_ONLY = range(6)
@@ -100,9 +100,9 @@ class ReplacementGimbal(stock.Gimbal):
             return ()
         self.next_status = now + 0.2
         mode = 1 if self.target else 2 if any(self.commanded_rates) else 0
-        flags = (0 if self.control.get("old") else HAS_DISARM) | (CONTROL_FREE if self.control_free() else 0) | (UNSAVED if self.unsaved else 0)
+        flags = (CONTROL_FREE if self.control_free() else 0) | (UNSAVED if self.unsaved else 0)
         flags |= (REDUCED if self.control.get("yielding") else 0) | self.control.get("refusal", 0) << REFUSAL_SHIFT
-        payload = struct.pack("<BBBBBBBBIII24s", 1, STATES.index(self.state()),
+        payload = struct.pack("<BBBBBBBBIII24s", self.control.get("layout", 1), STATES.index(self.state()),
                               self.control.get("mode", mode), OWNERS.index(self.control.get("owner", "none")),
                               self.control.get("health", 1), len(PARAMETERS), int(self.disarmed), flags,
                               self.control.get("faults", 0),
@@ -132,7 +132,7 @@ class ReplacementGimbal(stock.Gimbal):
         if command == HEALTH:
             self.log(answered=struct.unpack("<I", payload)[0] == self.boot_id)
             return None
-        if self.control.get("deaf") or (command == DISARM and self.control.get("old")):
+        if self.control.get("deaf"):
             return None
         if command == PARAM_READ:
             return self.read_parameter(payload)

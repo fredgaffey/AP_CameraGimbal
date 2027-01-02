@@ -3797,6 +3797,7 @@ static live_control_error live_control_failure(int result)
     case -EPERM: return {409, "Conflict", "owned_elsewhere"};
     case -EAGAIN: return {409, "Conflict", "not_active"};
     case -ENOTCONN: return {503, "Service Unavailable", "stale"};
+    case -EPROTO: return {503, "Service Unavailable", "version_mismatch"};
     case -ECANCELED: return {409, "Conflict", "motors_latched_off"};
     case -EINVAL: return {400, "Bad Request", "invalid_value"};
     default: return {500, "Internal Server Error", "camera_error"};
@@ -3861,6 +3862,7 @@ static bool send_live_control(const APC_HTTPRequest *request, char *error,
                  reply.result==-EPERM ? T(S_GIMBAL_E_OWNED) :
                  reply.result==-EAGAIN ? T(S_GIMBAL_E_INACTIVE) :
                  reply.result==-ENOTCONN ? T(S_GIMBAL_E_MOTION_STALE) :
+                 reply.result==-EPROTO ? T(S_GIMBAL_E_MISMATCH) :
                  reply.result==-ECANCELED ? T(S_GIMBAL_LATCHED) :
                  "Camera could not apply manual control.");
         goto done;
@@ -7007,7 +7009,7 @@ static void send_gimbal_script(int fd)
         {"saving", T(S_GIMBAL_SAVING)}, {"saved", T(S_GIMBAL_SAVED)}, {"default", T(S_GIMBAL_DEFAULT)},
         {"readOnly", T(S_GIMBAL_READ_ONLY)}, {"invalid", T(S_GIMBAL_INVALID)},
         {"noAnswer", T(S_GIMBAL_E_NO_ANSWER)}, {"offSending", T(S_GIMBAL_OFF_SENDING)},
-        {"offDone", T(S_GIMBAL_OFF_DONE)}, {"offOld", T(S_GIMBAL_OFF_OLD)},
+        {"offDone", T(S_GIMBAL_OFF_DONE)}, {"offStock", T(S_GIMBAL_OFF_STOCK)}, {"mismatch", T(S_GIMBAL_E_MISMATCH)},
         {"latched", T(S_GIMBAL_LATCHED)}, {"offLost", T(S_GIMBAL_OFF_LOST)}, {"offNoAnswer", T(S_GIMBAL_OFF_NO_ANSWER)},
     };
     // live.js and parameters.js already own the name L on their pages

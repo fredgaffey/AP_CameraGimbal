@@ -1691,7 +1691,7 @@ MUTANTS = {
     "flight-resets-early": ("path-pause", "flightrules", B + "rules.h", "Gimbal::FLIGHT_PAUSE_MAX_US + 20000", "2000"),
     "slower-control": ("path-timing", "unlocked", B + "control.cpp", "    const uint32_t tick = tick_count();\n",
                        "    const uint32_t tick = tick_count();\n    for (uint32_t i = 0; i < 300; i++) {\n        __asm volatile(\"nop\");\n    }\n"),
-    "old-camera-moves": ("path-old-camera", "flightrules", B + "integration.cpp", "config.camera_must_answer = true;", "config.camera_must_answer = false;"),
+    "silent-camera-moves": ("path-silent-camera", "flightrules", B + "integration.cpp", "config.camera_must_answer = true;", "config.camera_must_answer = false;"),
     "damaged-settings-used": ("path-settings-damaged", "unlocked", B + "settings_flash.cpp",
                               "if (word(p, slot, SLOT_WORDS - 1) != checksum(number, data)) {", "if (false) {"),
     "bad-word-ends-it": ("bad-mark-words", "path", B + "boot_guard.cpp", "        failed++;\n", "        return false;\n"),

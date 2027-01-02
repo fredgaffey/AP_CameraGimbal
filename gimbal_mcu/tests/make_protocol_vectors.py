@@ -127,6 +127,10 @@ emit("query_0a_private", sim.a8_private_frame(9, 1, 0x35, sim.siyi_frame(1, 0x64
 answer = sim.siyi_frame(2, 0x6402, 0x0A, bytes(range(8)))
 emit("answer_sdk", answer)
 emit("answer_private", camera(0x0A, 20, 0x35, answer))
+emit("answer_inverted_sdk", sim.siyi_frame(2, 0x6402, 0x0A, bytes((0, 1, 2, 3, 4, 2, 6, 7))))
+emit("told_inverted_sdk", sim.siyi_frame(2, 90, 0x0A, bytes((0, 0, 0, 0, 2, 2, 0, 0))))
+emit("told_inverted_later_sdk", sim.siyi_frame(2, 90, 0x0A, bytes((0, 1, 2, 3, 2, 2, 0, 0))))
+emit("told_upright_sdk", sim.siyi_frame(2, 90, 0x0A, bytes((0, 1, 2, 3, 2, 1, 0, 0))))
 emit("answer_private_wrong_flags", camera(0x09, 20, 0x35, answer))
 emit("loop_private", camera(0x0A, 20, 0x35, record))
 

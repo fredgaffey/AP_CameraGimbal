@@ -11,7 +11,7 @@
     cell.textContent = text === null ? L.unavailable : text + (stale ? ' (' + L.stale + ')' : '');
   };
   const seconds = age => (age / 1000).toFixed(1) + ' s';
-  const describe = group => group.freshness === 'unavailable' ? L.unavailable :
+  const describe = group => group.freshness === 'mismatch' ? L.mismatch : group.freshness === 'unavailable' ? L.unavailable :
     (group.freshness === 'stale' ? L.stale : L.fresh) + ', ' + seconds(group.age_ms);
   const offButton = byId('gimbal-off');
   let switching = false, confirmed = 0;
@@ -22,7 +22,7 @@
   const renderOff = data => {
     if (switching) return;
     const lost = data.freshness === 'stale' || data.motors_off_supported === null;
-    const problem = lost ? L.offLost : data.motors_off_supported ? '' : L.offOld;
+    const problem = data.freshness === 'mismatch' ? L.mismatch : lost ? L.offLost : data.motors_off_supported ? '' : L.offStock;
     offButton.disabled = problem !== '';
     // A confirmation ends when the gimbal is switched on again. Its next status may still be older.
     const on = data.state === 'active' && performance.now() - confirmed > 1500;
@@ -87,7 +87,7 @@
     } catch (_) {
       // Keep the last readings, but never present them as current.
       const waited = performance.now() - received;
-      const age = group => group.freshness === 'unavailable' ? group :
+      const age = group => ['unavailable', 'mismatch'].includes(group.freshness) ? group :
         {...group, freshness: 'stale', age_ms: Math.round(group.age_ms + waited)};
       render(last ? {...age(last), pose: age(last.pose)} : unreachable);
     } finally { window.clearTimeout(timeout); pending = false; }

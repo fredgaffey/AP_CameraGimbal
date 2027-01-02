@@ -5,12 +5,17 @@
  * MCU firmware. This is the one definition of these messages. The MCU protocol
  * adapter, camera app and SITL (sitl/gimbal_mcu_sim.py) follow it.
  *
+ * Gimbal and camera firmware come from one release. The layout byte that begins STATUS and
+ * HEALTH is the version of everything here. Raise it with any change. There is no support for
+ * another version: the camera tells the pilot and the web page, and answers no HEALTH, so that
+ * the gimbal refuses all motion.
+ *
  * All use link 6B. Integers and floats are little endian, text is NUL padded.
  *
  * 60 STATUS, MCU -> Linux, flags 08. Sent at 5 Hz from boot without being
  *    asked. Stock firmware never sends it, and Linux sends 61 and 62 only while
  *    STATUS is fresh, so a stock MCU never receives an unknown command.
- *      u8  layout          1. Other layouts are ignored.
+ *      u8  layout          1
  *      u8  state           0 boot, 1 checks, 2 ready, 3 active, 4 fault, 5 update_pending
  *      u8  mode            0 hold, 1 angle, 2 rate, 3 recenter, 255 none
  *      u8  owner           0 none, 1 camera, 2 vehicle, 3 web, 4 diagnostic
@@ -19,18 +24,15 @@
  *      u8  stop_reason     why motion last stopped: 0 never or unknown, 1 disarmed,
  *                          2 no sender, 3 fault, 4 update
  *      u8  flags           bit 0 a camera motion request would be given control
- *                          bit 1 DISARM (63) is understood
+ *                          bit 1 unused, 0
  *                          bit 2 the settings in use are not all in storage
  *                          bit 3 an axis yields to an outside force with less drive
  *                          bits 4-7 why a motion command was refused within the last second,
  *                          in the order of Gimbal::Command_Result there. 0 none
- *      Both were sent as 0 by the first firmware and ignored by the first readers.
  *      u32 faults          bits in the order of Gimbal::Fault in gimbal_mcu/core/types.h
  *      u32 boot_id         differs after every MCU reset
  *      u32 uptime_ms
  *      char version[24]    running firmware
- *    These 44 bytes never change: older Linux builds refuse any other length. New
- *    fields go into 64.
  *
  * 61 PARAM_READ, Linux -> MCU, flags 09. Reads the stored value.
  *      u8 index (255: look up by name), char name[16]
@@ -59,11 +61,10 @@
  *    Reply, flags 0A, once the motors are off:
  *      u32 request, u32 boot_id (the MCU's own), u8 result
  *    result: 0 motors off, 1 other boot_id and nothing done.
- *    Repeating it is harmless. Only sent while STATUS has flag bit 1.
+ *    Repeating it is harmless.
  *
- * 64 HEALTH, MCU -> Linux, flags 08, with each STATUS. Linux builds that do not know it
- *    ignore it.
- *      u8  layout          1. Other layouts are ignored.
+ * 64 HEALTH, MCU -> Linux, flags 08, with each STATUS.
+ *      u8  layout          1
  *      u8  link_health[4]  external serial, camera serial, ADC, USB. Values as health,
  *                          0 if not fitted.
  *      u8  uncalibrated    bit per axis (0 roll, 1 pitch, 2 yaw) without a usable stored
@@ -79,8 +80,8 @@
  *    Linux answers each with 64, flags 09:
  *      u32 boot_id         from the message
  *    An MCU that can drive motors refuses all motion, from every link, until the first
- *    answer with its own boot_id. So a camera too old to show or stop what the MCU does
- *    never sees it move. Later silence changes nothing until the MCU restarts.
+ *    answer with its own boot_id. So the gimbal never moves with a camera that cannot show
+ *    or stop what it does. Later silence changes nothing until the MCU restarts.
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -94,7 +95,7 @@ enum apcam_gmcu_command : uint8_t {
     APCAM_GMCU_HEALTH = 0x64,
 };
 enum apcam_gmcu_flag : uint8_t {
-    APCAM_GMCU_CONTROL_FREE = 1, APCAM_GMCU_HAS_DISARM = 2, APCAM_GMCU_UNSAVED = 4, APCAM_GMCU_REDUCED = 8,
+    APCAM_GMCU_CONTROL_FREE = 1, APCAM_GMCU_UNSAVED = 4, APCAM_GMCU_REDUCED = 8,
     APCAM_GMCU_REFUSAL_SHIFT = 4, APCAM_GMCU_REFUSAL_MASK = 15,
 };
 /* Refusals that Linux explains to the pilot. Gimbal::Command_Result has them all. */
@@ -234,6 +235,7 @@ struct apcam_gmcu_ipc {
     float roll, pitch, yaw;  /* radians */
     float value;             /* to write */
     uint8_t camera_control, unchanged, motors_latched;
+    uint8_t mismatched;      /* gimbal firmware with another version of this link */
     apcam_gmcu_status status;
     apcam_gmcu_param param;
 };

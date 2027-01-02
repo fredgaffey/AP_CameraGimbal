@@ -91,10 +91,8 @@ A8 board (`gimbal-mcu-audit-storage`)
 
 Links
 
-* Camera side (`gimbal-mcu-audit-camera`): with SIYI's own gimbal firmware mounted upside down, pitch is limited to the
-  wrong range. A busy serial line can delay a stop by 0.8 s. After a restart of the MCU, motion can be accepted while
-  disarm is refused. Repeating a save can bring an older value back. A fault seems to clear when the link goes silent.
-* Mounted upside down and controlled over SIYI's protocol, ArduPilot points the camera wrongly. Use MAVLink there.
+* Mounted upside down and controlled over SIYI's protocol, ArduPilot publishes a wrong camera direction. Use
+  MAVLink there.
 
 Simulation (`gimbal-mcu-audit-sim`)
 
@@ -275,13 +273,15 @@ capture. Regenerate them with `tests/make_protocol_vectors.py`.
   `6B/63` releases the motors whoever is in control: call `take_disarm()` before each controller step.
 - SDK `08` uses the native preset numbers. Lock and follow can be selected once stabilised. Joint
   control always answers FPV. Replies state the mode in use.
-- Upside down, use ArduPilot's MAVLink mount (`MNT1_TYPE 6`), not its SIYI one (`MNT1_TYPE 8`). Two faults:
-  - Open: in SITL, targets relative to the nose end 90 to 160 degrees from where they were asked. Targets
-    relative to north arrive. The cause is not known, and may be in our links. The case
-    `siyi-inverted` of `tests/test_ardupilot_gimbal_mcu.py` fails because of it.
-  - ArduPilot publishes a wrong direction. Its `send_target_angles()` turns our `0D` reply over for an
+- Upside down, prefer ArduPilot's MAVLink mount (`MNT1_TYPE 6`) to its SIYI one (`MNT1_TYPE 8`):
+  - The SIYI driver publishes a wrong direction. Its `send_target_angles()` turns our `0D` reply over for an
     upside-down gimbal, and its `get_attitude_quaternion()` does not. Stock firmware's `0D` code knows no
     mounting either, so we keep the reply.
+  - It does not learn the travel. Set `MNT1_PITCH_MIN -25` and `MNT1_PITCH_MAX 90`, or it stops at 20 degrees up.
+- ArduPilot's SIYI driver takes the gimbal for upright until it has the configuration, `0A`. It asks for that only
+  once it has a version of the camera, so not while the camera starts. Stock firmware leaves `0A` to the camera
+  too. Ours sends it unasked when it hangs upside down: before the first pose, and after 2 s without one. It also
+  puts the mounting that it measured into the camera's own answers.
 - A fixed heading needs the vehicle's attitude at 16 Hz or more. The camera asks the autopilot for 50 Hz on our
   link, unless at least 40 Hz arrive already. Below 16 Hz the target is refused, and the pilot gets a message.
 - Travel is told as the sender sees it: pitch -90 to +25 degrees, or -25 to +90 upside down. A target beyond it

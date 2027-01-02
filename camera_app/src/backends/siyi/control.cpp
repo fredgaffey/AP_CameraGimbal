@@ -1049,6 +1049,8 @@ int ca_backend_handle_fd(struct ca_backend *backend)
         return 0;
     }
     if (received == 0 || errno == EAGAIN || errno == EWOULDBLOCK) return 0;
+    // A simulated MCU that restarts: a frame sent since poll() was refused.
+    if (backend->datagram_transport && errno == ECONNREFUSED) return 0;
     return -1;
 }
 

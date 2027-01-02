@@ -59,6 +59,10 @@ private:
     void external_frame(const Frame &frame);
     void siyi_request(const uint8_t *data, size_t size, Link_Source source, uint64_t now_us);
     void delegate(const uint8_t *data, size_t size, uint64_t now_us);
+    // The SDK's configuration: clock, HDR, unused, recording, motion mode, mounting, video output, zoom.
+    static constexpr uint8_t CONFIG_MODE = 4, CONFIG_MOUNTING = 5, CONFIG_SIZE = 8;
+    void tell_config(uint16_t sequence, uint8_t config[CONFIG_SIZE], uint64_t now_us);
+    void tell_mounting(uint16_t sequence, uint64_t now_us);
     void mavlink_frame(const Frame &frame);
     void mavlink_attitude(const Mavlink_View &view, uint64_t now_us);
     enum class Attitude_Source : uint8_t { CAMERA, VEHICLE, DEDICATED };  // rising preference
@@ -127,6 +131,9 @@ private:
     bool disarm_unanswered_{};
     uint32_t disarm_request_{};
     uint8_t camera_version_[4]{};  // patch, minor, major, model as the camera last said
+    uint8_t camera_config_[CONFIG_MOUNTING]{};  // as the camera last said
+    Mounting told_mounting_{};                  // to the vehicle, in the SDK's configuration
+    uint64_t told_config_us_{};
     uint64_t vehicle_request_us_{};
     bool has_vehicle_request_{};
     uint64_t last_motion_us_{};

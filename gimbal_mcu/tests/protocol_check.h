@@ -29,6 +29,10 @@ inline bool close_to(double a, double b, double tolerance) { return fabs(a - b) 
 struct Bytes {
     uint8_t data[16384];
     size_t size;
+    template <size_t N, size_t M> bool is_both(const uint8_t (&first)[N], const uint8_t (&second)[M]) const
+    {
+        return size == N + M && memcmp(data, first, N) == 0 && memcmp(data + N, second, M) == 0;
+    }
     template <size_t N> bool is(const uint8_t (&expected)[N]) const
     {
         const bool same = size == N && memcmp(data, expected, N) == 0;

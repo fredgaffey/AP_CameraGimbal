@@ -37,7 +37,7 @@ struct mcu {
     uint8_t pending[64], pending_command = 0;
     size_t pending_length = 0;
 };
-static uint8_t flags;  // 0 as from the first firmware
+static uint8_t flags;
 static void status(mcu &m, uint8_t state = APCAM_GMCU_ACTIVE, uint8_t owner = 0)
 {
     uint8_t p[APCAM_GMCU_STATUS_SIZE] = {APCAM_GMCU_LAYOUT, state, 0, owner, 1, 1, 0, flags};
@@ -191,13 +191,26 @@ static void test_parameters()
     uint8_t good[APCAM_GMCU_STATUS_SIZE + 5] = {APCAM_GMCU_LAYOUT, APCAM_GMCU_ACTIVE};
     link.receive(APCAM_GMCU_STATUS, good, APCAM_GMCU_STATUS_SIZE, m.now);
     assert(link.status().state == APCAM_GMCU_ACTIVE);
-    good[1] = APCAM_GMCU_FAULT;
-    link.receive(APCAM_GMCU_STATUS, good, sizeof(good), m.now);
-    link.receive(APCAM_GMCU_STATUS, good, APCAM_GMCU_STATUS_SIZE - 1, m.now);
-    uint8_t bad[APCAM_GMCU_STATUS_SIZE] = {2, APCAM_GMCU_FAULT};
-    link.receive(APCAM_GMCU_STATUS, bad, sizeof(bad), m.now);
-    link.receive(APCAM_GMCU_STATUS, bad, 3, m.now);
-    assert(link.status().state == APCAM_GMCU_ACTIVE);
+    // Another version of the link is neither read nor answered, and never taken for stock firmware.
+    uint8_t other[APCAM_GMCU_STATUS_SIZE + 5] = {APCAM_GMCU_LAYOUT + 1, APCAM_GMCU_FAULT};
+    const auto refused = [&](const uint8_t *payload, size_t length) {
+        link.receive(APCAM_GMCU_STATUS, good, APCAM_GMCU_STATUS_SIZE, m.now);
+        assert(!link.mismatched() && link.fresh(m.now));
+        link.receive(APCAM_GMCU_STATUS, payload, length, m.now);
+        uint8_t health[APCAM_GMCU_HEALTH_SIZE] = {APCAM_GMCU_LAYOUT};
+        link.receive(APCAM_GMCU_HEALTH, health, sizeof(health), m.now);
+        const unsigned before = m.sent;
+        link.update(m.now, true, mcu_send, &m, done, &m);
+        assert(m.sent == before && link.status().state == APCAM_GMCU_ACTIVE);
+        assert(link.known() && link.mismatched() && !link.fresh(m.now) && link.critical(m.now) && link.age(m.now) == UINT32_MAX);
+        apcam_gmcu_ipc off{};
+        off.action = APCAM_GMCU_IPC_DISARM;
+        assert(link.motion_error(m.now) == -EPROTO && link.submit(off, {}, m.now) == -EPROTO);
+    };
+    refused(other, APCAM_GMCU_STATUS_SIZE);
+    refused(other, 3);
+    refused(good, sizeof(good));
+    refused(good, APCAM_GMCU_STATUS_SIZE - 1);
 }
 
 // A browser repeats a save that it got no answer to. That must never undo a newer one.
@@ -293,12 +306,11 @@ static void test_flags()
     mcu m; m.link = &link;
     apcam_gmcu_ipc disarm{};
     disarm.action = APCAM_GMCU_IPC_DISARM;
-    // The first firmware has neither the command nor the flags.
     flags = 0;
     status(m, APCAM_GMCU_ACTIVE, APCAM_GMCU_OWNER_VEHICLE);
-    assert(link.submit(disarm, {}, m.now) == -EOPNOTSUPP && link.owned_elsewhere(m.now));
+    assert(link.owned_elsewhere(m.now));
     assert(link.motion_error(m.now) == -EPERM);
-    flags = APCAM_GMCU_HAS_DISARM | APCAM_GMCU_CONTROL_FREE;
+    flags = APCAM_GMCU_CONTROL_FREE;
     status(m, APCAM_GMCU_ACTIVE, APCAM_GMCU_OWNER_VEHICLE);
     assert(!link.owned_elsewhere(m.now) && link.motion_error(m.now) == 0);
 
