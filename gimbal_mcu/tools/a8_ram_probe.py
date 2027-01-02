@@ -179,7 +179,7 @@ class Link:
             words = min(CHUNK, (size - len(data)) // 4)
             for attempt in range(4):        # a read changes nothing, so it may be repeated
                 answer = self.send(f"read_memory 0x{address + len(data):08x} 32 {words}").split()
-                good = len(answer) == words and all(re.fullmatch("0x[0-9a-fA-F]{1,8}", w) for w in answer)
+                good = len(answer) == words and re.fullmatch("(?:0x[0-9a-fA-F]{1,8} )+", " ".join(answer) + " ")
                 if good:
                     break
                 time.sleep(0.05)
@@ -259,6 +259,13 @@ def halt_at_reset(link, message):
         raise Stop(f"{message}\n({error}. {answer.strip()[:200]})")
     if not halted or not pc or int(pc[1], 16) != first or not untouched:
         raise Stop(message)
+
+
+def load(link, image):
+    for command in load_commands(image):
+        link.send(command)
+    if link.read(RAM, len(image)) != image:
+        raise Stop("The program in RAM differs from the file. It was not started")
 
 
 def show_causes(link, when):
@@ -376,10 +383,7 @@ def run(options, image):
         held = True
         halt_at_reset(link, NO_WIRE if wire else NO_CATCH)
         identify(link)
-        for command in load_commands(image):
-            link.send(command)
-        if link.read(RAM, len(image)) != image:
-            raise Stop("The program in RAM differs from the file. It was not started")
+        load(link, image)
         show_causes(link, "before the start")
         link.send(f"resume 0x{entry(image):08x}")
         try:

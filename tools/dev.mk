@@ -862,6 +862,20 @@ gimbal-mcu-ram-probe-test:
 gimbal-mcu-ram-probe-tool-test:
 	python3 -B gimbal_mcu/tools/test_a8_ram_probe.py
 
+# Writes flash pages from RAM, for tools/a8_swd_flash.py. See gimbal_mcu/docs/swd-restore.md. The tests use a
+# pretended OpenOCD and never open USB. All but the first need A8_MCU_IMAGE.
+.PHONY: gimbal-mcu-flash-writer gimbal-mcu-flash-writer-test gimbal-mcu-swd-flash-test
+gimbal-mcu-flash-writer:
+	$(MAKE) -f gimbal_mcu/boards/siyi_a8/flash_writer/build.mk
+
+gimbal-mcu-flash-writer-test:
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/swd_flash.py program
+
+SWD_FLASH_PARTS ?= refusals work cuts
+gimbal-mcu-swd-flash-test:
+	set -e; for part in $(SWD_FLASH_PARTS); do \
+		$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/swd_flash.py $$part $(SWD_FLASH_CUTS); done
+
 .PHONY: gimbal-mcu-bench-package gimbal-mcu-bench-test gimbal-mcu-install-test
 gimbal-mcu-install-test:
 	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/tools/test_a8_walkthrough.py $(CASE)

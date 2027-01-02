@@ -18,7 +18,7 @@ emulator. The default A8 image cannot drive the motors.
 | [tools/](tools) | Installer, status reader and package builder for the A8 |
 | [sim/](sim) | Mechanical models, Renode platform |
 | [tests/](tests), [review/](review) | Host tests. Tests that need the A8 image are in `boards/siyi_a8/tests` |
-| [docs/](docs) | [Sensor test from RAM](docs/ram-probe.md), which comes first, [installing](docs/install.md), [first bench test](docs/first-bench-test.md), [USB findings](docs/usb-feasibility.md) |
+| [docs/](docs) | [Sensor test from RAM](docs/ram-probe.md), which comes first, [writing flash by ST-Link and restoring SIYI's firmware](docs/swd-restore.md), simulation only, [installing](docs/install.md), [first bench test](docs/first-bench-test.md), [USB findings](docs/usb-feasibility.md) |
 
 The design is in the [specification](../docs/gimbal-mcu.md). Motor settings and limits come from the stock
 firmware. The [board README](boards/siyi_a8/README.md#where-the-limits-and-gains-come-from) says which do not.
@@ -39,6 +39,7 @@ Run from the repository root, with `make -f tools/dev.mk TARGET`. Tests and imag
 | `gimbal-mcu-review-test`, `gimbal-mcu-links-review-test` | Defects that reviews found | |
 | `gimbal-mcu-port` | Builds the A8 image, motors locked | |
 | `gimbal-mcu-ram-probe`, `-ram-probe-test`, `-ram-probe-tool-test` | The sensor test that runs from RAM, and its PC tool | Unicorn for the first test |
+| `gimbal-mcu-flash-writer`, `-flash-writer-test`, `-swd-flash-test` | The program in RAM that writes flash pages, and its PC tool | Unicorn. The tool's test needs the stock image |
 | `gimbal-mcu-port-test` | The A8 image in an emulator, its motor output against stock, and broken versions | Unicorn, stock image, MuJoCo |
 | `gimbal-mcu-usbdev-test` | USB and the boot guard with the original loader | Unicorn, stock image |
 | `gimbal-mcu-updater-test`, `gimbal-mcu-install-test` | The installer, with cable pulls and power cuts | Unicorn, stock image |
