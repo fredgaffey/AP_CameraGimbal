@@ -852,6 +852,17 @@ gimbal-mcu-updater-test:
 # which includes everything that only hardware can show.
 # The package builder also needs A8_MCU_IMAGE, to keep that unit's calibration out of the package.
 # The install test follows both documents as an owner would, with the same package.
+# The first hardware test: reads the sensors from RAM. See gimbal_mcu/docs/ram-probe.md.
+.PHONY: gimbal-mcu-ram-probe gimbal-mcu-ram-probe-test gimbal-mcu-ram-probe-tool-test
+gimbal-mcu-ram-probe:
+	$(MAKE) -f gimbal_mcu/boards/siyi_a8/ram_probe/build.mk
+
+gimbal-mcu-ram-probe-test:
+	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/ram_probe.py
+
+gimbal-mcu-ram-probe-tool-test:
+	python3 -B gimbal_mcu/tools/test_a8_ram_probe.py
+
 .PHONY: gimbal-mcu-bench-package gimbal-mcu-bench-test gimbal-mcu-install-test
 gimbal-mcu-install-test:
 	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/tools/test_a8_walkthrough.py $(CASE)
