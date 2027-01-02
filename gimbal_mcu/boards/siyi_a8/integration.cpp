@@ -46,7 +46,6 @@ public:
         core_.begin(found ? &stored : nullptr);
         return core_.profile();
     }
-    bool fit(const Stored_Settings &stored) const { return core_.valid(stored); }
     uint8_t count() const override { return core_.count(); }
     bool read(uint8_t index, apcam_gmcu_param &out) const override { return core_.read(index, out); }
     bool failed() const override { return core_.failed(); }
@@ -178,13 +177,6 @@ void transmit(uint64_t now_us)
 
 }  // namespace
 
-bool settings_fit(const uint32_t (&record)[SETTINGS_WORDS])
-{
-    Stored_Settings stored;
-    memcpy(&stored, record, sizeof(stored));
-    return settings.fit(stored);
-}
-
 void integration_init(const Calibration &calibration)
 {
     new (settings_memory) Board_Settings;
@@ -195,7 +187,7 @@ void integration_init(const Calibration &calibration)
     Config config{};
     config.stabilised = true;
     config.accept_motion = SIYI_A8_MOTOR_UNLOCK != 0;  // nothing can follow it otherwise
-    config.camera_must_answer = true;  // a camera too old to show or stop motion never sees any
+    config.camera_must_answer = true;  // it must be there to show and stop motion
     config.boot_id = boot_id();
     config.firmware_version = FIRMWARE_VERSION;
     config.build_id = build_text;

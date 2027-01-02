@@ -87,7 +87,7 @@ Stock also reads, controls and drives at 4 kHz. Neither firmware has a 10 kHz mo
   before the sample. After two wrong reads all of it is written again, and samples count 50 ms after that, as at a
   start. That is long enough for a fault, so the motors go off.
 * **The camera must answer first.** No link can move a motor until the camera has answered message `6B/64`
-  since the last reset. An older camera build never does, so with it the motors stay off.
+  since the last reset, with this start's `boot_id`.
 
 ## Where the limits and gains come from
 
@@ -127,8 +127,9 @@ The case `stock-limits` compares `limits.h`, `hardware/motor_load.h` and both pr
 ## Settings
 
 Two flash pages, `0x0807C000` and `0x0807C800`, hold numbered records with a CRC. Saving only programs
-blank words, and only with motors off and the controller at rest. Damaged records, and those with values
-that this build does not allow, are ignored: the older record counts, or else the built-in values. Motors stay off either way. Pages are erased at start alone, before
+blank words, and only with motors off and the controller at rest. A save that power loss cut short is
+skipped, and the one before it counts. There is one format. If nothing valid is left, or the newest record has a value
+that is not allowed, the built-in values are used and STATUS says that the settings are not saved. Motors stay off either way. Pages are erased at start alone, before
 sensors and motors run. One start has room for 15 to 55 saves, after that saving fails until the next one.
 
 ## Boot guard

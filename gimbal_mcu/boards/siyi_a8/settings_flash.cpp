@@ -1,3 +1,5 @@
+#include <string.h>
+
 #include "settings_flash.h"
 
 #include "board.h"
@@ -101,12 +103,6 @@ uint32_t number_after(uint32_t number)
     return number >= BLANK - 1 ? 1 : number + 1;
 }
 
-// Of two numbers in use, across the turn.
-bool newer(uint32_t a, uint32_t b)
-{
-    return static_cast<int32_t>(a - b) > 0;
-}
-
 // The last slot is kept for the note below.
 bool settings_append(uint32_t number, const uint32_t (&record)[SETTINGS_WORDS], uint32_t slots = SLOTS - 1)
 {
@@ -169,8 +165,7 @@ void find_room(bool found, const uint32_t (&record)[SETTINGS_WORDS])
 
 bool settings_flash_load(uint32_t (&record)[SETTINGS_WORDS])
 {
-    bool found = false, fits = false;
-    uint32_t chosen = 0;
+    bool found = false;
     worn = false;
     newest_number = 0;
     page = 0;
@@ -178,7 +173,7 @@ bool settings_flash_load(uint32_t (&record)[SETTINGS_WORDS])
     for (uint32_t p = 0; p < PAGES; p++) {
         for (uint32_t slot = 0; slot < SLOTS; slot++) {
             const uint32_t number = word(p, slot, 0);
-            if (number == BLANK) {
+            if (number == BLANK || (number != 0 && found && static_cast<int32_t>(number - newest_number) <= 0)) {
                 continue;
             }
             uint32_t data[SETTINGS_WORDS];
@@ -195,15 +190,8 @@ bool settings_flash_load(uint32_t (&record)[SETTINGS_WORDS])
                 }
                 continue;
             }
-            // The next record gets a number above all, used or not.
-            newest_number = !found || newer(number, newest_number) ? number : newest_number;
-            const bool fit = settings_fit(data);
-            if (found && (fits == fit ? !newer(number, chosen) : fits)) {
-                continue;
-            }
             found = true;
-            fits = fit;
-            chosen = number;
+            newest_number = number;
             page = p;
             for (uint32_t i = 0; i < SETTINGS_WORDS; i++) {
                 record[i] = data[i];
@@ -213,11 +201,15 @@ bool settings_flash_load(uint32_t (&record)[SETTINGS_WORDS])
     if (worn) {
         page = noted_in;
     }
+    const bool refused = !found && (first_free(0) != 0 || first_free(1) != 0);
     next_slot = first_free(page);
     if (!worn && SLOTS - next_slot < SPARE_SLOTS) {  // nearly full, or not in use for settings yet
         find_room(found, record);
     }
-    return found;
+    if (refused) {
+        memset(record, 0, sizeof(record));  // no valid layout, so the owner reports it
+    }
+    return found || refused;
 }
 
 bool settings_flash_save(const uint32_t (&record)[SETTINGS_WORDS])
