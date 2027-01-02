@@ -5,6 +5,7 @@ ADC, UART DMA, GPIO and reset are modelled here from the recovered facts. Time a
 with waiting, transfers and instruction counts, so it is not cycle accurate. A pass says
 what the code does, never how the board or a motor responds.
 """
+import ctypes
 import os
 import random
 import struct
@@ -14,6 +15,7 @@ from pathlib import Path
 from unicorn import (UC_ARCH_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MODE_MCLASS,
                      UC_MODE_THUMB, Uc, UcError)
 from unicorn.arm_const import *
+from unicorn.unicorn_py3.unicorn import uclib
 
 ARM = os.environ.get("A8_ARM", "/opt/gcc-arm-none-eabi-10-2020-q4-major/bin/arm-none-eabi-")
 FLASH, APP, STATE, READY = 0x08000000, 0x08003800, 0x0807F800, 0x55AA55AA
@@ -93,6 +95,77 @@ def flash_image(app, loader=None, marks=(), ready=READY, records=None, extra=())
     return image
 
 
+SAVED = (*FLOATS, UC_ARM_REG_FPSCR)
+
+
+def quick_access(u):
+    """The same register and memory calls as Unicorn's Python classes, which spend most of a test's time on choosing
+    types that are always the same here. Not for coprocessor and Q registers."""
+    handle = u._uch
+    register, word = ctypes.c_uint64(), (ctypes.c_char * 4)()
+    at_register = ctypes.byref(register)
+    read_register, write_register = uclib.uc_reg_read, uclib.uc_reg_write
+    read_memory, write_memory = uclib.uc_mem_read, uclib.uc_mem_write
+    buffers = {}
+
+    def reg_read(number, aux=None):
+        register.value = 0
+        status = read_register(handle, number, at_register)
+        if status:
+            raise UcError(status, number)
+        return register.value
+
+    def reg_write(number, value):
+        register.value = value
+        status = write_register(handle, number, at_register)
+        if status:
+            raise UcError(status, number)
+
+    def mem_read(address, size):
+        if size > 64:
+            buffer = ctypes.create_string_buffer(size)
+        else:
+            buffer = buffers.get(size)
+            if buffer is None:
+                buffer = buffers[size] = (ctypes.c_char * size)()
+        status = read_memory(handle, address, buffer, size)
+        if status:
+            raise UcError(status, address, size)
+        return bytearray(buffer)
+
+    def read_word(address):
+        status = read_memory(handle, address, word, 4)
+        if status:
+            raise UcError(status, address, 4)
+        return int.from_bytes(word.raw, "little")
+
+    def write_word(address, value):
+        status = write_memory(handle, address, value.to_bytes(4, "little"), 4)
+        if status:
+            raise UcError(status, address, 4)
+
+    count = len(SAVED)
+    numbers, values = (ctypes.c_int * count)(*SAVED), (ctypes.c_uint64 * count)()
+    places = (ctypes.c_void_p * count)(*(ctypes.addressof(values) + 8 * i for i in range(count)))
+
+    def save():
+        """The values of SAVED."""
+        ctypes.memset(values, 0, 8 * count)
+        status = uclib.uc_reg_read_batch(handle, numbers, places, count)
+        if status:
+            raise UcError(status)
+        return values[:]
+
+    def restore(saved):
+        values[:] = saved
+        status = uclib.uc_reg_write_batch(handle, numbers, places, count)
+        if status:
+            raise UcError(status)
+    u.save, u.restore = save, restore
+    u.reg_read, u.reg_write, u.mem_read = reg_read, reg_write, mem_read
+    u.read_word, u.write_word = read_word, write_word
+
+
 class Machine:
     def __init__(self, image, names, seed=1):
         self.names = names
@@ -134,10 +207,10 @@ class Machine:
 
     # Memory helpers
     def r32(self, a):
-        return struct.unpack("<I", self.uc.mem_read(a, 4))[0]
+        return self.uc.read_word(a)
 
     def w32(self, a, v):
-        self.uc.mem_write(a, struct.pack("<I", v & FF))
+        self.uc.write_word(a, v & FF)
 
     def get(self, name):
         return self.r32(self.names[name])
@@ -176,6 +249,7 @@ class Machine:
         if power_loss:
             self.ram = self.random.randbytes(0x24000)
         u = self.uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+        quick_access(u)
         u.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M4)
         u.mem_map(FLASH, 0x80000)
         u.mem_write(FLASH, self.flash)
@@ -506,7 +580,7 @@ class Machine:
         values = [u.reg_read(r) for r in REGS] + [u.reg_read(UC_ARM_REG_XPSR)]
         if 0x20000000 <= frame < 0x20024000:
             u.mem_write(frame, struct.pack("<8I", *[v & FF for v in values]))
-        self.stack.append((number, sp, [u.reg_read(r) for r in FLOATS], u.reg_read(UC_ARM_REG_FPSCR), frame))
+        self.stack.append((number, sp, u.save(), frame))
         u.reg_write(UC_ARM_REG_SP, frame)
         u.reg_write(UC_ARM_REG_LR, RETURN | 1)
         u.reg_write(UC_ARM_REG_IPSR, number)
@@ -514,14 +588,12 @@ class Machine:
 
     def _leave(self):
         u = self.uc
-        number, sp, floats, fpscr, frame = self.stack.pop()
+        number, sp, floats, frame = self.stack.pop()
         if number == SPI and self.dma_done:
             self.pending.add(SPI)  # the channel still asks
         values = struct.unpack("<8I", u.mem_read(frame, 32))
         u.reg_write(UC_ARM_REG_IPSR, self.stack[-1][0] if self.stack else 0)
-        for r, v in zip(FLOATS, floats):
-            u.reg_write(r, v)
-        u.reg_write(UC_ARM_REG_FPSCR, fpscr)
+        u.restore(floats)
         u.reg_write(UC_ARM_REG_APSR, values[7] & 0xF8000000)
         for r, v in zip(REGS, values):
             u.reg_write(r, v | 1 if r == UC_ARM_REG_PC else v)
