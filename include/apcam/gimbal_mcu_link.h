@@ -79,6 +79,8 @@
  *    An MCU that can drive motors refuses all motion, from every link, until the first
  *    answer with its own boot_id. So a camera too old to show or stop what the MCU does
  *    never sees it move. Later silence changes nothing until the MCU restarts.
+ *
+ * 65 LOG is in gimbal_mcu_log.h.
  */
 #include <stddef.h>
 #include <stdint.h>
