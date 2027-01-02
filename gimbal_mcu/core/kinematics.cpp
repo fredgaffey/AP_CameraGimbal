@@ -8,7 +8,7 @@ namespace Gimbal {
 
 float within(float value, float low, float high)
 {
-    return fminf(fmaxf(value, low), high);
+    return lesser(greater(value, low), high);
 }
 
 float clamp(float value, float limit)

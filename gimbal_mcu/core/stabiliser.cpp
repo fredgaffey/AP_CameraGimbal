@@ -1,3 +1,5 @@
+#include "kinematics.h"
+#include "record.h"
 #include "stabiliser.h"
 
 #include <math.h>
@@ -51,8 +53,8 @@ void approach(float &target, float goal, float &speed, float rate_max_rads, floa
 {
     constexpr float CREEP_RADS = 0.026179939f, CLOSING_PER_S = 7.5f;
     const float distance = fabsf(goal - target), side = goal < target ? -1.0f : 1.0f;
-    float rads = fminf(fmaxf(speed * side, 0.0f) + accel_radss * SHAPE_S, rate_max_rads);
-    rads = fminf(rads, fmaxf(fminf(CLOSING_PER_S * distance, sqrtf(2.0f * accel_radss * distance)), CREEP_RADS));
+    float rads = lesser(greater(speed * side, 0.0f) + accel_radss * SHAPE_S, rate_max_rads);
+    rads = lesser(rads, greater(lesser(CLOSING_PER_S * distance, sqrtf(2.0f * accel_radss * distance)), CREEP_RADS));
     speed = rads * side;
     target = distance <= rads * SHAPE_S ? goal : target + speed * SHAPE_S;
 }
@@ -68,9 +70,9 @@ float ramp(float from, float to, float step)
 void move_to_goal(float &target, float goal, float &speed, float rate_max_rads)
 {
     constexpr float UNIT_RAD = 0.0017453292f;  // speed is in tenths of a degree per step
-    speed = fminf(speed + 0.003f, 1.5f * (rate_max_rads / Stabiliser::RATE_MAX_RADS));
+    speed = lesser(speed + 0.003f, 1.5f * (rate_max_rads / Stabiliser::RATE_MAX_RADS));
     const float distance = fabsf(target - goal);
-    const float step = fminf(fminf(speed, fmaxf(distance * 8.594367f, 0.03f)) * UNIT_RAD, distance);
+    const float step = lesser(lesser(speed, greater(distance * 8.594367f, 0.03f)) * UNIT_RAD, distance);
     if (distance <= step) {
         target = goal;
     } else {
@@ -225,7 +227,7 @@ void Stabiliser::stop()
 
 void Stabiliser::step(const Stabiliser_Input &input, Stabiliser_Output &output)
 {
-    output = {};
+    clear_record(output);
     output.state = Stabiliser_State::OFF;
     if (!configured_) {
         output.faults = sensor_fault_bit(Sensor_Fault::TIMING);
@@ -385,8 +387,8 @@ void Stabiliser::update_limits(const Stabiliser_Input &input)
 {
     const float rise = LIMIT_RECOVERY_VS / static_cast<float>(config_.tick_hz);
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
-        const float wanted = input.voltage_limit_v[i] > 0.0f ? fminf(input.voltage_limit_v[i], 5.0f) : 0.0f;
-        limit_v_[i] = tick_ == 1 ? wanted : fminf(wanted, limit_v_[i] + rise);
+        const float wanted = input.voltage_limit_v[i] > 0.0f ? lesser(input.voltage_limit_v[i], 5.0f) : 0.0f;
+        limit_v_[i] = tick_ == 1 ? wanted : lesser(wanted, limit_v_[i] + rise);
     }
 }
 
@@ -588,9 +590,9 @@ void Stabiliser::soften_limits()
         const float moved = joint_rad_[i] - last_joint_rad_[i];
         last_joint_rad_[i] = joint_rad_[i];
         joint_rads_[i] += FILTER * (fabsf(moved) < STEP_MAX_RAD ? moved * 1000.0f - joint_rads_[i] : 0.0f);
-        const float up = fminf(SPEED_PER_RAD * (config_.joint_max_rad[i] - joint_rad_[i]) + AT_LIMIT_RADS, SPEED_MAX_RADS);
-        const float down = fmaxf(SPEED_PER_RAD * (config_.joint_min_rad[i] - joint_rad_[i]) - AT_LIMIT_RADS, -SPEED_MAX_RADS);
-        excess_rads_[i] = config_.stock_heading ? 0.0f : fmaxf(joint_rads_[i] - up, 0.0f) + fminf(joint_rads_[i] - down, 0.0f);
+        const float up = lesser(SPEED_PER_RAD * (config_.joint_max_rad[i] - joint_rad_[i]) + AT_LIMIT_RADS, SPEED_MAX_RADS);
+        const float down = greater(SPEED_PER_RAD * (config_.joint_min_rad[i] - joint_rad_[i]) - AT_LIMIT_RADS, -SPEED_MAX_RADS);
+        excess_rads_[i] = config_.stock_heading ? 0.0f : greater(joint_rads_[i] - up, 0.0f) + lesser(joint_rads_[i] - down, 0.0f);
     }
 }
 
@@ -662,7 +664,7 @@ void Stabiliser::level_loops(Yaw_Mode mode)
     yaw_reference_ = 0.55f * yaw_reference_ + 0.45f * joint_counts_[YAW] * RAD_PER_COUNT;
     // Stock turns to the opposite direction here if a locked camera looks more than 90 degrees
     // to a side, so that one knock points it the wrong way.
-    const float limit = config_.stock_heading ? YAW_MAX_RAD : fminf(YAW_MAX_RAD, fminf(-config_.joint_min_rad[YAW], config_.joint_max_rad[YAW]));
+    const float limit = config_.stock_heading ? YAW_MAX_RAD : lesser(YAW_MAX_RAD, lesser(-config_.joint_min_rad[YAW], config_.joint_max_rad[YAW]));
     angle_[YAW].step(clamp(target_yaw_, limit), yaw_reference_);
     turn_left_ = mode == Yaw_Mode::LOCK ? turn_left_ - yaw_turned_ : 0.0f;
     yaw_turned_ = 0.0f;
@@ -674,7 +676,7 @@ void Stabiliser::centre_loops()
     // Here the aim stays within reach of the joint and moves no faster than the camera slews.
     constexpr float REACH_RAD = 0.08726646f;
     constexpr float ACCEL_RADSS = 2.6179939f;  // 150 deg/s^2, or the joint overshoots the speed
-    centre_rads_ = centre_start_ || holding_ ? 0.0f : fminf(centre_rads_ + ACCEL_RADSS * SHAPE_S, RATE_MAX_RADS);
+    centre_rads_ = centre_start_ || holding_ ? 0.0f : lesser(centre_rads_ + ACCEL_RADSS * SHAPE_S, RATE_MAX_RADS);
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         const float joint = joint_counts_[i] * RAD_PER_COUNT;
         if (centre_start_) {
@@ -682,7 +684,7 @@ void Stabiliser::centre_loops()
             centre_lp_[i] = holding_ || fabsf(joint) > REACH_RAD ? joint : centre_lp_[i];
         }
         if (!holding_) {
-            centre_aim_[i] -= clamp(centre_aim_[i], fminf(centre_rads_, config_.rate_max_rads[i]) * SHAPE_S);
+            centre_aim_[i] -= clamp(centre_aim_[i], lesser(centre_rads_, config_.rate_max_rads[i]) * SHAPE_S);
         }
         centre_aim_[i] = within(centre_aim_[i], joint - REACH_RAD, joint + REACH_RAD);
         centre_lp_[i] = gap_ ? joint : 0.85f * centre_lp_[i] + 0.15f * joint;
@@ -709,8 +711,8 @@ void Stabiliser::rate_loops(const Camera_Trig &trig, uint8_t held_axes)
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         const float excess = excess_rads_[i], slower = measured[i] - excess;
         // Blended in, since a step here would shake a joint that waits at its limit.
-        const float needed = excess > 0.0f ? fminf(slower - setpoint[i], 0.0f) : fmaxf(slower - setpoint[i], 0.0f);
-        const float wanted_rads = setpoint[i] + fminf(2.0f * fabsf(excess), 1.0f) * needed;
+        const float needed = excess > 0.0f ? lesser(slower - setpoint[i], 0.0f) : greater(slower - setpoint[i], 0.0f);
+        const float wanted_rads = setpoint[i] + lesser(2.0f * fabsf(excess), 1.0f) * needed;
         const float u = rate_[i].step(wanted_rads, measured[i], limit_v_[i]);
         // Nor does any loop drive a joint on that is already this fast.
         constexpr float FULL_RADS = 5.3f, NONE_RADS = 6.0f;

@@ -1589,7 +1589,7 @@ int main()
 
 def starts_ready():
     """The core takes this board's profile, and a healthy unit becomes READY, in every build that is handed out."""
-    for variant in ("locked", "unlocked", "flightrules"):
+    for variant in ("locked", "bench", "unlocked", "flightrules"):
         m = whole_path.board(variant)
         flight = whole_path.Flight(m)
         m.run(2.5, until=lambda x: x.next_tick is not None and whole_path.state(x) == whole_path.READY)

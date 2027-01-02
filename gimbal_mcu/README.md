@@ -59,8 +59,6 @@ Independent audits found these. Fixes are being written or are on the named bran
   earth-frame targets, without telling the pilot.
 * Mounted upside down, the angles in SIYI message 0x0D make ArduPilot report a wrong camera direction.
 * Looking straight down, the camera software loses the yaw angle.
-* On the A8 the control step takes up to 169 us of its 138 us, and all interrupts of one tick 236 us of 203 us,
-  counted with every fetch waiting for flash. The A8 test `path-timing` fails for that reason.
 
 ## Not known without hardware
 

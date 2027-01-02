@@ -81,7 +81,7 @@ Stock also reads, controls and drives at 4 kHz. Neither firmware has a 10 kHz mo
 * **Timing budget.** In the worst case, when every fetch waits for flash, control may take 138 us and all
   interrupts of one 250 us tick together 203. `path-timing` fails if the estimate grows past either. It
   counts instructions, so measure it on the part. It now
-  gives 169 and 236, so the case fails: the stabiliser has to become faster. If control does miss a tick,
+  gives 135 and 203, so nothing is left to spare. If control does miss a tick,
   the overrun is counted, and a core that stays too slow turns the motors off.
 * **The camera must answer first.** No link can move a motor until the camera has answered message `6B/64`
   since the last reset. An older camera build never does, so with it the motors stay off.

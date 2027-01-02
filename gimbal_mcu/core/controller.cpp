@@ -1,3 +1,4 @@
+#include "record.h"
 #include "controller.h"
 
 #include "units.h"
@@ -400,7 +401,7 @@ bool Controller::control(const Sample &sample, float dt_s, Output &output)
     Axis_Output demand[AXIS_COUNT];
     uint8_t saturated_axes = 0;
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
-        demand[i] = Axis_Output{};
+        clear_record(demand[i]);
         if (!(present_axes_ & axis_bit(i))) {
             continue;
         }
@@ -474,10 +475,11 @@ void Controller::publish(Output &output) const
 void Controller::step(uint64_t now_us, const Sample &input, const Command *request, Output &output,
                       const Pointing_Demand *pointing)
 {
-    output = Output{};
+    clear_record(output);
     pointing_ = pointing;
     // The caller may share these records with an interrupt or reuse them.
-    const Sample sample = input;
+    Sample sample;
+    copy_record(sample, input);
     Command command;  // used only after a request has filled it
     if (request) {
         command = *request;
