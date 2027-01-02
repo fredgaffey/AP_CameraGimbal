@@ -521,7 +521,7 @@ def fixed_late_owner():
     build = (b"", 2, 0, 0, 0, bytes(16), 0)
     for health, faults, word, more in ((0, 0, "NOT READY", True), (2, 0, "NOT READY", True), (1, 4, "NOT WELL", True),
                                        (3, 0, "NOT WELL", True), (1, 0, "HEALTHY", False)):
-        info = up.Info("replacement", "0.0.1", "", (*build[:3], health, build[4], build[5], faults))
+        info = up.Info("replacement", "0.0.1", "", (*build[:3], health, build[4], build[5], faults), (1, 1, 0xFF, 0, 0))
         text, step = up.verdict(info)
         need(text.startswith(word) and bool(step) == more, (health, faults, text))
     return owner.lines[-1]
