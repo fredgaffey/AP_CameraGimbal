@@ -1,38 +1,63 @@
 #include "board_profile.h"
 
 #include "core/units.h"
+#include "limits.h"
 #include "rules.h"
 
 namespace Siyi_A8 {
 
 using namespace Gimbal;
 
-// Where each value comes from is listed in README.md, "Where the limits and gains come from".
-// From stock: pitch and yaw travel [angle.limits_normal], 75 deg/s and 75 deg/s2 [angle_command],
-// the 5 V drive limit [max_vector], roll travel just inside the stop that stock assumes, and the
-// gains below. Everything in A8_PROTECTION and the overspeed limit is invented, hence synthetic.
-// The bench rules take the lowest value of each that still lets a healthy gimbal work in the
-// simulation: nobody is hurt by a motor that gives up too early on a bench.
-constexpr bool FLIGHT = TIMING == Timing_Rule::FLIGHT;
-constexpr float OVERSPEED_RADS = FLIGHT ? 6.0f : 2.7f;
-constexpr float REDUCED = FLIGHT ? 0.35f : 0.2f, FIRST_DEMAND = FLIGHT ? 0.3f : 0.2f;  // of 5 V
-constexpr uint32_t HELD_US = FLIGHT ? 60000000 : 5000000, STRAINED_US = FLIGHT ? 174000000 : 10000000;
+// Where each value comes from is listed in README.md, "Where the limits and gains come from". Voltages,
+// times under load and the highest speed are stock's, limits.h. Travel: pitch and yaw
+// [angle.limits_normal], roll just inside the stop that stock assumes. 75 deg/s and 75 deg/s2
+// [angle_command].
+//
+// The rest of the protection is ours. Stock has no check for a motor that is wired the wrong way or for
+// sensors that contradict each other, so there is no stock value to take.
+using namespace Stock;
 
-#define A8_PROTECTION                                                                          \
-    {                                                                                          \
-        0.25f, radians_from_deg(1.0f), 0.5f,                                                   \
-            radians_from_deg(1.5f), radians_from_deg(0.5f), 300000,                            \
-            radians_from_deg(15.0f), 200000,                                                   \
-            radians_from_deg(6.0f), 100000,                                                    \
-            FIRST_DEMAND, radians_from_deg(1.0f), radians_from_deg(0.5f), 300000,              \
-            0.35f, 5000, 150000, REDUCED, radians_from_deg(3.0f), 200000, HELD_US, 0.38f, STRAINED_US \
-    }
+constexpr Axis_Protection protection()
+{
+    Axis_Protection p{};
+    // Ours: a joint moves 1 degree against a quarter of full demand without slowing down.
+    p.opposed_demand = 0.25f;
+    p.opposed_travel_rad = radians_from_deg(1.0f);
+    p.opposed_slowing = 0.5f;
+    // Ours: when a joint counts as held or far from its target. Then it gets stock's 2 V.
+    p.stall_error_rad = radians_from_deg(1.5f);
+    p.stall_travel_rad = radians_from_deg(0.5f);
+    p.stall_us = 300000;
+    p.tracking_error_rad = radians_from_deg(15.0f);
+    p.tracking_us = 200000;
+    // Ours: encoder and gyro disagree by 6 degrees within 0.1 s.
+    p.mismatch_rad = radians_from_deg(6.0f);
+    p.mismatch_us = 100000;
+    // Stock's 2 V, until the joint has followed for 1 degree or held still for 0.3 s. Those two are ours.
+    p.startup_demand = START_V / OUTPUT_MAX_V;
+    p.startup_travel_rad = radians_from_deg(1.0f);
+    p.startup_hold_rad = radians_from_deg(0.5f);
+    p.startup_hold_us = 300000;
+    // Ours: the trial that tells a reversed motor from an outside push.
+    p.probe_speed_rads = 0.35f;
+    p.probe_settle_us = 5000;
+    p.probe_us = 150000;
+    // Stock's 2 V. How a held joint comes back is ours.
+    p.degraded_demand = REDUCED_V / OUTPUT_MAX_V;
+    p.yield_error_rad = radians_from_deg(3.0f);
+    p.recover_us = 200000;
+    // Stock's times under load.
+    p.held_max_us = STALL_US;
+    p.sustained_demand = SUSTAINED_V / OUTPUT_MAX_V;
+    p.sustained_us = SUSTAINED_OFF_US;
+    return p;
+}
 
 #define A8_AXIS(min_deg, max_deg)                                                              \
     {                                                                                          \
         true, false, Drive_Kind::VOLTAGE, INPUT_ANGLE | INPUT_RATE, radians_from_deg(min_deg), \
             radians_from_deg(max_deg), 0.0f, radians_from_deg(3.0f), radians_from_deg(75.0f),  \
-            radians_from_deg(75.0f), OVERSPEED_RADS, 0.0f, 5.0f, A8_PROTECTION                           \
+            radians_from_deg(75.0f), RATE_DEMAND_MAX_RADS, 0.0f, OUTPUT_MAX_V, protection()     \
     }
 
 const Profile board_profile = {

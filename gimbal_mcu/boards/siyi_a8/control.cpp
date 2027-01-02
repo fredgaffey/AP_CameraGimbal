@@ -4,6 +4,7 @@
 
 #include "boot_guard.h"
 #include "board_profile.h"
+#include "retained.h"
 #include "rules.h"
 
 namespace Siyi_A8 {
@@ -22,7 +23,7 @@ Protocol::Reporter &reporter = *reinterpret_cast<Protocol::Reporter *>(reporter_
 
 float gyro_table[GYRO_TABLE_SIZE][3];
 uint8_t calibrated_axes;
-bool accepted;  // the core took the profile and calibration
+bool profile_accepted;  // the core took the profile and calibration
 
 constexpr Encoder ENCODER_OF[AXIS_COUNT] = {ENCODER_ROLL, ENCODER_PITCH, ENCODER_YAW};
 
@@ -34,7 +35,8 @@ bool has_command, disarm_wanted, reserved;
 // Control only
 Output output;
 bool in_flight;     // the command has been passed on and has no result yet
-bool arm_wanted, asked, stopped_by_request;
+bool asked;
+uint32_t arm_wait_ms, ready_ms;
 uint32_t last_tick, blind_steps;  // to keep the drives off after a pause
 uint32_t steps;       // since the stabiliser began, which spreads its own work over four
 Output answer;        // the one with the result of command, until it is reported
@@ -96,33 +98,41 @@ void clear_idle_fault()
     }
 }
 
+// Time in READY without a break before the motors may start. The core clears its counters with a
+// fault, and its slowest check for dead or frozen sensors then needs 250 ms to see them again.
+constexpr uint32_t JUDGED_MS = 300;
+constexpr uint32_t REQUEST_MS = 1000;  // on a bench a request first clears the fault, and then expires
+
 // Decides when to ask the core to arm. It still refuses unless every check has passed.
 void decide_arming()
 {
     const Motor_Follow follow = motor_follow();
     const bool requested = follow == Motor_Follow::ON_REQUEST;
+    ready_ms = output.state == State::READY ? ready_ms + (ready_ms < JUDGED_MS ? 1 : 0) : 0;
+    const bool may_arm = !motors_latched() && !reserved && ready_ms >= JUDGED_MS;
+
+    if (!requested || output.state == State::FAULT || output.state == State::ACTIVE) {
+        arm_wait_ms = 0;  // refused or done, never kept for later
+    }
     if (requested && !asked) {
         pointing.clear_fault();
         worked = false;
-        arm_wanted = true;
-    }
-    if (follow == Motor_Follow::NO) {
-        arm_wanted = false;
-        if (output.state == State::ACTIVE) {
-            pointing.disarm();
-        }
+        arm_wait_ms = REQUEST_MS;
     }
     asked = requested;
-    Source source = Source::CAMERA;
-    if (follow == Motor_Follow::ON_COMMAND && has_command && !in_flight) {
-        // A sender that only says it is alive does not undo a disarm.
-        const bool motion = command.mode != Mode::KEEP_ALIVE && command.mode != Mode::HOLD;
-        arm_wanted = output.state != State::ACTIVE && (motion || !stopped_by_request);
-        source = command.source;
+    if (follow == Motor_Follow::NO && output.state == State::ACTIVE) {
+        pointing.disarm();
     }
-    if (arm_wanted && !reserved && output.state == State::READY && pointing.arm(source)) {
-        arm_wanted = false;
-        stopped_by_request = false;
+    if (arm_wait_ms != 0) {
+        arm_wait_ms--;
+        if (may_arm) {
+            pointing.arm(Source::CAMERA);
+        }
+    }
+    // Only motion starts the motors, and only at the moment it arrives.
+    if (follow == Motor_Follow::ON_COMMAND && has_command && !in_flight && command.mode != Mode::KEEP_ALIVE &&
+        command.mode != Mode::HOLD && may_arm) {
+        pointing.arm(command.source);
     }
 }
 
@@ -153,6 +163,10 @@ void publish_status(uint64_t now_us, uint64_t sampled_us)
     }
     Protocol::add_pointing(pointing.status(), sampled_us, published);
     published.uncalibrated_axes = output.uncalibrated_axes;
+    if (output.state == State::READY && ready_ms < JUDGED_MS) {
+        published.state = static_cast<uint8_t>(State::CHECKS);  // READY promises that a motion command counts
+        published.health = Protocol::HEALTH_UNKNOWN;
+    }
 }
 
 }  // namespace
@@ -188,7 +202,7 @@ void control_init(const Calibration &calibration, const Profile &profile)
         setup.imu.gyro_alignment = gyro_alignment(imu.gyro_about_z_rad, imu.gyro_about_x_rad);
     }
     steps = 0;
-    accepted = pointing.init(profile, board_gains, setup);
+    profile_accepted = pointing.init(profile, board_gains, setup);
 }
 
 // Without the crystal the core runs at 8 MHz. One step would take longer than a tick and
@@ -204,9 +218,8 @@ void integration_tick(uint64_t now_us, const Sensor_Frame &frame)
     if (disarm_wanted) {
         pointing.disarm();
         disarm_wanted = false;
-        arm_wanted = false;
+        arm_wait_ms = 0;
         worked = false;
-        stopped_by_request = true;
         has_command = false;
         in_flight = answered = false;
     }
@@ -233,7 +246,7 @@ void integration_tick(uint64_t now_us, const Sensor_Frame &frame)
 Controller_Status integration_status()
 {
     const Hold hold;
-    return {static_cast<uint8_t>(output.state), static_cast<uint8_t>(accepted ? 0 : 1), output.fault_bits};
+    return {static_cast<uint8_t>(output.state), static_cast<uint8_t>(profile_accepted ? 0 : 1), output.fault_bits};
 }
 
 bool control_command(const Command &next)
@@ -271,11 +284,12 @@ Protocol::Status control_status()
     return published;
 }
 
-bool control_reserve()
+bool control_reserve(bool in_fault)
 {
     const Hold hold;
-    const bool idle = (output.state == State::BOOT || output.state == State::CHECKS || output.state == State::READY) &&
-                      !arm_wanted && !motor_active();
+    const bool idle = (output.state == State::BOOT || output.state == State::CHECKS || output.state == State::READY ||
+                       (in_fault && output.state == State::FAULT)) &&
+                      arm_wait_ms == 0 && !motor_active();
     reserved = idle;
     return idle;
 }
@@ -285,7 +299,7 @@ void control_apply(const Profile *changed)
     const Hold hold;
     if (changed != nullptr) {
         steps = 0;
-        accepted = pointing.init(*changed, board_gains, setup);
+        profile_accepted = pointing.init(*changed, board_gains, setup);
         in_flight = answered = false;
         has_command = false;
     }

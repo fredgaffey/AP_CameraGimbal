@@ -55,6 +55,7 @@ struct Rig {
 
     explicit Rig(Mounting mounting = Mounting::UPRIGHT, const Config &config = Config{}) : link(at_once(config))
     {
+        status.state = APCAM_GMCU_READY;
         status.pose_valid = true;
         status.mounting = mounting;
         status.motion_mode = 2;

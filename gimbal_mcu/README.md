@@ -1,11 +1,19 @@
 # Gimbal MCU development
 
-Start with the [portable controller specification](../docs/gimbal-mcu.md) and
-[ordered build and test plan](../docs/gimbal-mcu-plan.json). These describe
-planned work. The tests and code available today are described below.
+Firmware for the small processor that holds a gimbal's camera level: it reads the IMU and the joint sensors
+and drives the motors. It is experimental and has run only in simulators and emulators.
 
-This is the experimental controller inside AP_CameraGimbal. Run its tests from the
-repository root. They need a host C and C++ compiler, Python 3, Make and, for the core
+| Folder | Contents |
+| --- | --- |
+| `core/` | Controller, stabiliser and protections. No hardware |
+| `protocols/` | Serial links: SIYI, MAVLink and our own messages to the camera's Linux |
+| `boards/` | One folder for each board. [siyi_a8](boards/siyi_a8/README.md) is the SIYI A8 mini, the only real one. The others are synthetic |
+| `sim/`, `tests/` | Simulated gimbal, and host tests |
+
+The [specification](../docs/gimbal-mcu.md) and the [plan](../docs/gimbal-mcu-plan.json) also describe work
+that is not done yet.
+
+Run the tests from the repository root. They need a host C and C++ compiler, Python 3, Make and, for the core
 and profile tests, the GNU Arm toolchain. Set `GIMBAL_ARM_PREFIX` if it is not in
 `/opt/gcc-arm-none-eabi-10-2020-q4-major/bin/arm-none-eabi-`.
 
@@ -36,7 +44,7 @@ sample and at most one command per tick. Rules worth knowing before changing it
 One algorithm is compiled in: `pid_min` for torque, `pid_voltage` for a signed motor
 voltage or `servo_min` for position servos. Both PIDs call the C11 [axis_pid.c](axis_pid.c),
 which stays the numerical reference, but each refuses the other's gains. Board profiles
-under `boards/` hold every hardware number. All current profiles are synthetic.
+under `boards/` hold every hardware number.
 
 ## Runaway and stall protection
 
@@ -96,8 +104,8 @@ A reversed joint resting on its stop within the stall error trips only once it i
 move further. A steady force above the degraded limit moves the joint to its stop. A throw
 beyond the overspeed limit still latches. A disconnected motor looks like a held joint.
 
-Not implemented yet: earth-frame control, which is refused, and the `pid_filtered` build.
-Target tick time is unverified.
+Earth-fixed targets need the stabiliser, which [pointing.h](core/pointing.h) joins to the controller. Without it
+they are refused.
 
 ## Simulation
 

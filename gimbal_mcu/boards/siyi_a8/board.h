@@ -74,8 +74,21 @@ void watchdog_start();
 void watchdog_tighten();  // from 2 s to 0.1 s, once the main loop runs
 void watchdog_feed();
 
+// Holds back every interrupt, the tick too. Only for the few writes that must not mix with a
+// motor stop, see motor.cpp. masked-sections limits who uses it and for how long.
+inline uint32_t mask_tick()
+{
+    uint32_t previous;
+    __asm volatile("mrs %0, primask\n cpsid i" : "=r"(previous) : : "memory");
+    return previous;
+}
+inline void unmask_tick(uint32_t previous)
+{
+    __asm volatile("msr primask, %0" : : "r"(previous) : "memory");
+}
+
 // Shared data. Holds back the SPI and control interrupts but never the tick, which must
-// always be able to stop the motors. Data that the tick writes needs another method.
+// be able to stop the motors. Data that the tick writes needs another method.
 inline uint32_t mask_shared()
 {
     uint32_t previous;
@@ -199,6 +212,10 @@ bool heater_output_killed();
 // Motors
 void motor_init();
 void motor_off();           // any context. Counts as a trip if they were driven
+bool motor_hold(bool pause);  // main loop. Nothing is driven from a true answer to motor_release(),
+                              // for flash writes. Driven motors refuse, or with pause they wait
+void motor_release();
+bool motor_reduced();         // to stock's 2 V, after too much current for too long
 void motor_stop();          // main loop, on request. Off, and no fault
 bool motor_active();
 void motor_frame_lost();  // tick, when too many frames in a row are missing

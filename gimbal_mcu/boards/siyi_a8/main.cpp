@@ -3,6 +3,7 @@
 #include "../../drivers/supervisor.h"
 #include "board.h"
 #include "boot_guard.h"
+#include "control.h"
 #include "registers.h"
 #include "retained.h"
 
@@ -68,7 +69,7 @@ void request_control()
     reg32(SCB_ICSR) = ICSR_PENDSV;
 }
 
-Sensor_Frame copy_frame()
+__attribute__((noinline)) Sensor_Frame copy_frame()  // the tests stop at it
 {
     const uint32_t mask = mask_shared();
     const Sensor_Frame frame = sensors_latest();
@@ -242,7 +243,16 @@ void main_loop()
             const bool recoverable = proof_recorded || (usb_entry_alive() && usb_host_served());
             if (verdict.feed && supervisor.healthy() && recoverable && !marked) {
                 marked = true;
-                boot_guard_mark_healthy(!motor_active() && supply_good(now));
+                // The mark is one word, and a flight that ends with the power off still needs it,
+                // so driven motors pause for it. An erase waits for a start with them at rest.
+                const bool at_rest = control_reserve(true);
+                const bool erase = motor_hold(false) && at_rest && supply_good(now);
+                motor_hold(true);
+                boot_guard_mark_healthy(erase);
+                motor_release();
+                if (at_rest) {
+                    control_apply(nullptr);
+                }
                 proof_recorded = boot_guard_usb_proven();
             }
 #else

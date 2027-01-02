@@ -14,6 +14,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -511,6 +512,7 @@ def service_faults():
         need(0.15e6 < x.time - began < 0.25e6 and x.get("motor_trip_reasons") == 16, "inhibit timing")
         need(x.run(2.5) is None and x.call("adc_health") == FAILED and WARM not in x.marks(), "reset")
     each_forked(active("flight"), [("ADC dead", adc_dead)])
+    whole_path.drives_without_readings()
     return same_flight({
         "ADC hangs once": (adc_pause, readings, 1.3),
         "heater over temperature": (lambda x: setattr(x, "temperature", 75.0),
@@ -1051,26 +1053,31 @@ def stalls():
 
 
 def masked_sections():
-    """Running code never masks the tick, so the tick can always stop the motors."""
+    """Running code masks the tick only for the writes of a motor update or stop, and briefly."""
     listing = subprocess.run([ARM + "objdump", "-dC", BUILD / (PREFIX + "unlocked") / "app.elf"], capture_output=True,
                              text=True, check=True).stdout
     found, function = set(), ""
     for line in listing.splitlines():
         if line.endswith(">:"):
-            function = line.split("<")[1].split("(")[0].split("::")[-1].rstrip(">:")
+            function = line.split("<")[1].replace("(anonymous namespace)::", "").split("(")[0].split("::")[-1].rstrip(">:")
         elif re.search(r"cpsid|msr\s+(PRIMASK|FAULTMASK)", line):
             found.add(function)
-    need(found <= {"reset_handler", "fault_entry", "fault_raise", "fault_common", "enter_loader"}, f"masked in {found}")
+    need(found <= {"reset_handler", "fault_entry", "fault_raise", "fault_common", "enter_loader",
+                   "motor_commit", "motor_off"}, f"masked in {found}")
     m = active()
     section = {"now": 0, "longest": 0}
+    tick_held = {"now": 0, "longest": 0}
 
     def code(u, pc, size, _):
         section["now"] = section["now"] + 1 if u.reg_read(UC_ARM_REG_BASEPRI) else 0
         section["longest"] = max(section.values())
+        tick_held["now"] = tick_held["now"] + 1 if u.reg_read(UC_ARM_REG_PRIMASK) & 1 else 0
+        tick_held["longest"] = max(tick_held.values())
     m.uc.hook_add(UC_HOOK_CODE, code)
     need(m.run(0.05) is None, "reset")
     need(0 < section["longest"] < 400, f"{section['longest']} instructions")
-    return f"longest section {section['longest']} instructions, tick never masked"
+    need(0 < tick_held["longest"] < 60, f"tick held back for {tick_held['longest']} instructions")
+    return f"longest section {section['longest']} instructions, {tick_held['longest']} with the tick held back"
 
 
 def watchdog_alone():
@@ -1419,13 +1426,68 @@ def motor_trips():
         x.put("test_update_request", 1)
         need(x.run(0.5) == "software" and x.r32(STATE) == FF, "refused with motors off")
 
+
+    def low_supply(x):
+        adc(2, 13, 1127)(x)
+        need(x.run(0.9) is None and x.motors() == "driven", f"{x.motors()}, {x.get('motor_trip_reasons'):#x}")
+
+    def spread(x):
+        c = [x.r32(a) & 0xFFFF for a in COMPARES]
+        return max(max(c[i:i + 3]) - min(c[i:i + 3]) for i in (0, 3, 6))
+
+    def peak(volts, share):
+        """Stock: 0.25 s above 4.5 V on an axis, or 10 V in all, is followed by at most 2 V."""
+        def run(x):
+            x.put("motor_bench_deadline", x.get("ticks") + 400000)
+            for axis, v in enumerate(volts):
+                x.put("motor_bench_demand_v", v, axis)
+            x.run(0.23)
+            full = spread(x)
+            x.run(0.03)
+            need(x.motors() == "driven" and abs(spread(x) / full - share) < 0.02, f"{spread(x)} of {full}")
+            x.run(0.3)
+            need(abs(spread(x) / full - share) < 0.02, "came back")
+            for axis in range(3):
+                x.put("motor_bench_demand_v", 1.0, axis)
+            x.run(0.01)
+            x.put("motor_bench_demand_v", volts[0], 0)
+            x.run(0.05)
+            need(spread(x) == full, "not free again")
+        return run
+
+    def current(code, limited):
+        """Stock: 10 s in 30 s at the limit reduce every axis to 2 V, and nothing goes off."""
+        def run(x):
+            x.put("motor_bench_deadline", x.get("ticks") + 400000)
+            for axis in range(3):
+                x.put("motor_bench_demand_v", 3.0, axis)
+            x.run(0.05)
+            full = spread(x)
+            adc(1, 7, code)(x)
+            x.put("current_hits", 9000)  # the whole 10 s run in stock_contract.py
+            x.put("current_checks", 9000)
+            x.run(0.95)
+            need(x.motors() == "driven" and spread(x) == full, f"reduced too early, {spread(x)} of {full}")
+            x.run(0.1)
+            need(x.motors() == "driven" and x.reset_cause is None, x.motors())
+            need(abs(spread(x) / full - (2 / 3 if limited else 1)) < 0.02, f"{spread(x)} of {full}")
+            if limited:
+                need(x.status()[0] == 2, "not reported")
+                adc(1, 7, 0x800)(x)
+                x.put("current_checks", 29990)
+                x.run(0.05)
+                need(spread(x) == full, "still reduced after a good window")
+        return run
+
     return each_forked(active(), [
         ("loader request", update),
-        ("supply 9.99 V", trip(16, adc(2, 13, 1127), adc(2, 13, 1400), 0.9)),
+        ("supply 9.99 V, as stock", low_supply),
         ("supply zero", trip(16, adc(2, 13, 0), adc(2, 13, 1400))),
         ("supply saturated", trip(16, adc(2, 13, 4095), adc(2, 13, 1400))),
         ("supply readings stop", trip(16, lambda x: setattr(x, "adc_hang", True))),
-        ("current", trip(32, adc(1, 7, 2823), adc(1, 7, 2822), 0.3)),
+        ("one axis above 4.5 V", peak((4.6, 0, 0), 2 / 4.6)), ("sum above 10 V", peak((3.5, 3.4, 3.2), 2 / 3.5)),
+        ("just below both", peak((4.4, 3.0, 2.5), 1)),
+        ("current", current(2823, True)), ("current below the limit", current(2822, False)),
         ("encoder line low", trip(8, encoders([0, 0, 0]), encoders(good))),
         ("encoder line high", trip(8, encoders(None), encoders(good))),
         ("not a number", trip(64, lambda x: x.put("motor_bench_demand_v", float("nan"), 1),
@@ -1434,6 +1496,52 @@ def motor_trips():
         ("permit withdrawn", trip(1, lambda x: x.put("motor_bench_permits", 7),
                                   lambda x: x.put("motor_bench_permits", 15))),
         ("demand expired", trip(128, lambda x: None, None, 1.1))])
+
+
+LIMITS = Path(os.environ.get("A8_LIMITS", Path.home() / "gimble-re-control/firmware/evidence/motor-hardware/limits.json"))
+
+
+def stock_limits():
+    """Our motor limits are stock's, as its evidence has them. Only a bench differs, by half the time under load."""
+    if not LIMITS.is_file():
+        raise Blocked(f"no {LIMITS}")
+    stock = json.loads(LIMITS.read_text())["limits"]
+    board = CHECKED / "boards/siyi_a8"
+    lines = [line for line in (board / "limits.h").read_text().split("namespace Stock {")[1].split("}")[0].splitlines() if line]
+    for line in lines:
+        found = re.fullmatch(r"constexpr \w+ (\w+) = ([\d.]+)f?;\s+// (\w+) (0x\w+)", line)
+        need(found, f"no source: {line}")
+        name, value, key, address = found.groups()
+        need(abs(float(value) - stock[key]["value"]) < 1e-6 and address.lower() == stock[key]["address"].lower(),
+             f"{name} is {value}, stock {stock[key]['value']} at {stock[key]['address']}")
+    vector = float(re.search(r"VECTOR_MAX = ([\d.]+)f", (CHECKED / "drivers/commutation.cpp").read_text()).group(1))
+    need(vector == stock["vector_max"]["value"], f"vector {vector}")
+
+    folder = Path(tempfile.mkdtemp(dir=BUILD))
+    (folder / "print.cpp").write_text("""
+#include <cstdio>
+#include "boards/siyi_a8/board_profile.h"
+int main()
+{
+    for (const auto &a : Siyi_A8::board_profile.axis) {
+        printf("%.9g %.9g %.9g %.9g %.9g %u %u\\n", a.voltage_max_v, a.overspeed_rads, a.protection.degraded_demand * a.voltage_max_v,
+               a.protection.startup_demand * a.voltage_max_v, a.protection.sustained_demand * a.voltage_max_v,
+               unsigned(a.protection.held_max_us), unsigned(a.protection.sustained_us));
+    }
+}
+""")
+    value = lambda key: stock[key]["value"]
+    for flight, share in ((0, 2), (1, 1)):
+        subprocess.run(["g++", "-std=c++17", f"-DSIYI_A8_FLIGHT_RULES={flight}", "-DGIMBAL_ALGORITHM_PID_VOLTAGE", "-I", CHECKED, "-I", SOURCE,
+                        "-I", board, "-o", folder / "print", folder / "print.cpp", board / "board_profile.cpp"], check=True)
+        rows = subprocess.run([folder / "print"], capture_output=True, text=True, check=True).stdout.splitlines()
+        want = (value("state0_output_max"), value("state0_rate_demand_max"), value("state1_output_max"), value("state2_output_max"),
+                value("sustained_leak"), value("state1_stall_time") * 250, value("sustained_off_at_2V") * 1000 / share)
+        for row in rows:
+            need(all(abs(float(a) - b) <= 1e-6 * b for a, b in zip(row.split(), want)), f"flight {flight}: {row}, stock {want}")
+        need(len(rows) == 3, rows)
+    shutil.rmtree(folder)
+    return f"{len(lines)} constants and both profiles"
 
 
 def motor_sleep_option():
@@ -1476,7 +1584,8 @@ CASES = {f.__name__.replace("_", "-"): (f,) for f in (
     usb_build_healthy, usb_faults, service_faults, late_transfers, reset_in_flight, usb_capability, update_request, brownouts,
     bad_mark_words, erase_refused, bad_proof_word, refused_loader_entry, guard_details, guard_minimal, masked_sections,
     heater_default_off, blocked_is_not_passed, page_wear, flash_refuses, injected_faults, stalls, watchdog_alone, heater_overrun, imu_faults, no_crystal,
-    serial_and_adc, image_contract, image_end, motor_config, motor_one_writer, motor_trips, motor_sleep_option, host_logic)}
+    serial_and_adc, image_contract, image_end, motor_config, motor_one_writer, motor_trips, stock_limits,
+    motor_sleep_option, host_logic)}
 CASES.update({name: (function,) for part in (whole_path, bus_cases) for name, function in part.CASES.items()})
 whole_path.S = bus_cases.S = sys.modules[__name__]
 for _place in ("startup", "clock_init", "sensors_init", "tick_irq", "control_irq", "uarts_poll"):
@@ -1554,6 +1663,11 @@ MUTANTS = {
                              "degc < limits_.setpoint_degc * 100.0f + 10.0f"),
     "heater-ignores-frozen": ("host-logic", "path", D + "heater_control.cpp",
                               "now_us - changed_us_ <= limits_.unchanged_us", "true"),
+    "limit-raised": ("stock-limits", "locked", B + "limits.h", "OUTPUT_MAX_V = 5.0f", "OUTPUT_MAX_V = 5.04f"),
+    "flight-times-halved": ("stock-limits", "locked", B + "limits.h", "Timing_Rule::BENCH ? 2 : 1", "Timing_Rule::BENCH ? 2 : 2"),
+    "start-demand-raised": ("stock-limits", "locked", B + "board_profile.cpp", "startup_demand = START_V / OUTPUT_MAX_V", "startup_demand = 0.5f"),
+    "peak-not-limited": ("motor-trips", "unlocked", B + "motor.cpp", "peak_ticks >= Stock::PEAK_TICKS", "peak_ticks >= 1100"),
+    "current-not-limited": ("motor-trips", "unlocked", B + "motor.cpp", "current_limited = true;", "current_limited = false;"),
     "no-supply-check": ("motor-trips", "unlocked", B + "motor.cpp", "trips |= TRIP_SUPPLY;", ""),
     "pwm-mode-1": ("motor-config", "unlocked", B + "motor.cpp", "timer_setup(TIM3, 0, 0x7878", "timer_setup(TIM3, 0, 0x6868"),
     "swapped-phase": ("motor-equal-0", "bench", B + "motor.cpp", PHASE_BC.format("b", "c"), PHASE_BC.format("c", "b")),
@@ -1570,7 +1684,7 @@ MUTANTS = {
     "frame-torn": ("path-shared-data", "unlocked", B + "main.cpp", "const uint32_t mask = mask_shared();", "const uint32_t mask = hold_control();"),
     "save-while-driving": ("path-settings", "unlocked", B + "control.cpp", "    reserved = idle;\n    return idle;", "    reserved = idle;\n    return true;"),
     "save-not-verified": ("path-settings-power-cuts", "unlocked", B + "settings_flash.cpp", "!= checksum(number, data)", "== 0xFFFFFFFF"),
-    "settings-overwrite": ("path-settings-power-cuts", "unlocked", B + "settings_flash.cpp", "    next_slot = first_free(page);\n    if (SLOTS", "    next_slot = newest;\n    if (SLOTS"),
+    "settings-overwrite": ("path-settings-power-cuts", "unlocked", B + "settings_flash.cpp", "    next_slot = first_free(page);\n    if (!worn", "    next_slot = newest_number;\n    if (!worn"),
     "link-health-lost": ("path-reports", "path", B + "integration.cpp", "link_health(board.external_link)", "link_health(board.usb)"),
     "boot-id-constant": ("path-reports", "path", B + "integration.cpp", "    config.boot_id = boot_id();", "    config.boot_id = boot_id() & 0;"),
     "bench-rides-through": ("path-rules", "unlocked", B + "rules.h", '{"bench", 0, 200000', '{"bench", 1, 200000'),
@@ -1579,8 +1693,9 @@ MUTANTS = {
     "axes-assumed-calibrated": ("calibrated-axes", "unlocked", B + "control.cpp", "calibrated_axes &= static_cast<uint8_t>(~axis_bit(i));", "(void)joint;"),
     "imu-assumed-calibrated": ("calibrated-axes", "unlocked", B + "control.cpp", "imu.valid ? ALL_AXES : uint8_t{0}", "ALL_AXES"),
     "uncalibrated-not-reported": ("calibrated-axes", "unlocked", B + "control.cpp", "    published.uncalibrated_axes = output.uncalibrated_axes;\n", ""),
-    "idle-fault-sticks": ("path-locked", "locked", B + "control.cpp", "++idle_fault_ticks >= 4000", "false"),
-    "fault-clears-itself": ("path-rules", "flightrules", B + "control.cpp", "worked = worked || output.state == State::ACTIVE;", "worked = false;"),
+    "idle-fault-sticks": ("path-locked", "locked", B + "control.cpp", "++idle_fault_ms >= 1000", "false"),
+    "trip-clears-itself": ("path-fault-lasts", "flightrules", B + "motor.cpp", "stage == Stage::TRIPPED && motor_trip_reasons != TRIP_STOPPED;", "false;"),
+    "fault-clears-itself": ("path-fault-lasts", "flightrules", B + "control.cpp", "worked = worked || output.state == State::ACTIVE;", "worked = false;"),
     "gyro-delta-dropped": ("imu-calibration-equal", "locked", B + "storage.cpp", "(table ? 0x2CC : 0x04)", "(table ? 0x04 : 0x04)"),
     "identity-not-checked": ("damaged-frames", "unlocked", B + "sensors.cpp", "!intact || receive[IDENTITY][1] != IMU_ID", "!intact"),
     "extra-byte-not-checked": ("damaged-frames", "unlocked", B + "sensors.cpp", "!intact || receive[IDENTITY][1] != IMU_ID", "receive[IDENTITY][1] != IMU_ID"),
@@ -1594,7 +1709,9 @@ MUTANTS = {
     # Not here: dropping the look before the writes. The look after them switches off again, and the tick
     # can come between two writes anyway, so the first look only makes the brief pulse rarer.
     # Dropping the rollover check in time_us() changes nothing either: no code masks the tick.
-    "no-look-after": ("off-wins", "unlocked", B + "motor.cpp", "if (off_calls != off_before) {", "if (false) {"),
+    "no-look-after": ("off-wins", "unlocked", B + "motor.cpp", "const bool wanted = off_calls == off_before;", "const bool wanted = off_calls == off_before || true;"),
+    "look-not-masked": ("off-wins", "unlocked", B + "motor.cpp", "    const uint32_t mask = mask_tick();\n    const bool wanted", "    const uint32_t mask = 0;\n    const bool wanted"),
+    "early-stop-lost": ("off-wins", "unlocked", B + "motor.cpp", "if (stopped && stage == Stage::RELEASED) {", "if (stopped && false) {"),
     "late-first-look": ("off-wins", "unlocked", B + "motor.cpp", "    Compares compares;\n", "    const_cast<uint32_t &>(off_before) = off_calls;\n    Compares compares;\n"),
     "heater-sample-newer": ("heater-sample", "heater", B + "main.cpp", "void heater_step()\n{\n    const Sensor_Frame frame = copy_frame();\n    const uint64_t now = time_us();", "void heater_step()\n{\n    const uint64_t now = time_us();\n    const Sensor_Frame frame = copy_frame();"),
     "time-no-retry": ("clock-reading", "unlocked", B + "clock.cpp", "while (seen != ticks);", "while (seen != seen + 0 * ticks);"),

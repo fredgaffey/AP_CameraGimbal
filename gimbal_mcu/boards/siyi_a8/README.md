@@ -1,11 +1,31 @@
 # SIYI A8 Mini V3 board port
 
-The application image for the gimbal MCU (Nations N32G4FR), behind the factory loader.
-It has only run offline, in an emulator. **Do not flash it yet**: see the open points below.
+The SIYI A8 mini is a camera on three motors. Two processors share the work: a Linux camera computer, and a small
+MCU (Nations N32G4FR) that reads the IMU and three joint encoders and drives the motors. This folder builds the
+firmware for that MCU. It replaces SIYI's application and keeps SIYI's loader, which installs both over USB. The
+control laws and the serial protocols are shared with other boards, in [core](../../core) and
+[protocols](../../protocols). Here is what belongs to this board: registers, pins, limits, start-up and storage.
+
+It has only run offline, in an emulator. **Do not flash it yet**: see the last section.
+
+"Stock" is SIYI's application 0.4.9. Facts about the board come from it and from a reading of one real unit.
+
+| Files | Contents |
+| --- | --- |
+| `main.cpp`, `startup.cpp`, `clock.cpp` | Start, main loop, fault handlers, watchdog |
+| `boot_guard.cpp`, `retained.h` | Counts failed starts. What survives a reset |
+| `sensors.cpp`, `adc.cpp` | IMU and encoders, then supply and currents |
+| `control.cpp`, `motor.cpp` | The controller step, and the only code that drives a motor |
+| `limits.h`, `board_profile.cpp`, `rules.h` | Every limit, and how bench and flight differ |
+| `integration.cpp`, `uart.cpp`, `usb.cpp`, `usb_requests.cpp` | Links to the camera, the autopilot and a PC |
+| `storage.cpp`, `settings_flash.cpp` | The unit's calibration, read only, and our settings |
+| `tests/` | The image in an emulated MCU, alone and with a simulated gimbal |
 
 ```sh
 make -f tools/dev.mk gimbal-mcu-port        # build/siyi_a8/locked/app.bin
 make -f tools/dev.mk gimbal-mcu-port-test   # all offline tests, in parallel; a blocked test is not a pass
+make -f tools/dev.mk gimbal-mcu-port-review-test    # faults, races and stops with motors driven
+make -f tools/dev.mk gimbal-mcu-port-contract-test  # motor outputs under rules taken from stock's code
 make -f tools/dev.mk gimbal-mcu-port-bench-motors  # bench only, build/siyi_a8/bench-motors
 make -f tools/dev.mk gimbal-mcu-usbdev-test # USB, against the original loader and stock applications
 make -f tools/dev.mk gimbal-mcu-bench-package # the motors-locked package, in build/a8-mcu-bench
@@ -36,7 +56,7 @@ which is the same zero vector with another duty. Ours is deliberate: one off val
 
 | Priority | Runs | Does |
 | --- | --- | --- |
-| `0x00` | Tick, 4 kHz | Asks for a sensor round, counts lost frames, watches for stalls. Never masked |
+| `0x00` | Tick, 4 kHz | Asks for a sensor round, counts lost frames, watches for stalls. Held back only for the nine writes of a motor update or stop |
 | `0x40` | Sensor interrupt | Reads IMU and encoders. Then `motor_tick()` turns the newest complete demand into nine compares |
 | `0x80` | Control, every frame | `control.cpp`: disarm, arming, the core's `Pointing`, new demand, status |
 | `0xC0` | USB | |
@@ -72,22 +92,26 @@ Stock also reads, controls and drives at 4 kHz. Neither firmware has a 10 kHz mo
 | Travel: pitch -90 to 25, yaw -135 to 135 deg | `board_profile` | Stock `[angle.limits_normal]` |
 | Travel: roll -23.7 to 23.7 deg | `board_profile` | Stock's assumed stop. The real stop is not measured |
 | Signs, pole pairs, phase order, tick rate, IMU scales | `motor.cpp`, `control.cpp` | Stock |
-| Supply must exceed 10 V | `motor.cpp` | Stock's low supply level |
 | Joint neutrals, motor zeros, gyro and accelerometer corrections, heater set point | read at start | The real unit's own calibration pages |
-| Overspeed limit | `board_profile` | **Made up.** Bench 2.7 rad/s, flight rules 6 |
-| Share of full voltage at the first motion | `board_profile` | **Made up.** Bench 0.2 (1 V), flight rules 0.3 |
-| Share of full voltage for a held joint | `board_profile` | **Made up.** Bench 0.2 (1 V), flight rules 0.35 |
-| Time a joint may push while held | `board_profile` | **Made up.** Bench 5 s, flight rules 60 s |
-| Time above 38 percent of full voltage | `board_profile` | **Made up.** Bench 10 s, flight rules 174 s |
-| Limits for opposed, stalled, lagging and contradicting motion, and trial length | `board_profile` | **Made up** |
-| 3 deg beyond travel before a fault | `board_profile` | **Made up** |
-| Current reading that stops the motors, 2823 raw | `motor.cpp` | Stock `[current_monitor]`. Its value in amperes is unknown |
-| Time above that reading | `motor.cpp` | **Made up**: 100 ms. Stock allows 10 s |
-| Lost frames, missing readings | `rules.h` | **Made up** |
+| Highest speed 45 rad/s | `limits.h` | Stock's highest rate demand. Stock has no overspeed stop |
+| First motion 2 V, held joint 2 V, for at most 60 s | `limits.h` | Stock's output in its start and stall states |
+| Time at 2 V or more: 174 s with flight rules | `limits.h` | Stock, 173.97 s from rest |
+| The same on a bench: 87 s | `limits.h`, `SUSTAINED_SHARE` | **Ours**: half of stock's time, for the first tests |
+| Above 4.5 V on an axis or 10 V in all for 0.25 s: 2 V | Core's stabiliser. `motor.cpp` for a debugger's fixed demand | Stock's overload step |
+| Current reading of 2823 raw in a third of 30 s: every axis down to 2 V, motors stay on | `motor.cpp` | Stock `[current_monitor]`. Its value in amperes is unknown |
+| No action at a low supply | `motor.cpp` | Stock, which only flags 10 V or less |
+| Motors off when a joint moves against its motor or its two sensors contradict each other, and the trial of a suspicious motor | `board_profile` | **Ours**: wrong wiring or a damaged sensor, which stock does not notice |
+| Motors off for a joint held away from its target for 60 s | `board_profile` | Stock's time, but stock centres at 2 V where we stop |
+| Motors off 3 deg beyond travel | `board_profile` | **Ours** |
+| Motors off without calibration, without control for some ticks, or after a firmware fault | `motor.cpp`, `control.cpp` | **Ours** |
+| Motors off without supply and current readings for 0.2 s, bench only | `rules.h` | **Ours** |
+| Lost frames and late control | `rules.h` | **Ours** |
 | Heater gains | `heater_control` | Not measured. The heater is off by default |
 
-`build/siyi_a8/bench-motors` uses stock's gains and voltage limit, and the bench values above. Those are the
-lowest that still keep a healthy simulated gimbal working. No value was tried on a real motor.
+Stock has two more limits, for its FPV mode, which this firmware does not have.
+
+The case `stock-limits` compares `limits.h` and both profiles with the evidence file
+`motor-hardware/limits.json` and allows one difference, the bench time. No value was tried on a real motor.
 
 ## Settings
 
@@ -240,11 +264,40 @@ The profile carries it, and `rules.h` derives the board's side from it. Bench is
 | Control stands still for 1 to 5 ms | Motors off after 1 ms, reset after 2 | Motors follow the last demand |
 | For 5 to 50 ms | | Motors off after 5 ms, and back about 20 ms after control is |
 | For longer, or more than 100 ms added up | | Fault, motors off. A reset after 70 ms |
-| No ADC reading for 0.2 s | Motors off | Fly on without current guard, reported as degraded |
-| After a reset | Released until a debugger opens the gate and asks | Arm when somebody commands motion |
+| No ADC reading for 0.2 s | Motors off | Fly on with the last readings, as stock does, reported as degraded |
+| After a reset | Released until a debugger opens the gate and asks | Arm on a motion command, once READY |
 
-Under the flight rules a fault that stopped the motors lasts until a DISARM, then new motion arms again. A
+Under the flight rules a fault that stopped the motors lasts until the power is cycled. A
 fault while nothing was driven clears by itself after a second, under both.
+
+Arming needs good checks for 300 ms without a break, longer than the core needs to notice a dead or frozen IMU.
+STATUS says READY only after that, so a motion command sent after READY starts the motors. One that comes
+earlier, in a fault or during a save is refused and not kept: STATUS names the refusal for a second, and SIYI rate
+and centre requests are answered with 0. After arming the motors get 0 V for 500 ms, then they move. Settings reads, keep-alive
+and hold never arm. How the gimbal is mounted shows only once the motors have levelled the camera, so a first
+angle or rate request starts the gimbal and centres it, and the next one is followed.
+
+**Motors off.** After a DISARM the motors stay off until the power is switched off and on, whatever any link
+sends, also if it came before READY or in a fault. Settings, saves and USB loader entry go on working. The
+record is two words of RAM that no start clears (`retained.h`), so it outlives the watchdog, a fault reset and
+the loader. If those words are damaged the motors stay off. After a power loss they are random and count as
+no DISARM, unless they still hold the whole record: after a very short break in the supply the motors can stay
+off, so leave it off for some seconds. On a bench a new request from the debugger clears it. Linux sees it in
+`6B/64`, MAVLink as a motor error in GIMBAL_DEVICE_ATTITUDE_STATUS, because requests to the device have no
+acknowledgement, and SIYI rate and centre requests are answered with 0.
+
+**From a stop to the drives.** DISARM takes at most 314 us from its last byte to the off compares. When a test
+holds it up at each instruction until another motor update has run, at most 848 us. A stop by
+the tick needs at most 124 instructions. The timers take the new compares at their next update, half a carrier
+period later at most. A motor update looks for a stop and writes its nine compares with every interrupt
+held back, 37 instructions at most, so nothing is driven after a stop.
+
+**Flash and motors exclude each other.** A save is refused while motors are driven, and any request waits for
+its end (`motor_hold()`). The guard's healthy mark is one word: driven motors pause for it, at 50 percent on
+all phases. Its page is erased only with the controller at rest. If a settings page no longer erases, the board
+goes on with the other one, notes that in flash so that no later start tries again, and reports DEGRADED.
+
+STATUS (`6B/60`) has 44 bytes as before. Link health, calibration and horizon are in `6B/64`.
 
 The flight rules are tested in the emulator only and still need the bench permits.
 
@@ -272,7 +325,6 @@ then stay released: the bench build needs a new permit and request.
 
 | Feature | Missing fact |
 | --- | --- |
-| Motor drive | Electrical zero in the encoders, winding order, driver part and PA9 polarity, motor supply, safe current |
-| Trusting the stabiliser's limits | Motor strength and speed, protection thresholds, gains. `board_profile.cpp` uses invented values |
+| Motor drive | Electrical zero in the encoders, winding order, driver part and PA9 polarity, motor supply |
 | S.Bus input | Signal inversion, function of PA8 |
 | PC9 output | Its load. The bench build drives it as stock does |
