@@ -282,7 +282,8 @@ bool one_khz()
 
 struct Case { const char *name; bool (*run)(); };
 constexpr Case cases[] = {
-    {"frozen", frozen}, {"mixed", mixed}, {"heat", heat}, {"probe", probe}
+    {"frozen", frozen}, {"mixed", mixed}, {"heat", heat}, {"probe", probe},
+    {"takeover", takeover}
 };
 } // namespace
 
