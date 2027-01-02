@@ -93,7 +93,7 @@ static void test_replies()
         rig.advance(1000);
         rig.external(V::pose_request_sdk);
         Bytes &sdk = rig.drain(false);
-        CHECK(up ? sdk.is(V::pose_1_sdk_reply) : sdk.is(V::pose_2_sdk_reply));
+        CHECK(up ? sdk.is(V::pose_1_sdk_reply) : sdk.is_both(V::told_inverted_sdk, V::pose_2_sdk_reply));
         rig.status.pose_us = rig.now_us;
         rig.link.update(rig.now_us, rig.status);
         if (up) {
@@ -512,6 +512,54 @@ static void test_delegation()
         CHECK(rig.drain(false).none());
         CHECK(rig.drain(true).none());
     }
+}
+
+// ArduPilot reads a pose by the mounting, and may not ask for that before the camera has a version.
+static void test_mounting_told()
+{
+    Rig rig(Mounting::UNKNOWN);
+    silence(rig);
+    rig.advance(1000);
+    (void)rig.drain(false);
+    const auto pose = [&]() -> Bytes & {
+        (void)rig.drain(false, 20000);  // heartbeats
+        rig.external(V::pose_request_sdk);
+        return rig.drain(false, 20000);
+    };
+    const auto later = [&](uint64_t since_us, uint32_t after_us) { rig.advance(static_cast<uint32_t>(since_us + after_us - rig.now_us)); };
+    (void)pose();
+    rig.status.mounting = Mounting::INVERTED;
+    rig.advance(1000);
+    uint64_t told_us = rig.now_us;
+    CHECK(pose().is_both(V::told_inverted_sdk, V::pose_2_sdk_reply));  // before the first pose
+    for (uint32_t after = 100000; after < 1900000; after += 100000) {
+        later(told_us, after);
+        CHECK(pose().is(V::pose_2_sdk_reply));
+    }
+    later(told_us, 2100000);
+    CHECK(pose().is_both(V::told_inverted_sdk, V::pose_2_sdk_reply));  // ArduPilot may have restarted
+    // The camera's answer, with what the gimbal knows better. It stands in for ours.
+    rig.advance(1500000);
+    (void)rig.drain(false, 20000);
+    told_us = rig.now_us;
+    rig.camera(V::answer_private);
+    CHECK(rig.drain(false, 20000).is(V::answer_inverted_sdk));
+    later(told_us, 1900000);
+    CHECK(pose().is(V::pose_2_sdk_reply));
+    later(told_us, 2100000);
+    CHECK(pose().is_both(V::told_inverted_later_sdk, V::pose_2_sdk_reply));
+    // Hung the other way: once, as upright is what everybody expects.
+    rig.status.mounting = Mounting::UPRIGHT;
+    rig.advance(1000);
+    CHECK(pose().is_both(V::told_upright_sdk, V::pose_1_sdk_reply));
+    rig.advance(5000000);
+    CHECK(pose().is(V::pose_1_sdk_reply));
+    Rig upright;
+    silence(upright);
+    upright.advance(1000);
+    (void)upright.drain(false, 20000);
+    upright.external(V::pose_request_sdk);
+    CHECK(upright.drain(false).is(V::pose_1_sdk_reply));
 }
 
 static void learn(Rig &rig)
@@ -1075,6 +1123,7 @@ int main()
         {"vehicle keep alive", test_vehicle_keep_alive}, {"rates reported", test_rates_reported},
         {"duplicate rules", test_duplicate_rules},
         {"keep alive", test_keep_alive},         {"stale pose", test_stale_pose},
+        {"mounting told", test_mounting_told},
         {"delegation", test_delegation},         {"camera mavlink", test_camera_mavlink},
         {"set attitude", test_set_attitude},     {"device messages", test_device_messages},
         {"vehicle state", test_vehicle_state}, {"travel", test_travel},

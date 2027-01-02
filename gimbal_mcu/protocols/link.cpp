@@ -27,6 +27,7 @@ constexpr uint8_t A8_POSE = 0x50;
 
 // SIYI SDK opcodes answered here.
 constexpr uint8_t SDK_VERSION = 0x01;
+constexpr uint8_t SDK_CONFIG = 0x0A;
 constexpr uint8_t SDK_HARDWARE = 0x02;
 constexpr uint8_t SDK_RATE = 0x07;
 constexpr uint8_t SDK_CENTER = 0x08;
@@ -65,6 +66,8 @@ constexpr uint64_t since(uint64_t now_us, uint64_t then_us)
     return now_us >= then_us ? now_us - then_us : UINT64_MAX;
 }
 
+constexpr uint64_t CONFIG_REPEAT_US = 2000000;  // ArduPilot asks each second
+
 // Camera functions that Linux implements. Everything else is refused here, because an
 // opcode that both sides pass on could circulate for ever.
 bool camera_opcode(uint8_t opcode)
@@ -73,7 +76,7 @@ bool camera_opcode(uint8_t opcode)
     case 0x04:  // focus, zoom
     case 0x05:
     case 0x06:
-    case 0x0A:  // configuration
+    case SDK_CONFIG:
     case SDK_FUNCTION:
     case 0x0F:  // absolute zoom
     case 0x10:  // stream layout
@@ -495,10 +498,46 @@ void Link::camera_stream_frame(const Frame &frame)
         count(counters_.malformed);
         return;
     }
+    if (frame.kind == Frame::Kind::SIYI && frame.data[7] == SDK_CONFIG && frame.size >= SIYI_OVERHEAD + CONFIG_MOUNTING + 1U) {
+        memcpy(camera_config_, frame.data + SIYI_HEADER_SIZE, CONFIG_MOUNTING);
+        if (frame.size == SIYI_OVERHEAD + CONFIG_SIZE && status_.mounting != Mounting::UNKNOWN) {
+            // The camera may not know the mounting yet, or have it from before a restart.
+            uint8_t config[CONFIG_SIZE];
+            memcpy(config, frame.data + SIYI_HEADER_SIZE, sizeof(config));
+            tell_config(get_u16(frame.data + 5), config, frame.receipt_us);
+            count(counters_.returned);
+            return;
+        }
+    }
     const Priority priority = frame.kind == Frame::Kind::SIYI ? Priority::REPLY : Priority::FORWARD;
     if (external_tx_.push(priority, frame.data, frame.size, frame.receipt_us)) {
         count(counters_.returned);
     }
+}
+
+void Link::tell_config(uint16_t sequence, uint8_t config[CONFIG_SIZE], uint64_t now_us)
+{
+    config[CONFIG_MOUNTING] = static_cast<uint8_t>(status_.mounting);
+    told_mounting_ = status_.mounting;
+    told_config_us_ = now_us;
+    reply_siyi(Link_Source::VEHICLE, sequence, SDK_CONFIG, config, CONFIG_SIZE, now_us);
+}
+
+// A pose can only be read with the mounting, which changes its form. ArduPilot takes a gimbal for upright until
+// it has the configuration, and asks for that only when it has a version of the camera: not before the camera has
+// started, and never with one that has none. Meanwhile it would drive an inverted gimbal from stop to stop. So
+// tell it unasked, before the first pose, and again when nobody has told it for a while, as it may have restarted.
+void Link::tell_mounting(uint16_t sequence, uint64_t now_us)
+{
+    const bool inverted = status_.mounting == Mounting::INVERTED;
+    if (inverted == (told_mounting_ == Mounting::INVERTED) &&
+        (!inverted || since(now_us, told_config_us_) < CONFIG_REPEAT_US)) {
+        return;
+    }
+    uint8_t config[CONFIG_SIZE]{};
+    memcpy(config, camera_config_, sizeof(camera_config_));
+    config[CONFIG_MODE] = motion_mode();
+    tell_config(sequence, config, now_us);
 }
 
 void Link::send_private(Priority priority, uint8_t flags, uint8_t command, const uint8_t *payload,
@@ -584,6 +623,9 @@ void Link::siyi_request(const uint8_t *data, size_t size, Link_Source source, ui
         if (length != 0) {
             count(counters_.malformed);
         } else if (pose_fresh(now_us) && sdk_pose(status_, pose)) {
+            if (source == Link_Source::VEHICLE) {
+                tell_mounting(sequence, now_us);
+            }
             reply_siyi(source, sequence, opcode, pose, sizeof(pose), now_us);
         }
         return;
