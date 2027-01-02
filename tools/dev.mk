@@ -748,6 +748,21 @@ gimbal-mcu-usbdev-test:
 gimbal-mcu-links-review-test:
 	gimbal_mcu/tests/run_review_links.sh $(CASE)
 
+# Real ArduPilot SITL and the real camera application with our links, controller and a synthetic gimbal.
+# ARDUCOPTER names a SITL binary with Tools/autotest/default_params/copter.parm beside it. Each CASE is independent.
+.PHONY: gimbal-mcu-ardupilot-test
+gimbal-mcu-ardupilot-test: build/gimbal_mcu/sitl/sitl_gimbal
+	@test -x "$(ARDUCOPTER)" || { echo "BLOCKED: set ARDUCOPTER to a SITL arducopter" >&2; exit 3; }
+	$(MAKE) sitl CAMERA=a8
+	python3 -B tests/test_ardupilot_gimbal_mcu.py $(ARDUCOPTER) $< build/a8-sitl build/gimbal_mcu/sitl/runs $(CASE)
+
+SITL_GIMBAL_SOURCES := $(addprefix gimbal_mcu/,sim/sitl_gimbal.cpp sim/gimbal_plant.cpp boards/sim_a8_voltage/profile.cpp) $(wildcard gimbal_mcu/protocols/*.cpp) \
+	$(filter-out %/pid_min.cpp %/servo_min.cpp,$(wildcard gimbal_mcu/core/*.cpp))
+build/gimbal_mcu/sitl/sitl_gimbal: $(SITL_GIMBAL_SOURCES) gimbal_mcu/axis_pid.c $(wildcard gimbal_mcu/*/*.h include/apcam/*.h)
+	@mkdir -p $(@D)
+	$(CC) -std=c11 -O2 -c gimbal_mcu/axis_pid.c -o $(@D)/axis_pid.o
+	$(CXX) -std=gnu++17 -O2 -Wall -Wextra -Werror -Iinclude -DGIMBAL_ALGORITHM_PID_VOLTAGE $(SITL_GIMBAL_SOURCES) $(@D)/axis_pid.o -o $@
+
 .PHONY: gimbal-mcu-protocol-test
 gimbal-mcu-protocol-test:
 	gimbal_mcu/tests/run_protocol_tests.sh
