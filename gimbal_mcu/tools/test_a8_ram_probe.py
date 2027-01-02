@@ -63,7 +63,7 @@ def answer(c):
                 return "Failed to read memory"
             ram[0x200:0x200 + len(block)] = block
             if mode == "reset while running":
-                words[0x40021024] = 0x30000000
+                words[0x40021024] = 0x12000000
                 ram[0x200:0x210] = bytes(16)
             elif mode == "hangs" or state["polls"] < 3:
                 struct.pack_into("<2I", ram, 0x20C, 2, 0 if mode == "hangs" else state["polls"])
@@ -90,7 +90,7 @@ while True:
 def block(**changes):
     """A good result, as the program would leave it."""
     head = dict.fromkeys(tool.NAMES, 0)
-    head.update(magic=tool.MAGIC, version=1, bytes=tool.BLOCK_SIZE, state=tool.DONE, heartbeat=40000, core_hz=144000000,
+    head.update(magic=tool.MAGIC, version=2, bytes=tool.BLOCK_SIZE, state=tool.DONE, heartbeat=40000, core_hz=144000000,
                 rounds_started=1000, rounds_completed=1000, frames=1000, imu_id=0x3D, imu_ok=1, samples=100, registers_complete=1,
                 same_yaw=0xFFFFFFFF, same_roll=0xFFFFFFFF, same_pitch=0xFFFFFFFF)
     flags = changes.pop("flags", 63)
@@ -108,7 +108,7 @@ def block(**changes):
 def program():
     image = bytearray(0x2000)
     struct.pack_into("<2I", image, 0, 0x2000C000, 0x20001001)
-    struct.pack_into("<4I", image, 0x200, tool.MAGIC, 1, tool.BLOCK_SIZE, tool.LOADED)
+    struct.pack_into("<4I", image, 0x200, tool.MAGIC, 2, tool.BLOCK_SIZE, tool.LOADED)
     return bytes(image)
 
 
@@ -205,13 +205,13 @@ class Tool(unittest.TestCase):
         self.assertEqual(self.run_mode("one bad read")[0], 0)
         text = self.run_mode("reset while running")[1]
         self.assertIn("before the start: command (0x10000000)", text)
-        self.assertIn("after the failure: command, independent watchdog (0x30000000)", text)
+        self.assertIn("after the failure: memory protection (MMU), command (0x12000000)", text)
         self.assertLess(text.index("after the failure"), text.index("Resetting the MCU"))
 
     def test_problems_are_shown(self):
         for changes, row in ((dict(flags=63 - 2), "roll encoder"), (dict(imu_id=0xFF, imu_ok=0), "motion sensor"),
                              (dict(flags=31), "supply"), (dict(flags=63 - 8), "motion readings"), (dict(frames=999), "sensor bus"), (dict(core_hz=8000000), "crystal"),
-                             (dict(same_yaw=1), "yaw registers"), (dict(state=tool.FAULT, fault=3), "program")):
+                             (dict(same_yaw=1), "yaw registers"), (dict(state=tool.READING), "program")):
             bad = [name for name, _, good, _ in tool.judge(tool.decode(block(**changes))) if not good]
             self.assertEqual(bad, [row])
         with self.assertRaises(tool.Stop):

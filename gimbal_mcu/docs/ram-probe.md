@@ -25,7 +25,7 @@ Do this with the gimbal's power and USB off. Pads of J2, counted from the square
 | 5 | GND | GND |
 
 * Nobody has measured yet that R is the reset. With the power off, check that it connects to pin 7 of the MCU.
-* `run` needs the reset wire. It holds the MCU in reset while it connects, so that SIYI's motor code never starts
+* By default, `run` needs the reset wire. Step 5 has a way without it. It holds the MCU in reset while it connects, so that SIYI's motor code never starts
   and neither does its watchdog, which nothing can stop. On some small probes the RST pin does not do this.
 * The gimbal's own supply powers everything. The probe powers nothing.
 
@@ -91,6 +91,7 @@ It is always safe to cut the power: nothing is being written.
 | Read protection is on | Stop. **Never remove it: that erases the chip** |
 | The option bytes start the watchdog | The test cannot run without resets. The backup does not hold the option bytes, so only this check tells |
 | Not the A8's MCU | Wrong wiring or another board |
+| Causes of resets: memory protection (MMU) | Code in RAM did what this MCU allows only to code in flash, as writing the address of the interrupt table. A fault in the test, not in the board |
 | Did not start, vanished, connection lost | Cut the power, wait five seconds, try once more |
 | No motion sensor | The encoder angles are then missing as well: our driver trusts no reading without that sensor's identity **(S)** |
 

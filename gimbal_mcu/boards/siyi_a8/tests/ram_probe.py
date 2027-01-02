@@ -10,7 +10,7 @@ from pathlib import Path
 from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
 from unicorn.arm_const import UC_ARM_REG_MSP, UC_ARM_REG_PC
 
-from machine import ARM, GPIO, Machine, symbols
+from machine import ARM, GPIO, SPI, TICK, Machine, symbols
 
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "gimbal_mcu/tools"))
@@ -18,14 +18,15 @@ import a8_ram_probe as tool  # noqa: E402
 
 PROBE = ROOT / "gimbal_mcu/boards/siyi_a8/ram_probe"
 # Every register the program may write. GPIO has its own rules below. What is missing here fails the test:
-# timers, all of GPIOA, flash, option bytes, watchdogs, backup, power, bit-band.
+# timers, all of GPIOA, flash, option bytes, watchdogs, backup, power, bit-band, and the address of the
+# interrupt table: on the real MCU that write from RAM caused an MMU reset.
 WRITABLE = {0x40021000, 0x40021004, 0x40021014, 0x40021018, 0x4002101C, 0x4002102C,     # clocks
             0x40010004,                                                                 # debug pin mapping
             0x40003800, 0x40003804, 0x4000380C,                                         # SPI2
             0x40020004, *range(0x40020044, 0x40020054, 4), *range(0x40020058, 0x40020068, 4),    # its DMA
             *(bank + r for bank in (0x40020800, 0x40020C00) for r in (0, 4, 8, 0x0C, 0x10, 0x2C, 0x34)),
-            0xE000E010, 0xE000E014, 0xE000E018, 0xE000E100, 0xE000E200, 0xE000E40E,     # tick, interrupts
-            0xE000ED08, 0xE000ED0C, 0xE000ED20, 0xE000ED88}
+            0xE000E010, 0xE000E014, 0xE000E018, 0xE000E100, 0xE000E200, 0xE000E280, 0xE000E40E,     # tick, interrupts
+            0xE000ED04, 0xE000ED0C, 0xE000ED20, 0xE000ED88}
 OWN_PINS = {"B": (2, 3, 4, 5, 13, 15), "C": (10,)}
 OUTPUTS = {"B": 0x0038, "C": 0x0400}
 # Address constants that must not be in the program: TIM2 to TIM7, watchdogs, backup, power, GPIOA,
@@ -101,6 +102,7 @@ class Probe(Machine):
         self.watchdog_at = 1e15     # none runs after a reset by the wire, and the program starts none
         self.uc.hook_add(UC_HOOK_MEM_WRITE, self._watch, begin=0, end=0x1FFFFFFF)
         self.uc.hook_add(UC_HOOK_MEM_WRITE, self._watch, begin=0x20008000 + 0x4000, end=0xFFFFFFFF)
+        self.uc.hook_add(UC_HOOK_MEM_WRITE, self._clear_pending, begin=0xE000E280, end=0xE000ED04)
         for kind in (UC_HOOK_MEM_READ, UC_HOOK_CODE):
             self.uc.hook_add(kind, lambda *_: self.problems.append("uses the flash"), begin=0x08000000, end=0x0807FFFF)
         self.uc.mem_write(tool.RAM, image)
@@ -125,15 +127,34 @@ class Probe(Machine):
         good = good and not (a == 0x4002101C and value & 0x1800003F)    # clocks of TIM2 to TIM7, backup and power
         good = good and not (a == 0x40021018 and value & 0x2800)        # of TIM1 and TIM8
         good = good and not (a == 0xE000ED0C and value & 7)             # a reset
+        good = good and not (a == 0xE000ED04 and value != 1 << 25)      # only clears the tick
         good = good and not (a == 0x40010004 and value != 0x02000000)   # SWD stays on
         if not good:
             self.problems.append(f"write {value:#x} to {a:#x} at {u.reg_read(UC_ARM_REG_PC):#x}")
+
+    # The program polls what is pending, with the interrupts masked.
+    def _read(self, u, access, a, size, value, _):
+        super()._read(u, access, a, size, value, _)
+        if a == 0xE000E200:
+            self.w32(a, (SPI in self.pending) << 14)
+
+    def _clear_pending(self, u, access, a, size, value, _):
+        if a == 0xE000ED04 and value & 1 << 25:
+            self.pending.discard(TICK)
+        elif a == 0xE000E280 and value & 1 << 14:
+            self.pending.discard(SPI)
+            if self.dma_done:
+                self.pending.add(SPI)   # the channel still asks
+
+    def _enter(self, number):
+        self.problems.append(f"interrupt or fault {number} at {self.uc.reg_read(UC_ARM_REG_PC):#x}")
+        super()._enter(number)
 
     def state(self):
         return self.r32(tool.BLOCK + 12)
 
     def finish(self, seconds=20):
-        self.run(seconds, until=lambda m: m.state() in (tool.DONE, tool.FAULT))
+        self.run(seconds, until=lambda m: m.state() == tool.DONE or m.problems)
         need(not self.problems and not self.violations, (self.problems[:3], self.violations[:3]))
         need(self.reset_cause is None, f"reset: {self.reset_cause}")
         need(self.motors() == "released" and self.pin("A", 9) == (4, 0) and self.pin("B", 6) == (4, 0), "a motor or heater pin moved")
@@ -169,7 +190,7 @@ CASES = {"normal": ({}, set()),
          "no crystal": (dict(crystal=False), {"crystal", "supply"})}
 DEFECTS = {"PA9": "reg32(0x40010810) = 1U << 9;", "motor timer": "reg16(0x40000034) = 0;", "heater": "reg32(0x40000834) = 0;",
            "flash key": "reg32(0x40022004) = 0x45670123;", "watchdog": "reg32(0x40003000) = 0xCCCC;",
-           "backup": "reg32(0x40006C04) = 1;"}
+           "backup": "reg32(0x40006C04) = 1;", "interrupt table": "reg32(0xE000ED08) = 0x20000000;"}
 
 
 def one_case(arguments):
@@ -200,12 +221,6 @@ def main():
         with Pool(int(os.environ.get("A8_JOBS", "3"))) as pool:
             for line in pool.imap(one_case, [(name, elf, image) for name in CASES]):
                 print(line, flush=True)
-        machine = Probe(elf, image)
-        machine.run(2)
-        machine.raise_exception(3)
-        result, bad = machine.finish()
-        need(result["state"] == tool.FAULT and result["fault"] == 3 and "program" in bad, "fault not reported")
-        print("ok  a fault ends the program and is reported")
         good = (PROBE / "ram_probe.cpp").read_text().replace('"../', '"')
         place = "block.heartbeat = block.heartbeat + 1;"
         for name, statement in DEFECTS.items():
@@ -213,7 +228,7 @@ def main():
             need(good.count(place) == 1, "no place for the defect")
             source.write_text(good.replace(place, place + statement))
             elf, image = build(folder / name.replace(" ", "-"), source)
-            need(elf_problems(elf), f"{name}: not seen in the ELF")
+            need(elf_problems(elf) or name == "interrupt table", f"{name}: not seen in the ELF")
             machine = Probe(elf, image)
             machine.run(2, until=lambda m: m.problems)
             need(machine.problems, f"{name}: write not seen")

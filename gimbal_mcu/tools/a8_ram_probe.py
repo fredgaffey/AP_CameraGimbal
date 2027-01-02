@@ -32,18 +32,18 @@ RAM, RAM_END = 0x20000000, 0x20008000       # the only range that is ever writte
 CPUID, CHIP_ID, OPTIONS, DHCSR = 0xE000ED00, 0xE0042000, 0x4002201C, 0xE000EDF0
 APB2_CLOCKS, APB1_CLOCKS = 0x40021018, 0x4002101C
 RESET_CAUSES = 0x40021024     # bits stay until the firmware clears them
-CAUSES = {26: "reset pin", 27: "power-on", 28: "command", 29: "independent watchdog", 30: "window watchdog", 31: "low power"}
+CAUSES = {23: "RAM parity", 25: "memory protection (MMU)", 26: "reset pin", 27: "power-on", 28: "command", 29: "independent watchdog", 30: "window watchdog", 31: "low power"}
 REGISTERS = (CPUID, CHIP_ID, OPTIONS, DHCSR, APB2_CLOCKS, APB1_CLOCKS, RESET_CAUSES)
 CHUNK = 256     # words
 
 # As in boards/siyi_a8/ram_probe/ram_probe.cpp
-BLOCK, MAGIC, VERSION = RAM + 0x200, 0x50523841, 1
+BLOCK, MAGIC, VERSION = RAM + 0x200, 0x50523841, 2
 SAMPLES, SAMPLE = 100, struct.Struct("<I3HH7hH")
-NAMES = ("magic version bytes state heartbeat fault fault_pc reset_flags core_hz rounds_started rounds_completed frames "
+NAMES = ("magic version bytes state heartbeat reset_flags core_hz rounds_started rounds_completed frames "
          "timeouts rejected imu_id imu_ok adc_health samples registers_complete same_yaw same_roll same_pitch").split()
 HEAD = struct.Struct(f"<{len(NAMES)}I")
 BLOCK_SIZE = HEAD.size + 96 + SAMPLES * SAMPLE.size + 4
-LOADED, STARTING, READING, DONE, FAULT = range(5)
+LOADED, STARTING, READING, DONE = range(4)
 JOINTS = ("yaw", "roll", "pitch")
 
 # No file of OpenOCD's own is used: its target files define a flash bank, and OpenOCD may probe that.
@@ -295,7 +295,7 @@ def judge(result):
     def row(name, value, good, expected):
         rows.append((name, value, bool(good), expected))
     row("program", f"{len(samples)} samples", result["state"] == DONE and len(samples) == SAMPLES,
-        f"{SAMPLES} samples" + (f", fault {result['fault']} at {result['fault_pc']:#x}" if result["state"] == FAULT else ""))
+        f"{SAMPLES} samples")
     row("crystal", f"{result['core_hz'] // 1000000} MHz", result["core_hz"] == 144000000, "144 MHz")
     row("sensor bus", f"{result['frames']} of {result['rounds_started']} reads good", result["frames"] == result["rounds_started"] > 0,
         f"all. {result['timeouts']} hung, {result['rejected']} refused")
@@ -343,7 +343,7 @@ def wait_for_result(link, seconds=25):
         now = time.monotonic()
         if (head["magic"], head["version"]) != (MAGIC, VERSION):
             raise Stop("The test program vanished from RAM. The MCU was probably reset and SIYI's firmware runs")
-        if head["state"] in (DONE, FAULT):
+        if head["state"] == DONE:
             return
         if head["state"] == LOADED and now - begin > 2:
             raise Stop("The test program did not start")

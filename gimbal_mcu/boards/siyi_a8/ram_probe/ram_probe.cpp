@@ -9,17 +9,16 @@ using namespace Siyi_A8;
 extern "C" {
 extern uint32_t _stack_top;
 void probe_entry();
-void probe_fault();
-void probe_tick();
 void spi_dma_irq();
 void probe_pause();
 }
 
 namespace {
 
+constexpr uint32_t TICK_PENDING = 1U << 26, TICK_PENDING_CLEAR = 1U << 25, NVIC_CLEAR_PENDING = 0xE000E280;
 constexpr uint32_t SAMPLES = 100, ROUNDS_PER_SAMPLE = 10, ROUND_US = 10000;  // 1000 rounds, ten seconds
 
-enum State : uint32_t { LOADED, STARTING, READING, DONE, FAULT };
+enum State : uint32_t { LOADED, STARTING, READING, DONE };
 enum Flag : uint16_t { ENCODER_VALID = 1, IMU_VALID = 8, FRAME_NEW = 16, SUPPLY_FRESH = 32 };
 
 struct Sample {
@@ -32,9 +31,9 @@ struct Sample {
 
 // The same layout is in tools/a8_ram_probe.py.
 struct Block {
-    uint32_t magic = 0x50523841, version = 1, bytes = sizeof(Block);  // "A8RP"
+    uint32_t magic = 0x50523841, version = 2, bytes = sizeof(Block);  // "A8RP"
     volatile uint32_t state = LOADED, heartbeat = 0;
-    uint32_t fault, fault_pc, reset_flags, core_hz;
+    uint32_t reset_flags, core_hz;
     uint32_t rounds_started, rounds_completed, frames, timeouts, rejected;
     uint32_t imu_id, imu_ok, adc_health, samples;
     uint32_t registers_complete, registers_same[ENCODER_COUNT];
@@ -98,10 +97,39 @@ void sample_store(Sample &sample)
     sample.flags = static_cast<uint16_t>(flags);
 }
 
+void tick()
+{
+    static uint32_t left;
+    tick_advance();
+    if (round_ticks == 0) {
+        left = 0;
+    } else if (left != 0) {
+        left--;
+    } else if (block.rounds_started < SAMPLES * ROUNDS_PER_SAMPLE) {
+        left = round_ticks - 1;
+        block.rounds_started = block.rounds_started + 1;
+        sensors_start();
+    }
+}
+
+// Interrupts stay masked, and this calls their handlers. They cannot be taken from RAM: the MCU's memory
+// protection (MMU) resets it as soon as code in RAM writes SCB_VTOR, and the table in flash is SIYI's.
+void serve_interrupts()
+{
+    if ((reg32(SCB_ICSR) & TICK_PENDING) != 0) {
+        reg32(SCB_ICSR) = TICK_PENDING_CLEAR;
+        tick();
+    }
+    if ((reg32(NVIC_SET_PENDING) & 1U << IRQ_SPI_DMA) != 0) {
+        reg32(NVIC_CLEAR_PENDING) = 1U << IRQ_SPI_DMA;
+        spi_dma_irq();  // it ignores a call without a finished transfer
+    }
+}
+
 // Everything after the heartbeat. The state comes last, so a reader never sees half a result.
 [[noreturn]] void finish(State state)
 {
-    const uint32_t *word = &block.fault;
+    const uint32_t *word = &block.reset_flags;
     uint32_t check = block.magic;
     while (word != &block.check) {
         check = (check << 5 | check >> 27) ^ *word++;
@@ -121,18 +149,12 @@ void sensors_ready_irq()
 {
 }
 
-using Vector = void (*)();
-struct Vector_Table {
+// Not an interrupt table: only where a8_ram_probe.py finds the program's start.
+struct Header {
     uint32_t *stack;
-    Vector entry[127];
+    void (*entry)();
 };
-#define F4 probe_fault, probe_fault, probe_fault, probe_fault
-#define F16 F4, F4, F4, F4
-__attribute__((section(".vectors"), used)) const Vector_Table vectors = {
-    &_stack_top,
-    {probe_entry, probe_fault, probe_fault, F4, F4, probe_fault, probe_fault, probe_fault, probe_tick,  // 1 to 15
-     F4, F4, F4, probe_fault, probe_fault, spi_dma_irq, probe_fault,                                    // IRQ 0 to 15
-     F16, F16, F16, F16, F16, F16}};
+__attribute__((section(".vectors"), used)) const Header header = {&_stack_top, probe_entry};
 
 }  // namespace Siyi_A8
 
@@ -153,35 +175,6 @@ __attribute__((naked)) void probe_entry()
         ".ltorg\n");
 }
 
-__attribute__((naked)) void probe_fault()
-{
-    __asm volatile("cpsid i\n mrs r0, ipsr\n mov r1, sp\n b probe_fault_store\n");
-}
-
-[[noreturn, gnu::used]] void probe_fault_store(uint32_t number, const uint32_t *frame)
-{
-    const uint32_t address = reinterpret_cast<uint32_t>(frame);
-    reg32(SYST_CTRL) = 0;
-    block.fault = number;
-    block.fault_pc = address >= 0x20008000 && address <= 0x2000C000 - 32 ? frame[6] : 0;
-    finish(FAULT);
-}
-
-void probe_tick()
-{
-    static uint32_t left;
-    tick_advance();
-    if (round_ticks == 0) {
-        left = 0;
-    } else if (left != 0) {
-        left--;
-    } else if (block.rounds_started < SAMPLES * ROUNDS_PER_SAMPLE) {
-        left = round_ticks - 1;
-        block.rounds_started = block.rounds_started + 1;
-        sensors_start();
-    }
-}
-
 // No sleep instruction: a sleeping core can shut the debugger out. The emulator skips time here.
 __attribute__((noinline)) void probe_pause()
 {
@@ -191,7 +184,6 @@ __attribute__((noinline)) void probe_pause()
 [[noreturn, gnu::used]] void probe_main()
 {
     block.state = STARTING;
-    reg32(SCB_VTOR) = reinterpret_cast<uint32_t>(&vectors);
     block.reset_flags = reg32(RCC_RESET_FLAGS);
     clock_init();
     block.core_hz = clock_state.core_hz;
@@ -208,7 +200,6 @@ __attribute__((noinline)) void probe_pause()
         }
     }
     tick_start();
-    __asm volatile("cpsie i");
     adc_init();
     round_ticks = ROUND_US / clock_state.tick_us;
     block.state = READING;
@@ -217,6 +208,7 @@ __attribute__((noinline)) void probe_pause()
     uint32_t seen = tick_count(), next = seen + ticks_per_sample;
     while (block.samples < SAMPLES) {
         while (tick_count() == seen) {
+            serve_interrupts();
             probe_pause();
         }
         seen = tick_count();
@@ -229,7 +221,6 @@ __attribute__((noinline)) void probe_pause()
         }
     }
     // The last round ended long ago, or it hangs and no further round will be asked for.
-    __asm volatile("cpsid i");
     reg32(SYST_CTRL) = 0;
     counters_store();
     finish(DONE);
