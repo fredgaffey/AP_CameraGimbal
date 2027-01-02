@@ -1532,12 +1532,12 @@ void test_join_while_probing()
         monitor.check(now_us, now_us, angle, -1.0f, -angle);
         demand.kind = Drive_Kind::TORQUE;
         demand.torque_nm = 0.5f * monitor.demand_limit();
-        monitor.shape(demand);
+        monitor.shape(demand, monitor.undegraded_limit());
     }
     yes("probing", monitor.probing());
     yes("turned around", demand.torque_nm < 0.0f);
     monitor.join_probe(now_us, angle, 1.0f);
-    monitor.shape(demand);
+    monitor.shape(demand, monitor.undegraded_limit());
     yes("still turned around", demand.torque_nm < 0.0f);
 }
 
