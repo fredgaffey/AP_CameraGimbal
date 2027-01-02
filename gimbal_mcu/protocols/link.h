@@ -102,6 +102,7 @@ private:
     bool find_setting(const uint8_t name[APCAM_GMCU_NAME], apcam_gmcu_param &param) const;
 
     bool pose_fresh(uint64_t now_us) const;
+    bool attitude_reportable(uint64_t now_us) const { return status_.motors_latched || pose_fresh(now_us); }
     void send_private(Priority priority, uint8_t flags, uint8_t command, const uint8_t *payload,
                       size_t size, uint64_t now_us);
     void reply_siyi(Link_Source source, uint16_t sequence, uint8_t opcode, const uint8_t *payload,
@@ -147,6 +148,7 @@ private:
     uint64_t link_status_us_{};
     bool link_status_started_{};
     uint64_t pose_sent_us_{};
+    struct { uint64_t time_us; float angle_rad[AXES], rate_rads[AXES]; } last_pose_{};
     uint64_t heartbeat_us_{};
     uint64_t status_sent_us_{};
     uint64_t autopilot_us_{};    // last heartbeat of the vehicle

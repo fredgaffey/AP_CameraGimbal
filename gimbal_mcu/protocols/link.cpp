@@ -159,6 +159,11 @@ size_t Link::pull_external(uint8_t *out, size_t capacity, uint64_t now_us)
 void Link::update(uint64_t now_us, const Status &status)
 {
     status_ = status;
+    if (pose_fresh(now_us)) {
+        last_pose_.time_us = status.pose_us;
+        memcpy(last_pose_.angle_rad, status.angle_rad, sizeof(last_pose_.angle_rad));
+        memcpy(last_pose_.rate_rads, status.rate_rads, sizeof(last_pose_.rate_rads));
+    }
     camera_scanner_.poll(now_us, [this](const Frame &frame) { camera_frame(frame); });
     external_scanner_.poll(now_us, [this](const Frame &frame) { external_frame(frame); });
     camera_stream_.poll(now_us, [this](const Frame &frame) { camera_stream_frame(frame); });
@@ -194,7 +199,7 @@ void Link::update(uint64_t now_us, const Status &status)
     if (told_travel_ && status_.mounting != Mounting::UNKNOWN && told_inverted_ != (status_.mounting == Mounting::INVERTED)) {
         send_information(now_us);
     }
-    if (status_interval_us_ && since(now_us, status_sent_us_) >= status_interval_us_ && pose_fresh(now_us)) {
+    if (status_interval_us_ && since(now_us, status_sent_us_) >= status_interval_us_ && attitude_reportable(now_us)) {
         status_sent_us_ = now_us;
         send_attitude_status(Priority::TELEMETRY, now_us);
     }
@@ -959,7 +964,7 @@ Mav_Result Link::run_command(uint16_t command, const uint8_t *payload, uint64_t 
             return Mav_Result::ACCEPTED;
         }
         if (message == static_cast<float>(Mavlink_Id::GIMBAL_DEVICE_ATTITUDE_STATUS)) {
-            if (!pose_fresh(now_us)) {
+            if (!attitude_reportable(now_us)) {
                 return Mav_Result::TEMPORARILY_REJECTED;
             }
             send_attitude_status(Priority::REPLY, now_us);
@@ -1009,12 +1014,16 @@ void Link::send_information(uint64_t now_us)
     }
 }
 
+// Motors that are latched off are reported also without a pose: then with the last one and its own
+// time, so that ArduPilot does not take it for a new one.
 void Link::send_attitude_status(Priority priority, uint64_t now_us)
 {
     uint8_t payload[ATTITUDE_STATUS_SIZE];
     Status status = status_;
     status.limited_axes |= beyond_axes_;
-    encode_attitude_status(payload, status, static_cast<uint32_t>(status_.pose_us / 1000));
+    memcpy(status.angle_rad, last_pose_.angle_rad, sizeof(status.angle_rad));
+    memcpy(status.rate_rads, last_pose_.rate_rads, sizeof(status.rate_rads));
+    encode_attitude_status(payload, status, static_cast<uint32_t>(last_pose_.time_us / 1000));
     send_mavlink(priority, Mavlink_Id::GIMBAL_DEVICE_ATTITUDE_STATUS, payload, sizeof(payload), now_us);
 }
 
