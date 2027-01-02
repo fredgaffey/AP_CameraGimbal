@@ -1,5 +1,4 @@
-"""Sensor bus, interrupt and register cases that came from the independent review of the port
-(gimbal-mcu-port-review, tests/REVIEW.md). suite.py runs them."""
+"""Sensor bus, interrupt and register cases with injected faults. suite.py runs them."""
 import math
 import re
 import struct
