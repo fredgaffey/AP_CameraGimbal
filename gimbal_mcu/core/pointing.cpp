@@ -221,7 +221,8 @@ void Pointing::report(const Output &output)
     status_.mount = stabilised_.mount;
     status_.aligned = output.state == State::ACTIVE && known && stabilised_.mount != Mount::UNKNOWN &&
                       (stabilised_.state == Stabiliser_State::STABILISE || stabilised_.state == Stabiliser_State::LEVEL);
-    status_.horizon_degraded = known && stabilised_.attitude_degraded;
+    // Also when the attitude is given up, which is what a failed gyro leads to.
+    status_.horizon_degraded = stabilised_.attitude_degraded;
     status_.angle_rad[ROLL] = stabilised_.attitude.roll_rad;
     status_.angle_rad[PITCH] = side * stabilised_.attitude.pitch_rad;
     status_.angle_rad[YAW] = -side * stabilised_.joint_rad[YAW];

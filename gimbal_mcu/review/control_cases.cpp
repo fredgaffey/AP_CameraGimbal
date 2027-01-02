@@ -359,10 +359,48 @@ bool one_khz()
     return false;
 }
 
+// Every sensor failure in flight either switches the motors off or is reported, and stays so. What the
+// stabiliser does about it, such as giving up the attitude, must not hide it.
+bool reported()
+{
+    struct Failure { const char *name; void (*edit)(Rig &); int within_ms; bool off; };
+    constexpr Failure failures[] = {
+        {"roll gyro at its rail", [](Rig &x) { x.in.imu.gyro[1] = int16_t(32765 + x.tick % 3); }, 260, false},
+        {"pitch gyro at its rail", [](Rig &x) { x.in.imu.gyro[0] = int16_t(32765 + x.tick % 3); }, 260, false},
+        {"yaw gyro at its lower rail", [](Rig &x) { x.in.imu.gyro[2] = int16_t(-32765 - x.tick % 3); }, 260, false},
+        {"accelerometer at its rail", [](Rig &x) { x.in.imu.accel[1] = int16_t(32765 + x.tick % 3); }, 110, false},
+        {"accelerometer without gravity", [](Rig &x) { for (auto &a : x.in.imu.accel) a = int16_t(a / 8); }, 1300, false},
+        {"gyro word stuck", [](Rig &x) { x.in.imu.gyro[1] = 32767; }, 260, true},
+        {"IMU silent", [](Rig &x) { x.in.imu_valid = false; }, 10, true},
+        {"encoder silent", [](Rig &x) { x.in.encoder.valid_axes = P | Y; }, 10, true},
+    };
+    bool missed = false;
+    for (const Failure &f : failures) {
+        Rig r(false, Timing_Rule::FLIGHT);
+        start(r);
+        r.fly(1, order(Mode::HOLD, ALL_AXES, 0, 0, 0, 0));
+        require(!r.pointing.status().horizon_degraded, "sure of the horizon before");
+        r.tamper = f.edit;
+        const auto seen = [&r, &f] {
+            return f.off ? r.out.state == State::FAULT && !r.out.enabled_axes : live(r) && r.pointing.status().horizon_degraded;
+        };
+        const double began = r.t();
+        int first = -1, lost = 0;
+        r.fly(4, order(Mode::KEEP_ALIVE, 0, 0, 0, 0, 0), [&] {
+            const bool now = seen();
+            first = first < 0 && now ? int(1000 * (r.t() - began)) : first;
+            lost += first >= 0 && !now;
+        });
+        printf("%s: %s after %d ms, then hidden in %d ticks\n", f.name, f.off ? "off" : "reported", first, lost);
+        missed = missed || first < 0 || first > f.within_ms || lost;
+    }
+    return missed;
+}
+
 struct Case { const char *name; bool (*run)(); };
 constexpr Case cases[] = {
     {"frozen", frozen}, {"mixed", mixed}, {"heat", heat}, {"probe", probe},
-    {"takeover", takeover}, {"one-khz", one_khz}, {"turns", turns}, {"bank", bank}, {"outward", outward}, {"jerk", jerk}, {"waiting", waiting}
+    {"takeover", takeover}, {"one-khz", one_khz}, {"turns", turns}, {"bank", bank}, {"outward", outward}, {"jerk", jerk}, {"waiting", waiting}, {"reported", reported}
 };
 } // namespace
 

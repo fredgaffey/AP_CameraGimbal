@@ -36,7 +36,7 @@ struct Pointing_Status {
     Stabiliser_State state;
     Mount mount;
     bool aligned;              // targets can be accepted
-    bool horizon_degraded;     // roll and pitch may be off: long without trusted gravity
+    bool horizon_degraded;     // roll and pitch may be off: long without trusted gravity, or a sensor gives doubt
     float angle_rad[AXIS_COUNT];  // roll and pitch from the horizon, yaw from the vehicle
     float rate_rads[AXIS_COUNT];  // of the joints
     Yaw_Mode yaw_mode;

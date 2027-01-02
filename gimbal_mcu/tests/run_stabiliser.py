@@ -139,6 +139,7 @@ MUTATIONS = (
     ("stop forgets LEVEL's target", "stabiliser.cpp", "(limited & axis_bit(PITCH))", "(state_ != Stabiliser_State::LEVEL && (limited & axis_bit(PITCH)))", None, "review2/hold_level"),
     ("vibration pulls the horizon", "estimator.cpp", "stock_ || starting || mean_norm_ < 0.5f ? length", "true ? length", None, "estimator_cases"),
     ("trials thrown against the stop", "monitor.cpp", "if (known_ && (at_limit ||", "if (false && (at_limit ||", None, "control_cases outward"),
+    ("doubt hidden when the attitude is lost", "pointing.cpp", "horizon_degraded = stabilised_.attitude_degraded;", "horizon_degraded = known && stabilised_.attitude_degraded;", None, "control_cases reported"),
     ("known motor tried once", "monitor.cpp", "WRONG_MAX = 4", "WRONG_MAX = 1", None, "control_cases jerk"),
     ("a joint at its limit is a stuck encoder", "stabiliser.cpp", "if (limited_axes_ && ((limited_axes_ & axis_bit(i)) || speed[i] < SENT_RADS)) {", "if (false) {", None, "control_cases waiting"),
     ("speed of a carried joint is a runaway", "controller.cpp", "faults |= !carried ? beyond : runaway ? driven : 0U;", "faults |= beyond;", None, "regressions violent-knock"),
