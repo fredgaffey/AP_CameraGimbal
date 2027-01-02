@@ -23,12 +23,16 @@ log.write("".join(c + "\n" for c in commands)); log.flush()
 if mode == "no probe":
     sys.exit("Error: open failed")
 flash, block = open(os.environ["FAKE_FLASH"], "rb").read(), open(os.environ["FAKE_BLOCK"], "rb").read()
-ram, state = bytearray(0x8000), dict(halted=False, started=False, polls=0)
+ram, state = bytearray(0x8000), dict(was_reset=True, low=False, halted=False, started=False, polls=0)
 words = {0xE000ED00: 0x410FC241, 0xE0042000: 0x00080000 | 0x00A04500, 0x4002201C: 0x03FFFFFC, 0x4002101C: 0, 0x40021018: 0}
 words.update({"wrong chip": {0xE0042000: 0x10036410}, "protected": {0x4002201C: 0x03FFFFFE},
               "protected for ever": {0x4002201C: 0x83FFFFFC}, "hardware watchdog": {0x4002201C: 0x03FFFFF8},
               "stock has run": {0x40021018: 0x1D}}.get(mode, {}))
 def answer(c):
+    if c == "adapter assert srst":
+        state["low"] = True
+    if c == "adapter deassert srst" and state["low"]:
+        state["was_reset"] = mode != "no reset wire"
     if c == "reset halt":
         state["halted"] = mode != "no reset wire"
         return "" if state["halted"] else "TARGET: a8.cpu - Not halted"
@@ -46,7 +50,9 @@ def answer(c):
         _, at, _, count = c.split()
         at, count = int(at, 16), int(count)
         if at == 0xE000EDF0:
-            return hex(0x01030003 if state["halted"] else 0x01010001)
+            value = (0x01030003 if state["halted"] else 0x01010001) | state["was_reset"] << 25
+            state["was_reset"] = mode == "resets by itself"
+            return hex(value)
         if at in words:
             return hex(words[at])
         if at == 0x20000200 and state["started"]:
@@ -135,8 +141,8 @@ class Tool(unittest.TestCase):
         self.assertIn("All checks passed", text)
         self.assertIn("moved 2", text)      # 4095 and 1 are neighbours
         self.assertEqual(self.log[-3:], ["reset run", "read_memory 0xe000edf0 32 1", "shutdown"])
-        self.assertLess(self.log.index(tool.RESET_WIRE), self.log.index("init"))
-        self.assertLess(self.log.index("init"), self.log.index("reset halt"))
+        self.assertLess(self.log.index("adapter deassert srst"), self.log.index(tool.RESET_WIRE))
+        self.assertLess(self.log.index(tool.RESET_WIRE), self.log.index("reset halt"))
         saved = self.folder / "good-PRIVATE.json"
         self.assertEqual(len(json.loads(saved.read_text())["sample"]), 100)
         self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
@@ -154,8 +160,17 @@ class Tool(unittest.TestCase):
                 self.assertIn(words, text)
                 self.assertFalse([c for c in self.log if c.startswith(("write", "resume"))])
                 # Only a core that we hold is started again. One that we do not hold runs already.
-                held = mode not in ("no reset wire", "stock has run", "no probe")
+                held = mode == "hardware watchdog"
                 self.assertEqual("reset run" in self.log, held)
+
+    def test_no_halt_without_the_reset_wire(self):
+        for action in (self.run_mode, lambda mode: self.go(mode, "wire", "--connect")):
+            for mode in ("no reset wire", "resets by itself"):
+                code, text = action(mode)
+                self.assertEqual((code, "reset wire" in text), (2, True))
+                self.assertFalse([c for c in self.log if c.startswith(("reset ", "write", "resume", tool.RESET_WIRE))])
+        self.assertEqual(self.go("good", "wire", "--connect")[0], 0)
+        self.assertFalse([c for c in self.log if c.startswith(("reset ", "write", "resume", tool.RESET_WIRE))])
 
     def test_failures_while_running(self):
         for mode, words in {"bad load": "not started", "does not start": "did not start", "reset while running": "vanished",
@@ -213,7 +228,7 @@ class Tool(unittest.TestCase):
         text = self.go("good", "check")[1].split("\nrun:\n")[1]
         printed = [" ".join(line.split()[:2]) for line in text.splitlines()[1:] if line]
         self.run_mode("good")
-        sent = [" ".join(c.split()[:2]) for c in self.log[self.log.index("init") + 1:]]
+        sent = [" ".join(c.split()[:2]) for c in self.log[self.log.index(tool.RESET_WIRE) + 2:]]
         position = 0
         for command in printed:
             self.assertIn(command, sent[position:])

@@ -3,7 +3,8 @@
 
     a8_ram_probe.py check                       print every command that a run sends. Connects to nothing
     a8_ram_probe.py compare BACKUP --connect    compare the flash with a 512 KiB backup, read only
-    a8_ram_probe.py run --connect               load the test to RAM, run it, show and save the result
+    a8_ram_probe.py wire --connect              pulse the reset wire and see whether the MCU restarts
+    a8_ram_probe.py run --connect               the same, then load the test to RAM, run it, show and save the result
 
 Without --connect nothing is opened. Read docs/ram-probe.md first. Needs OpenOCD 0.12 or newer, nothing else.
 Every command for OpenOCD passes allowed(). It knows no command that writes, erases or unlocks flash,
@@ -49,7 +50,10 @@ CONFIG = ("gdb_port disabled", "telnet_port disabled", "adapter driver hla", "hl
           "transport select hla_swd", "adapter speed 1000", "swd newdap a8 cpu -expected-id 0",
           "dap create a8.dap -chain-position a8.cpu", "target create a8.cpu cortex_m -dap a8.dap")
 RESET_WIRE, NO_RESET = "reset_config srst_only srst_nogate connect_assert_srst", "reset_config none"
-FIXED = {*CONFIG, RESET_WIRE, NO_RESET, "init", "reset halt", "reset run", "reg pc", "shutdown"}
+PULSE = "reset_config srst_only srst_nogate"
+# Without polling, nothing but this tool reads DHCSR, whose reset bit clears when read.
+PULSE_STEPS = ("poll off", "adapter assert srst", "adapter deassert srst")
+FIXED = {*CONFIG, RESET_WIRE, NO_RESET, PULSE, *PULSE_STEPS, "init", "reset halt", "reset run", "reg pc", "shutdown"}
 
 NO_WIRE = """The reset wire (NRST) does not work, so the test was not started.
 It needs that wire. Without it SIYI's firmware is already running when the probe connects: it may be driving
@@ -206,6 +210,26 @@ def identify(link, running=True):
                    "SIYI's motor code would start. Nothing was written")
 
 
+def check_wire(options):
+    """Raises unless a pulse on the reset wire restarts the MCU. Halts nothing: without the wire, a halt would
+    freeze SIYI's motor code with the motors driven."""
+    link = Link(options.openocd, PULSE)
+    try:
+        link.send(PULSE_STEPS[0])
+        identify(link, running=False)
+        link.word(DHCSR)
+        before = link.word(DHCSR)
+        link.send(PULSE_STEPS[1])
+        time.sleep(0.05)
+        link.send(PULSE_STEPS[2])
+        after = link.word(DHCSR)
+    finally:
+        link.close()
+    if before >> 25 & 1 or not after >> 25 & 1:
+        raise Stop(NO_WIRE)
+    print("The reset wire works: the MCU restarted")
+
+
 def halt_at_reset(link):
     """The core stands before the first instruction of any firmware, or this raises."""
     answer = link.send("reset halt")
@@ -320,6 +344,7 @@ def run(options, image):
     path = Path(options.out or time.strftime("ram-probe-PRIVATE-%Y%m%d-%H%M%S.json"))
     if "PRIVATE" not in path.name or path.exists():
         raise Stop("--out needs a new file with PRIVATE in its name")
+    check_wire(options)
     link, held, lost = Link(options.openocd, RESET_WIRE), False, True
     try:
         halt_at_reset(link)
@@ -385,7 +410,10 @@ def check(openocd, image):
     print("Dry run. Nothing is opened. The port 6666 stands for a free one.\n\ncompare:\n  " + line(NO_RESET))
     for address in (CPUID, CHIP_ID, OPTIONS):
         print(f"  read_memory 0x{address:08x} 32 1")
-    print(f"  read_memory 0x{FLASH:08x} 32 {CHUNK}    and so on to 0x{FLASH + FLASH_SIZE:08x}\n  shutdown\n\nrun:\n  {line(RESET_WIRE)}")
+    print(f"  read_memory 0x{FLASH:08x} 32 {CHUNK}    and so on to 0x{FLASH + FLASH_SIZE:08x}\n  shutdown\n\nwire, and the start of run:\n  {line(PULSE)}\n  {PULSE_STEPS[0]}")
+    for address in (CPUID, CHIP_ID, OPTIONS, DHCSR, DHCSR):
+        print(f"  read_memory 0x{address:08x} 32 1")
+    print(f"  {PULSE_STEPS[1]}\n  {PULSE_STEPS[2]}\n  read_memory 0x{DHCSR:08x} 32 1\n  shutdown\n\nrun:\n  {line(RESET_WIRE)}")
     print(f"  reset halt\n  read_memory 0x{DHCSR:08x} 32 1\n  reg pc")
     for address in (FLASH + 4, APB1_CLOCKS, APB2_CLOCKS, CPUID, CHIP_ID, OPTIONS):
         print(f"  read_memory 0x{address:08x} 32 1")
@@ -400,7 +428,7 @@ def check(openocd, image):
 
 def main(arguments=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("action", choices=("check", "compare", "run"))
+    parser.add_argument("action", choices=("check", "compare", "wire", "run"))
     parser.add_argument("backup", nargs="?", help="for compare: the 512 KiB flash backup of this unit")
     parser.add_argument("--connect", action="store_true", help="really use the ST-Link")
     parser.add_argument("--image", default=IMAGE, help="the program, ram_probe.bin")
@@ -420,6 +448,9 @@ def main(arguments=None):
                 raise Stop("The backup must have 524288 bytes")
             if options.connect:
                 return compare(options, backup)
+        if options.action == "wire" and options.connect:
+            check_wire(options)
+            return 0
         image = read_image(options.image)
         if options.action == "run" and options.connect:
             return run(options, image)

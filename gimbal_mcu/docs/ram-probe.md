@@ -50,7 +50,15 @@ From the repository root:
    python3 gimbal_mcu/tools/a8_ram_probe.py compare BACKUP --connect
    ```
 
-4. **Run the test.** Support the camera: **it goes limp at once.** Keep it still.
+4. **Check the reset wire.** This halts nothing. The MCU restarts once, and with it SIYI's motors.
+
+   ```sh
+   python3 gimbal_mcu/tools/a8_ram_probe.py wire --connect
+   ```
+
+   `run` repeats this check first, and stops before it halts anything if the wire does not work.
+
+5. **Run the test.** Support the camera: **it goes limp at once.** Keep it still.
 
    ```sh
    python3 gimbal_mcu/tools/a8_ram_probe.py run --connect
@@ -60,10 +68,10 @@ From the repository root:
    publish that file: it holds the zero positions stored in this unit's encoders. Then the tool resets the MCU,
    and **SIYI's motors come on**.
 
-5. **Run it again** with each joint turned by hand meanwhile. `moved` should grow for that joint only. Then
+6. **Run it again** with each joint turned by hand meanwhile. `moved` should grow for that joint only. Then
    `rotation` and `acceleration` may say `PROBLEM`.
 
-6. **Compare again**, as in step 3.
+7. **Compare again**, as in step 3.
 
 ## Cut the power if
 
