@@ -117,7 +117,7 @@ sample and at most one command per tick. Rules worth knowing before changing it
 - A command received before the arm, or older than the last accepted one, is refused.
 
 One algorithm is compiled in: `pid_min` for torque, `pid_voltage` for a signed motor
-voltage or `servo_min` for position servos. Both PIDs call the C11 [axis_pid.c](axis_pid.c),
+voltage or `servo_min` for position servos. Both PIDs call [core/axis_pid.h](core/axis_pid.h),
 which stays the numerical reference, but each refuses the other's gains. Board profiles
 under `boards/` hold every hardware number. All except `siyi_a8` are synthetic.
 

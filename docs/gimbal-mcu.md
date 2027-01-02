@@ -45,7 +45,7 @@ gimbal MCU, whose factory loader answers only over USB. See
   on branch `gimbal-mcu`. Starting reference `cf0f85058c62fcbb618ac54cbab94168f27821b8`.
   Preserve later work. Record the revision actually used.
 - **Existing work** includes the Linux application, web service, camera SITL,
-  a C11 axis PID, a Python mechanical model and six host tests. The replacement
+  an axis PID, a Python mechanical model and six host tests. The replacement
   MCU firmware, Renode suites and paired installer remain to be built.
 - **First command** from the repository root with Make, Python 3 and a C compiler
 
@@ -134,8 +134,8 @@ Use **GNU C++17** with `-fno-exceptions -fno-rtti`. Follow the
 Use four spaces, lower-case functions and variables with underscores,
 capitalized class names separated by underscores and scoped enums. Keep the
 core independent of an OS, vendor headers, heap allocation and the C++ standard
-library. Compile the existing `gimbal_mcu/axis_pid.c` as C11 with a thin
-C-linkage adapter. Keep it as the numerical reference. Use Python for host
+library. Keep `gimbal_mcu/core/axis_pid.h`
+as the numerical reference. Use Python for host
 tests and simulation. Never maintain separate host and board control laws.
 
 | Quantity | Convention |
@@ -423,7 +423,7 @@ or verify the linker and emulator maps against that descriptor. Keep synthetic
 values distinct from measurements. Require an independent source for each
 N32G4FR-specific mapping before labeling the platform hardware-matched.
 
-Compile the same GNU C++17 controller and C11 PID used in host tests. Preserve
+Compile the same GNU C++17 controller and PID used in host tests. Preserve
 a symbolized ELF, map and compiler flags. Load only the diagnostic ELF and start
 through its vector table. Initialize RAM with a nonzero pattern to expose startup
 errors. Check stack range and alignment, Thumb reset entry, initialized data,

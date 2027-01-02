@@ -17,7 +17,7 @@ bool Pid_Min::step(float, float error_rad, float rate_rads, float dt_s,
 {
     pid_.torque_limit = demand_limit;
     float torque_nm = 0.0f;
-    if (!axis_pid_step(&pid_, error_rad, rate_rads, dt_s, &torque_nm)) {
+    if (!pid_.step(error_rad, rate_rads, dt_s, torque_nm)) {
         return false;
     }
     output = {Drive_Kind::TORQUE, torque_nm, 0.0f, 0.0f, 0.0f};

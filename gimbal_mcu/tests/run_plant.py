@@ -70,7 +70,6 @@ def plant(evidence):
         copy = out / f"mutation-{index}"
         for folder in ("sim", "tests", "core", "boards/siyi_a8"):
             shutil.copytree(MCU / folder, copy / folder, ignore=shutil.ignore_patterns("__pycache__", "*.py"))
-        shutil.copy(MCU / "axis_pid.h", copy)
         text = (copy / path).read_text()
         for old, new in edits:
             if text.count(old) != 1:

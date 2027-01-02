@@ -21,11 +21,10 @@ command -v "${CXX:-g++}" >/dev/null || { echo "BLOCKED: missing host compiler"; 
 [ $blocked -eq 0 ] || exit $blocked
 
 # Every host program links the whole protocol layer and the real controller, never a stub.
-${CC:-gcc} -std=c11 -O1 -c gimbal_mcu/axis_pid.c -o "$build/axis_pid.o" || exit 1
 host() {  # output, test sources and flags
     local output=$1; shift
     ${CXX:-g++} $warnings $checked $algorithm "$@" gimbal_mcu/protocols/*.cpp gimbal_mcu/core/*.cpp \
-        gimbal_mcu/boards/sim_a8/profile.cpp "$build/axis_pid.o" -o "$build/$output" -lm
+        gimbal_mcu/boards/sim_a8/profile.cpp -o "$build/$output" -lm
 }
 
 embedded() {

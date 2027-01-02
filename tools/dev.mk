@@ -758,26 +758,25 @@ gimbal-mcu-ardupilot-test: build/gimbal_mcu/sitl/sitl_gimbal
 
 SITL_GIMBAL_SOURCES := $(addprefix gimbal_mcu/,sim/sitl_gimbal.cpp sim/gimbal_plant.cpp boards/sim_a8_voltage/profile.cpp) $(wildcard gimbal_mcu/protocols/*.cpp) \
 	$(filter-out %/pid_min.cpp %/servo_min.cpp,$(wildcard gimbal_mcu/core/*.cpp))
-build/gimbal_mcu/sitl/sitl_gimbal: $(SITL_GIMBAL_SOURCES) gimbal_mcu/axis_pid.c $(wildcard gimbal_mcu/*/*.h include/apcam/*.h)
+build/gimbal_mcu/sitl/sitl_gimbal: $(SITL_GIMBAL_SOURCES) $(wildcard gimbal_mcu/*/*.h include/apcam/*.h)
 	@mkdir -p $(@D)
-	$(CC) -std=c11 -O2 -c gimbal_mcu/axis_pid.c -o $(@D)/axis_pid.o
-	$(CXX) -std=gnu++17 -O2 -Wall -Wextra -Werror -Iinclude -DGIMBAL_ALGORITHM_PID_VOLTAGE $(SITL_GIMBAL_SOURCES) $(@D)/axis_pid.o -o $@
+	flags=$$(python3 -B -m gimbal_mcu.sim.mujoco_build) && \
+	$(CXX) -std=gnu++17 -O2 -Wall -Wextra -Werror -Iinclude -DGIMBAL_ALGORITHM_PID_VOLTAGE $(SITL_GIMBAL_SOURCES) $$flags -o $@
 
 .PHONY: gimbal-mcu-protocol-test
 gimbal-mcu-protocol-test:
 	gimbal_mcu/tests/run_protocol_tests.sh
 
-build/gimbal_mcu/axis_pid.so: gimbal_mcu/axis_pid.c gimbal_mcu/axis_pid.h
+build/gimbal_mcu/axis_pid.so: gimbal_mcu/sim/axis_pid_abi.cpp gimbal_mcu/core/axis_pid.h
 	@mkdir -p $(@D)
-	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared $< -o $@
+	$(CXX) -std=gnu++17 -O2 -Wall -Wextra -Werror -fPIC -shared $< -o $@
 
 GIMBAL_SIM_SOURCES := $(addprefix gimbal_mcu/,core/controller.cpp core/profile.cpp core/trajectory.cpp core/monitor.cpp \
 	core/pid_min.cpp boards/sim_a8/profile.cpp sim/controller_abi.cpp)
-build/gimbal_mcu/controller_sim_a8.so: $(GIMBAL_SIM_SOURCES) gimbal_mcu/axis_pid.c $(wildcard gimbal_mcu/*.h gimbal_mcu/core/*.h gimbal_mcu/boards/sim_a8/*.h)
+build/gimbal_mcu/controller_sim_a8.so: $(GIMBAL_SIM_SOURCES) $(wildcard gimbal_mcu/*.h gimbal_mcu/core/*.h gimbal_mcu/boards/sim_a8/*.h)
 	@mkdir -p $(@D)
-	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fPIC -c gimbal_mcu/axis_pid.c -o $(@D)/axis_pid.o
 	$(CXX) -std=gnu++17 -fno-exceptions -fno-rtti -fno-math-errno -DGIMBAL_ALGORITHM_PID_MIN -O2 -Wall -Wextra -Werror \
-		-fPIC -shared $(GIMBAL_SIM_SOURCES) $(@D)/axis_pid.o -lm -o $@
+		-fPIC -shared $(GIMBAL_SIM_SOURCES) -lm -o $@
 
 # Each target writes build/gimbal_mcu/<run_id>/<task>/report.json. Set GIMBAL_RUN_ID to choose the run.
 .PHONY: gimbal-mcu-core-test gimbal-mcu-profiles-test gimbal-mcu-closed-loop-test

@@ -7,4 +7,4 @@ units="kinematics imu estimator sensor_guard vehicle_aid stabiliser controller m
 algorithm=VOLTAGE; board=sim_a8_voltage
 case $src in *healthy_start.cpp) units="controller monitor pid_min profile trajectory"; algorithm=MIN; board=sim_a8;; esac
 list=""; for u in $units; do list="$list $mcu/core/$u.cpp"; done
-g++ -O2 -w -DGIMBAL_ALGORITHM_PID_$algorithm -x c "$mcu/axis_pid.c" -x c++ $list "$mcu/boards/$board/profile.cpp" "$src" "$@" -lm -o "$out"
+g++ -O2 -w -DGIMBAL_ALGORITHM_PID_$algorithm $list "$mcu/boards/$board/profile.cpp" "$src" "$@" -lm -o "$out"
