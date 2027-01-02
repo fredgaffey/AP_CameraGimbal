@@ -41,6 +41,7 @@ import struct
 import sys
 import time
 import zipfile
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -54,7 +55,7 @@ CAPTURE_SIZE = 0x80000
 
 LOADER_VERSION = 0x73000201     # the only factory loader that has been studied
 NO_UNIT_ID = b"7302231970"      # the loader reports this text on every unit
-CMD_VERSION, CMD_BUILD = proto.CMD_VERSION, 0xB0
+CMD_VERSION, CMD_CHECK, CMD_BUILD = proto.CMD_VERSION, 0x73, 0xB0
 
 # The identity block the replacement image must contain once. All numbers are little-endian:
 # magic, schema, kind, motors, no USB, version word, build ID, own address in flash.
@@ -65,6 +66,14 @@ BLOCK = struct.Struct("<8sBBBBI16sI")
 BUILD_REPLY = struct.Struct("<BBBBI16sI")
 HEALTH_PENDING, HEALTH_OK = 0, 1
 HEALTH_UNPROVEN = 2     # healthy, but its boot guard has no record that USB reached it
+# The checksum block that it must contain once too: magic, image size, CRC-32 of all other bytes.
+CHECK_MAGIC = b"A8GMFCRC"
+CHECK_BLOCK = struct.Struct("<8sII")
+# Payload of the reply to CMD_CHECK, calculated by the firmware from its flash when it started: layout,
+# whether the image matches its own block, usable calibration, image size, CRC-32, and one per saved page.
+CHECK_REPLY = struct.Struct("<BBHII4I")
+CALIBRATION = ("the settings record", "the motor record", "the factory IMU record", "the user IMU record",
+               "the yaw aim", "the roll aim", "the pitch aim", "the IMU values")
 KINDS = {"release": 1, "diagnostic": 2, "simulation": 3, "bench": 4}
 
 NOT_RELEASES = {
@@ -120,6 +129,17 @@ class Stop(Exception):
         self.step = step
 
 
+def image_checksum(image: bytes):
+    """The CRC-32 over an image without the four bytes that store it, and the one it stores."""
+    at = image.find(CHECK_MAGIC)
+    if at < 0 or image.count(CHECK_MAGIC) != 1 or at + CHECK_BLOCK.size > len(image):
+        raise Refused("the image must contain one complete checksum block")
+    _, size, stored = CHECK_BLOCK.unpack_from(image, at)
+    if size not in (0, len(image)):
+        raise Refused("the image does not have the length that it states")
+    return zlib.crc32(image[at + 16:], zlib.crc32(image[:at + 12])), stored
+
+
 # --- files -------------------------------------------------------------------
 @dataclass
 class Firmware:
@@ -130,6 +150,7 @@ class Firmware:
     motors: bool = True
     build_id: bytes = b""
     bases: tuple = ()
+    sha256: str = ""
 
     @property
     def name(self):
@@ -173,7 +194,7 @@ def load_stock(path) -> Firmware:
         known = STOCK_IMAGES.get(hashlib.sha256(image).hexdigest())
         if known:
             check_vectors(image)
-            return Firmware(image, known[0], True)
+            return Firmware(image, known[0], True, sha256=hashlib.sha256(image).hexdigest())
     versions = " and ".join(version for version, _ in STOCK_IMAGES.values())
     raise Refused(f"{os.path.basename(path)} is not a stock gimbal image this tool knows. "
                   f"It knows {versions}, and a 512 KiB chip capture holding one of them")
@@ -273,8 +294,11 @@ def load_package(path, allowed=()) -> Firmware:
     if kind != "release" and kind not in allowed:
         raise Refused(f"this is a {kind} image, not a release. {NOT_RELEASES[kind]} "
                       f"It is refused without --allow-{kind}")
+    checksum, stored = image_checksum(image)
+    if checksum != stored:
+        raise Refused("the checksum inside the image does not match it")
     return Firmware(image, manifest["version"], False, kind, motors, build,
-                    tuple(manifest["bases"]))
+                    tuple(manifest["bases"]), manifest["sha256"])
 
 
 # --- talking to the gimbal -----------------------------------------------------
@@ -298,6 +322,7 @@ class Info:
     version: str = ""
     unit_id: str = ""
     build: tuple = ()
+    check: tuple = ()           # CHECK_REPLY, or empty if it gave none
 
     def describe(self):
         unit = f", unit ...{self.unit_id[-4:]}" if self.unit_id else ", unit unknown"
@@ -391,7 +416,10 @@ class Link:
         build = self.ask(proto.build_frame(CMD_BUILD), CMD_BUILD,
                          lambda p: len(p) == BUILD_REPLY.size and p[0] == 1)
         if build is not None:
-            return Info("replacement", version_text(application), unit, BUILD_REPLY.unpack(build))
+            check = self.ask(proto.build_frame(CMD_CHECK), CMD_CHECK, lambda p: len(p) in (2, CHECK_REPLY.size))
+            known = check is not None and len(check) == CHECK_REPLY.size and check[0] == 1
+            return Info("replacement", version_text(application), unit, BUILD_REPLY.unpack(build),
+                        CHECK_REPLY.unpack(check) if known else ())
         version = version_text(application)
         if version not in {known for known, _ in STOCK_IMAGES.values()}:
             return Info("unknown", f"it runs version {version} and did not say which build that is")
@@ -446,7 +474,7 @@ class Session(proto.Transfer):
     def __init__(self, image, link, progress, started=None):
         super().__init__(image, None)
         self.link, self.progress, self.finish_sent = link, progress, False
-        self.started, self.proved = started, False
+        self.started, self.proved, self.sent = started, False, hashlib.sha256()
 
     def begin(self):
         """The one way to the first block. Nothing may come between these checks and the blocks."""
@@ -456,7 +484,7 @@ class Session(proto.Transfer):
         if self.link.session_open() is not False:
             raise Unproven("the loader may hold an earlier transfer")
         super().begin()
-        self.proved = True
+        self.proved, self.sent = True, hashlib.sha256()
 
     def send_block(self):
         if not self.proved:
@@ -477,6 +505,7 @@ class Session(proto.Transfer):
             raise proto.TransferError(f"the loader refused command 0x{cmd:02x} "
                                       f"(status 0x{reply[0]:02x})")
         if cmd == proto.CMD_DATA:
+            self.sent.update(frame[13:-1])
             self.progress(self.next_block + 1, self.blocks)
 
 
@@ -485,11 +514,11 @@ STATES = {
     "unchanged": (REFUSED, "The firmware on the gimbal was not changed.",
                   "Fix the problem above, then run the same command again."),
     "asked": (IN_LOADER, "Nothing was written. The gimbal was asked to restart into its factory loader, and "
-              "has not been seen since. It runs its old firmware or waits in the loader. It is not damaged.",
+              "has not been seen since. It runs its old firmware or waits in the loader.",
               "Unplug USB and power. Wait 5 seconds. Connect power, then USB in the same socket. Run "
               "the same command again."),
     "loader": (IN_LOADER, "The gimbal is waiting in its factory loader. It does not stabilize. "
-               "It is not damaged, and its calibration was not touched.",
+               "This tool never writes to the calibration pages.",
                "Unplug USB and power. Wait 5 seconds. Connect power, then USB in the same socket. Run "
                "the same command again. To go back to stock instead, run: a8_update.py restore STOCK_FILE --write"),
     "finishing": (NOT_CONFIRMED, "The connection was lost while the gimbal was accepting the "
@@ -522,19 +551,31 @@ def runnable(text, stock=None):
     return text.replace("STOCK_FILE", shlex.quote(str(stock))) if stock else text
 
 
+STOCK_LIMITS = ("It cannot report a checksum of its image or the state of its calibration, so neither was "
+                "checked. Check that the gimbal stabilizes as before.")
+
+
+def damaged_calibration(check):
+    """The parts that the replacement could not use, in words."""
+    return [name for i, name in enumerate(CALIBRATION) if not check[2] >> i & 1]
+
+
 def verdict(info):
     """What identify means, and what to do if all is not well."""
     if info.mode == "loader":
         return ("The gimbal does not stabilize in this state. Install or restore to continue.", None)
     if not info.build:
-        return ("Stock firmware answers. If you were going back to stock, that worked. Check that the "
-                "gimbal stabilizes.", None)
+        return ("Stock firmware answers with this version. " + STOCK_LIMITS, None)
     health, faults = info.build[3], info.build[6]
+    if not info.check or not info.check[1]:
+        return ("NOT WELL. " + ("Its image was changed since it was built: its checksum does not match."
+                                if info.check else "It does not report a checksum of its image.") + " Do not fly.",
+                "Go back to stock: a8_update.py restore STOCK_FILE --write\nThen install it again if you wish.")
     if faults or health not in (HEALTH_PENDING, HEALTH_OK, HEALTH_UNPROVEN):
         return ("NOT WELL. The firmware reports a fault. Do not fly.",
                 "For details, run: a8_status.py status\nTo go back to stock, run: a8_update.py restore STOCK_FILE --write")
     if health == HEALTH_OK:
-        return ("HEALTHY. If this is the version and build that you installed, the installation worked." +
+        return ("HEALTHY, and its image matches its own checksum. If this is the version and build that you installed, the installation worked." +
                 ("" if info.build[2] else " Its motors are locked, so the camera stays limp."), None)
     return ("NOT READY. " + ("The self-test is not finished." if health == HEALTH_PENDING else
                              "The gimbal has not recorded yet that USB can reach it."),
@@ -718,6 +759,8 @@ class Updater:
                 self.ui.say(f"Writing {firmware.name}. Do not unplug anything.")
                 while session.next_block < session.blocks:
                     session.send_block()
+                if session.sent.hexdigest() != firmware.sha256:
+                    raise proto.TransferError("this computer did not send the image that it had checked")
                 self.state = "finishing"
                 session.finish()
                 self.state = "written"
@@ -803,6 +846,11 @@ class Updater:
         if (kind, motors, word, build) != (KINDS[firmware.kind], firmware.motors,
                                            version_word(firmware.version), firmware.build_id):
             return "The gimbal runs a different build from the one in the package.", None
+        if not info.check:
+            return "The new firmware did not report a checksum of its image.", None
+        if (1, len(firmware.image), image_checksum(firmware.image)[0]) != (info.check[1], *info.check[3:5]):
+            return ("The image in the gimbal is not the one in the package: its checksum differs. Some bytes "
+                    "were changed on the way."), None
         if health not in (HEALTH_PENDING, HEALTH_OK, HEALTH_UNPROVEN) or faults:
             return f"The new firmware reports a fault (health {health}, 0x{faults:08x}).", None
         return None, {HEALTH_PENDING: "its self-test is not finished",
@@ -898,10 +946,47 @@ def command_identify(_args, ui, updater):
     ui.say("Found: " + info.describe())
     if info.build:
         ui.say(f"Build {info.build[5].hex()}, health {info.build[3]}, faults 0x{info.build[6]:08x}")
+    if info.check:
+        ui.say(f"Image checksum {info.check[4]:08x}, {'good' if info.check[1] else 'WRONG'}")
+        say_calibration(ui, info.check)
     text, step = verdict(info)
     ui.say(text)
     if step:
         ui.say("NEXT: " + runnable(step))
+
+
+def say_calibration(ui, check):
+    if damaged := damaged_calibration(check):
+        ui.say("WARNING: this calibration is damaged or missing: " + ", ".join(damaged) + ".")
+    else:
+        ui.say("Calibration: the gimbal finds every record valid.")
+
+
+def before_stock(ui, info, write):
+    """Stock replaces a record whose version is wrong with its defaults, and the rest of it is lost."""
+    if not info.check:
+        ui.say("NOTE: the calibration cannot be checked now. Only the replacement firmware can report it.")
+        return
+    say_calibration(ui, info.check)
+    if damaged_calibration(info.check):
+        ui.say("When stock starts, it can overwrite a damaged record with its defaults. What is left of that record "
+               "is then lost. Only an SWD backup of this gimbal can bring it back.")
+        if write:
+            ui.type_exactly("I have a backup of the calibration")
+
+
+def after_replacement(ui, before, found):
+    """What the new firmware read back, against what the old one had read."""
+    ui.say("The gimbal read its whole image back. The checksum matches the package.")
+    say_calibration(ui, found.check)
+    if not before.check:
+        ui.say("NOTE: whether the calibration is the same as before was not checked. The firmware that ran before "
+               "cannot report it.")
+    elif before.check[5:] == found.check[5:]:
+        ui.say("The calibration pages have the same checksums as before.")
+    else:
+        ui.say("WARNING: the calibration pages are not the same as before. Do not fly. Compare them with your SWD "
+               "backup.")
 
 
 def command_write(args, ui, updater, firmware):
@@ -924,6 +1009,8 @@ def command_write(args, ui, updater, firmware):
     if not firmware.stock and not firmware.motors:
         ui.say("The new firmware keeps the motors off. The gimbal will stay limp until you restore "
                "stock.")
+    if firmware.stock:
+        before_stock(ui, info, args.write)
     if not args.write:
         if motors is not False:
             ui.say("WARNING: the motors may be on. Installing would turn them off at once.")
@@ -943,6 +1030,10 @@ def command_write(args, ui, updater, firmware):
     ui.say(f"SUCCESS. The gimbal runs {firmware.name}" +
            ("." if firmware.stock else f", build {firmware.build_id.hex()}, and reports healthy. "
             "It has recorded that USB can reach it."))
+    if firmware.stock:
+        ui.say("The gimbal reports this version. " + STOCK_LIMITS)
+    else:
+        after_replacement(ui, info, found)
     if not known:
         ui.say("The gimbal could not be identified while it was in its loader. This result is for the "
                "one that is connected now. Check that it is the same one.")

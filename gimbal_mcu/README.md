@@ -62,6 +62,20 @@ A case that this machine cannot run is reported as skipped, with the reason. Aft
   `$GIMBAL_MCU_PYTHON -B gimbal_mcu/boards/siyi_a8/tests/suite.py off-wins`.
 * Exit status 2 with `BLOCKED` means that a part can only be tested on hardware. It is not a pass.
 
+## Known problems
+
+Independent audits found these. Fixes are being written or are on the named branch, and are not in this one yet.
+
+* A corrupted encoder reading can reverse a motor's torque for as long as it lasts.
+* Arming again clears the motor load timers. A roll encoder stuck at zero does not prevent arming. The stored
+  acceleration limits have no effect. Fixed on `gimbal-mcu-stab`, where a board must also supply its load rules.
+* The camera asks the autopilot for its attitude at 10 Hz. The stabiliser needs more than 16 Hz, so it refuses
+  earth-frame targets, without telling the pilot.
+* Mounted upside down, the angles in SIYI message 0x0D make ArduPilot report a wrong camera direction.
+* Looking straight down, the camera software loses the yaw angle.
+* The A8 test `independent-commutation` fails. It asks for more than 5 V for longer than the overload rule and the
+  debugger's limits now allow. The test has to change.
+
 ## Not known without hardware
 
 * Motor direction, strength, resistance and safe current

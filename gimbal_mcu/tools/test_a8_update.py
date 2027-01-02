@@ -167,7 +167,7 @@ class ReadOnly(Case):
         self.assertIn(expect, self.owner.text)
         self.assertEqual(unit.flash(), self.before)
         self.assertEqual((unit.boots, unit.cpu.resets), (1, 0))
-        self.assertLessEqual(set(self.sent), {None, up.CMD_VERSION, up.CMD_BUILD, a8_status.COMMAND})
+        self.assertLessEqual(set(self.sent), {None, up.CMD_VERSION, up.CMD_CHECK, up.CMD_BUILD, a8_status.COMMAND})
         if isinstance(unit.cpu, Loader):
             self.assertEqual((unit.cpu.erased, unit.cpu.programmed), ([], set()))
 
@@ -644,6 +644,56 @@ class Confirmation(Case):
 
     def test_motor_setting_differs(self):
         self.refused_after_install(up.NOT_CONFIRMED, "different build", motors=False)
+
+    def swap_bytes(self, place):
+        """The loader checks only the sum of all bytes, so this is installed."""
+        image = bytearray(self.image)
+        image[place], image[place + 1] = image[place + 1], image[place]
+        self.assertNotEqual(bytes(image), self.image)
+        block = place // 128
+
+        def swap(data):
+            if data[10:11] == bytes([proto.CMD_DATA]) and data[11:13] == block.to_bytes(2, "little"):
+                return proto.data_frame(block, bytes(image[block * 128:block * 128 + 128]))
+            return data
+        self.bus.on_write = swap
+
+    def test_swapped_bytes_are_found(self):
+        for place in (0x400, 0x34C):
+            with self.subTest(place=place):
+                self.unit()
+                self.swap_bytes(place)
+                self.assertEqual(self.install(), up.NOT_CONFIRMED, self.owner.text)
+                self.assert_told(up.NOT_CONFIRMED, "checksum")
+                self.assert_safe()
+
+    def test_image_without_a_checksum_reply(self):
+        self.unit()
+        self.unit_.mute_check = True
+        self.assertEqual(self.install(), up.NOT_CONFIRMED)
+        self.assert_told(up.NOT_CONFIRMED, "did not report a checksum")
+
+    def test_success_says_what_was_checked(self):
+        self.unit()
+        self.assertEqual(self.install(), up.OK, self.owner.text)
+        self.assertIn("The checksum matches the package", self.owner.text)
+        self.assertIn("same as before was not checked", self.owner.text)
+        self.assertEqual(self.install(), up.OK, self.owner.text)
+        self.assertIn("same checksums as before", self.owner.text)
+        self.assertEqual(self.run_tool("restore", self.v049, "--write"), up.OK, self.owner.text)
+        self.assertIn("finds every record valid", self.owner.text)
+        self.assertIn("neither was checked", self.owner.text)
+
+    def test_damaged_calibration_needs_a_backup_before_stock(self):
+        self.unit()
+        self.assertEqual(self.install(), up.OK, self.owner.text)
+        self.unit_.boot(patch(self.unit_.flash(), 0x0807E800, b"\x04"))
+        before = self.unit_.flash()
+        owner = Owner(self.bus)
+        owner.type_exactly = lambda text: (_ for _ in ()).throw(up.Stop("The text did not match."))
+        self.assertEqual(self.run_tool("restore", self.v049, "--write", owner=owner), up.REFUSED)
+        self.assertIn("the factory IMU record", owner.text)
+        self.assertEqual(self.unit_.flash(), before)
 
     def test_reported_fault(self):
         self.refused_after_install(up.NOT_CONFIRMED, "reports a fault", faults=4)

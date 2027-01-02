@@ -24,7 +24,8 @@ DEG = math.pi / 180
 EXTERNAL, CAMERA = 3, 5  # serial ports
 BOOT, CHECKS, ACTIVE, FAULT, READY = 0, 1, 3, 4, 2
 STATUS, PARAM_READ, PARAM_WRITE, DISARM, HEALTH = 0x60, 0x61, 0x62, 0x63, 0x64
-NEUTRAL = re.search(r"NEUTRAL\[3\] = \{(\d+), (\d+), (\d+)\}", (Path(__file__).parents[3] / "sim/gimbal_plant.h").read_text())
+SIM = Path(__file__).parents[3] / "sim"
+NEUTRAL = re.search(r"NEUTRAL\[3\] = \{(\d+), (\d+), (\d+)\}", "".join(p.read_text() for p in sorted(SIM.glob("*.h"))))
 PLANT_NEUTRAL = tuple(float(NEUTRAL[i]) for i in (3, 1, 2))     # yaw, roll, pitch; the plant has roll, pitch, yaw
 # Accepted worst cases of one 250 us tick when every fetch waits for flash. A rise needs a decision.
 CONTROL_BUDGET_US, TICK_BUDGET_US = 138.5, 203.5

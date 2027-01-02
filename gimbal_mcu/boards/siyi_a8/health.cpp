@@ -2,6 +2,7 @@
 #include "board.h"
 #include "settings_flash.h"
 #include "boot_guard.h"
+#include "image_check.h"
 #include "retained.h"
 
 namespace Siyi_A8 {
@@ -66,7 +67,7 @@ uint32_t unit_faults()
     for (uint32_t i = 0; i < sizeof(faults); i++) {
         bits |= (faults[i] ? 1U : 0U) << i;
     }
-    return bits;
+    return bits | (image_check().good ? 0U : 1U << 31);
 }
 
 }  // namespace Siyi_A8

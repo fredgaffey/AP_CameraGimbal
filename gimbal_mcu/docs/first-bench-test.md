@@ -69,7 +69,9 @@ On a Mac use `shasum -a 256 -c` for the first line.
    loader. Step 9 still works then **(U)**.
 
 9. **Back to stock.** `python3 tools/a8_update.py restore STOCK_FILE --write`, then as in step 4. Expect
-   `SUCCESS. The gimbal runs stock` **(U)**. Restart and compare with step 2.
+   `finds every record valid` before it starts, and `SUCCESS. The gimbal runs stock` at the end **(U)**. Stock
+   cannot report a checksum, so restart and compare with step 2. If a calibration record is damaged, stock
+   replaces it with defaults. Your backup holds the original.
 
 ## Stop if
 

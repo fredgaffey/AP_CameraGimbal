@@ -186,6 +186,11 @@ void Link::update(uint64_t now_us, const Status &status)
         // The vehicle drops a gimbal without heartbeats, so they do not yield.
         send_mavlink(Priority::REPLY, Mavlink_Id::HEARTBEAT, heartbeat, sizeof(heartbeat), now_us);
     }
+    // Nobody can know how the gimbal is mounted before it first moves, and ArduPilot asks for its
+    // travel before that. So tell again if it turns out to be upside down.
+    if (told_travel_ && status_.mounting != Mounting::UNKNOWN && told_inverted_ != (status_.mounting == Mounting::INVERTED)) {
+        send_information(now_us);
+    }
     if (status_interval_us_ && since(now_us, status_sent_us_) >= status_interval_us_ && pose_fresh(now_us)) {
         status_sent_us_ = now_us;
         send_attitude_status(Priority::TELEMETRY, now_us);
@@ -367,7 +372,9 @@ void Link::send_health(uint64_t now_us)
     memcpy(out + 1, status_.link_health, APCAM_GMCU_LINKS);
     out[1 + APCAM_GMCU_LINKS] = status_.uncalibrated_axes;
     out[2 + APCAM_GMCU_LINKS] = static_cast<uint8_t>((status_.horizon_degraded ? APCAM_GMCU_HORIZON_DEGRADED : 0) |
-                                                       (status_.motors_latched ? APCAM_GMCU_MOTORS_LATCHED : 0));
+                                                       (status_.motors_latched ? APCAM_GMCU_MOTORS_LATCHED : 0) |
+                                                       // Looking straight down is at the limit too, but not beyond it.
+                                                       (((status_.limited_axes & (1U << YAW_AXIS)) | beyond_axes_) ? APCAM_GMCU_LIMITED : 0));
     put_u32(out + 3 + APCAM_GMCU_LINKS, config_.boot_id);
     send_private(Priority::TELEMETRY, FLAG_PLAIN, APCAM_GMCU_HEALTH, out, sizeof(out), now_us);
 }
@@ -700,7 +707,8 @@ void Link::mavlink_frame(const Frame &frame)
 
     if (view.message_id == Mavlink_Id::HEARTBEAT && config_.system_id == 0 && view.component == 1) {
         uint8_t payload[HEARTBEAT_SIZE];
-        const bool autopilot = expand_payload(view, payload, sizeof(payload)) && payload[4] != 6 && payload[5] != 8;
+        const bool autopilot = expand_payload(view, payload, sizeof(payload)) && payload[Mavlink_Field::Heartbeat::TYPE] != 6 &&
+                               payload[Mavlink_Field::Heartbeat::AUTOPILOT] != 8;
         if (autopilot && view.system) {
             autopilot_heartbeat(view.system, now_us);
         }
@@ -708,19 +716,20 @@ void Link::mavlink_frame(const Frame &frame)
 
     bool for_gimbal_only = false;
     if (view.message_id == Mavlink_Id::GIMBAL_DEVICE_SET_ATTITUDE) {
+        namespace Set = Mavlink_Field::Gimbal_Device_Set_Attitude;
         for_gimbal_only = true;
         uint8_t payload[SET_ATTITUDE_SIZE];
         Motion_Command command = make_command(Motion::ANGLE, Link_Source::VEHICLE, now_us);
         const bool whole = expand_payload(view, payload, sizeof(payload));
         if (whole) {
-            directly_addressed(view, payload[30], payload[31], now_us);
+            directly_addressed(view, payload[Set::TARGET_SYSTEM], payload[Set::TARGET_COMPONENT], now_us);
         }
         if (!whole) {
             count(counters_.malformed);
         } else if (view.system != vehicle_id_ || view.component != AUTOPILOT_COMPONENT) {
             count(counters_.misaddressed);  // only the vehicle's own gimbal manager may steer
-        } else if (system_id_ == 0 || (payload[30] && payload[30] != system_id_) ||
-                   (payload[31] && payload[31] != config_.component_id)) {
+        } else if (system_id_ == 0 || (payload[Set::TARGET_SYSTEM] && payload[Set::TARGET_SYSTEM] != system_id_) ||
+                   (payload[Set::TARGET_COMPONENT] && payload[Set::TARGET_COMPONENT] != config_.component_id)) {
             count(counters_.misaddressed);
         } else if (!decode_set_attitude(payload, command)) {
             count(counters_.malformed);
@@ -734,14 +743,15 @@ void Link::mavlink_frame(const Frame &frame)
     } else if (view.message_id == Mavlink_Id::ATTITUDE || view.message_id == Mavlink_Id::AUTOPILOT_STATE_FOR_GIMBAL_DEVICE) {
         mavlink_attitude(view, now_us);
     } else if (view.message_id == Mavlink_Id::COMMAND_LONG || view.message_id == Mavlink_Id::COMMAND_INT) {
-        uint8_t payload[35];
-        const size_t size = view.message_id == Mavlink_Id::COMMAND_LONG ? 33 : 35;
+        namespace Command = Mavlink_Field::Command_Int;  // the address is at the same place in both
+        uint8_t payload[Command::SIZE];
+        const size_t size = view.message_id == Mavlink_Id::COMMAND_LONG ? Mavlink_Field::Command_Long::SIZE : Command::SIZE;
         const bool whole = expand_payload(view, payload, size);
         if (whole) {
-            directly_addressed(view, payload[30], payload[31], now_us);
+            directly_addressed(view, payload[Command::TARGET_SYSTEM], payload[Command::TARGET_COMPONENT], now_us);
         }
-        for_gimbal_only = whole && system_id_ && payload[30] == system_id_ &&
-                          payload[31] == config_.component_id;
+        for_gimbal_only = whole && system_id_ && payload[Command::TARGET_SYSTEM] == system_id_ &&
+                          payload[Command::TARGET_COMPONENT] == config_.component_id;
         mavlink_command(view, now_us);
     }
     if (!for_gimbal_only) {
@@ -823,11 +833,14 @@ void Link::mavlink_attitude(const Mavlink_View &view, uint64_t now_us)
         }
         return;
     }
-    // Byte 51 and 52 address the gimbal, zero meaning everyone.
-    if (expand_payload(view, payload, sizeof(payload)) && (!payload[51] || payload[51] == system_id_) &&
-        (!payload[52] || payload[52] == config_.component_id)) {
+    namespace Field = Mavlink_Field::Autopilot_State_For_Gimbal_Device;
+    if (!expand_payload(view, payload, sizeof(payload))) {
+        return;
+    }
+    const uint8_t system = payload[Field::TARGET_SYSTEM], component = payload[Field::TARGET_COMPONENT];
+    if ((!system || system == system_id_) && (!component || component == config_.component_id)) {  // 0 is everyone
         for (uint8_t i = 0; i < 4; i++) {
-            q[i] = get_float(payload + 8 + 4 * i);
+            q[i] = get_float(payload + Field::Q + 4 * i);
         }
         vehicle_attitude(Attitude_Source::DEDICATED, q, now_us);
     }
@@ -862,14 +875,17 @@ void Link::add_horizon(Motion_Command &command) const
 void Link::mavlink_command(const Mavlink_View &view, uint64_t now_us)
 {
     const bool is_long = view.message_id == Mavlink_Id::COMMAND_LONG;
-    uint8_t payload[35];
-    if (!expand_payload(view, payload, is_long ? 33 : 35)) {
+    namespace Field = Mavlink_Field::Command_Long;  // COMMAND_INT has these fields at the same places
+    static_assert(Field::COMMAND == Mavlink_Field::Command_Int::COMMAND && Field::TARGET_SYSTEM == Mavlink_Field::Command_Int::TARGET_SYSTEM &&
+                      Field::TARGET_COMPONENT == Mavlink_Field::Command_Int::TARGET_COMPONENT, "one decoder for both");
+    uint8_t payload[Mavlink_Field::Command_Int::SIZE];
+    if (!expand_payload(view, payload, is_long ? Field::SIZE : sizeof(payload))) {
         count(counters_.malformed);
         return;
     }
-    const uint16_t command = get_u16(payload + 28);
-    const uint8_t system = payload[30];
-    const uint8_t component = payload[31];
+    const uint16_t command = get_u16(payload + Field::COMMAND);
+    const uint8_t system = payload[Field::TARGET_SYSTEM];
+    const uint8_t component = payload[Field::TARGET_COMPONENT];
     if (system_id_ == 0 || (system && system != system_id_) || (component && component != config_.component_id)) {
         return;  // for somebody else, and already on its way to the camera
     }
@@ -892,13 +908,10 @@ void Link::mavlink_command(const Mavlink_View &view, uint64_t now_us)
 
 Mav_Result Link::run_command(uint16_t command, const uint8_t *payload, uint64_t now_us)
 {
-    const float message = get_float(payload);
+    const float message = get_float(payload + Mavlink_Field::Command_Long::PARAM1);
     if (command == MAV_CMD_REQUEST_MESSAGE) {
         if (message == static_cast<float>(Mavlink_Id::GIMBAL_DEVICE_INFORMATION)) {
-            uint8_t information[DEVICE_INFORMATION_SIZE];
-            encode_information(information, config_, static_cast<uint32_t>(now_us / 1000));
-            send_mavlink(Priority::REPLY, Mavlink_Id::GIMBAL_DEVICE_INFORMATION, information,
-                         sizeof(information), now_us);
+            send_information(now_us);
             return Mav_Result::ACCEPTED;
         }
         if (message == static_cast<float>(Mavlink_Id::GIMBAL_DEVICE_ATTITUDE_STATUS)) {
@@ -911,7 +924,7 @@ Mav_Result Link::run_command(uint16_t command, const uint8_t *payload, uint64_t 
         return Mav_Result::UNSUPPORTED;
     }
     if (command == MAV_CMD_SET_MESSAGE_INTERVAL) {
-        const float interval_us = get_float(payload + 4);
+        const float interval_us = get_float(payload + Mavlink_Field::Command_Long::PARAM2);
         if (message != static_cast<float>(Mavlink_Id::GIMBAL_DEVICE_ATTITUDE_STATUS)) {
             return Mav_Result::UNSUPPORTED;
         }
@@ -930,20 +943,34 @@ Mav_Result Link::run_command(uint16_t command, const uint8_t *payload, uint64_t 
     return Mav_Result::UNSUPPORTED;
 }
 
-void Link::send_mavlink(Priority priority, uint32_t id, const uint8_t *payload, size_t size, uint64_t now_us)
+bool Link::send_mavlink(Priority priority, uint32_t id, const uint8_t *payload, size_t size, uint64_t now_us)
 {
     uint8_t packet[12 + DEVICE_INFORMATION_SIZE];
     const size_t built = build_mavlink2(packet, sizeof(packet), mavlink_sequence_, system_id_,
                                         config_.component_id, id, payload, size);
-    if (external_tx_.push(priority, packet, built, now_us)) {
+    const bool sent = external_tx_.push(priority, packet, built, now_us);
+    if (sent) {
         mavlink_sequence_++;
+    }
+    return sent;
+}
+
+void Link::send_information(uint64_t now_us)
+{
+    uint8_t information[DEVICE_INFORMATION_SIZE];
+    encode_information(information, config_, status_.mounting, static_cast<uint32_t>(now_us / 1000));
+    if (send_mavlink(Priority::REPLY, Mavlink_Id::GIMBAL_DEVICE_INFORMATION, information, sizeof(information), now_us)) {
+        told_inverted_ = status_.mounting == Mounting::INVERTED;
+        told_travel_ = true;
     }
 }
 
 void Link::send_attitude_status(Priority priority, uint64_t now_us)
 {
     uint8_t payload[ATTITUDE_STATUS_SIZE];
-    encode_attitude_status(payload, status_, static_cast<uint32_t>(status_.pose_us / 1000));
+    Status status = status_;
+    status.limited_axes |= beyond_axes_;
+    encode_attitude_status(payload, status, static_cast<uint32_t>(status_.pose_us / 1000));
     send_mavlink(priority, Mavlink_Id::GIMBAL_DEVICE_ATTITUDE_STATUS, payload, sizeof(payload), now_us);
 }
 
@@ -1010,7 +1037,7 @@ bool Link::preset_request(const uint8_t *payload, size_t size, Link_Source sourc
     if (down) {
         add_horizon(command);
     }
-    command.angle_rad[PITCH_AXIS] = down ? config_.angle_min_rad[PITCH_AXIS] : 0.0f;
+    command.angle_rad[PITCH_AXIS] = down ? config_.angle_min_rad[PITCH_AXIS] : 0.0f;  // as far as it goes, if upside down
     submit(command);
     return true;
 }
@@ -1037,6 +1064,9 @@ void Link::submit(const Motion_Command &request)
     } else {
         command.takeover = command.motion != Motion::HOLD && control_free(command.receipt_us);
     }
+    if (command.source == Link_Source::VEHICLE || control_free(command.receipt_us)) {
+        beyond_axes_ = beyond_travel(command);
+    }
     const uint8_t slot = index(command.source);
     if (has_pending_[slot] && pending_[slot].motion != Motion::KEEP_ALIVE) {
         count(counters_.superseded);
@@ -1044,6 +1074,23 @@ void Link::submit(const Motion_Command &request)
     pending_[slot] = command;
     has_pending_[slot] = true;
     count(counters_.commands);
+}
+
+// The controller goes as far as it can. A heading is not judged here: whether the yaw joint can
+// reach it depends on the vehicle, and the controller reports that itself.
+uint8_t Link::beyond_travel(const Motion_Command &command) const
+{
+    constexpr float ROUNDING_RAD = 0.00872665f;  // half a degree
+    uint8_t beyond = 0;
+    for (uint8_t i = 0; command.motion == Motion::ANGLE && i < AXES; i++) {
+        const uint8_t bit = static_cast<uint8_t>(1U << i);
+        const Travel travel = travel_of(config_, status_.mounting, i);
+        if ((command.axes & bit) && !(i == YAW_AXIS && (command.earth_axes & bit)) &&
+            (command.angle_rad[i] < travel.min_rad - ROUNDING_RAD || command.angle_rad[i] > travel.max_rad + ROUNDING_RAD)) {
+            beyond |= bit;
+        }
+    }
+    return beyond;
 }
 
 // A valid frame shows that its sender is present. It never replaces a real request.
