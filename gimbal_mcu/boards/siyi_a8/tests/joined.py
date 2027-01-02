@@ -13,7 +13,7 @@ import whole_path as path
 import bus_cases
 from machine import COMPARES, SPI
 from suite import need
-from trials import forked
+from trials import forked, more_than
 from unicorn.arm_const import UC_ARM_REG_PRIMASK
 from whole_path import ACTIVE, DISARM, FAULT, PARAM_WRITE, READY, Flight, state
 
@@ -145,7 +145,7 @@ def stop_path_at_every_instruction():
     need(not bad, f"{len(bad)} of {len(found)}: {next(iter(bad.items()), None)}")
     reached = [v for v in found.values() if v.startswith("HIT 1")]
     worst = max(float(v.split()[2]) for v in found.values())
-    need(len(reached) > 300, f"only {len(reached)} instants")
+    more_than(300, len(reached), "instants")
     return f"{len(reached)} instants, off at most {worst:.0f} us after the last byte of DISARM"
 
 
@@ -450,7 +450,8 @@ def request_before_a_stop():
     bad = {k: v for k, v in found.items() if len(v) != 2}
     need(not bad, f"{len(bad)} of {len(found)}: {next(iter(bad.items()), None)}")
     old, new = (sum(v[0] == "1" and v[1] == n for v in found.values()) for n in "01")
-    need(old > 100 and new > 30, f"{old} before, {new} after the stop")
+    more_than(100, old, "requests before the stop")
+    more_than(30, new, "requests after the stop")
 
     # Flight rules: no request ends it, also one that the DISARM overtakes or that is still in the buffer.
     m = flying()

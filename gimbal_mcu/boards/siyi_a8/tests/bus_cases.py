@@ -7,6 +7,7 @@ import subprocess
 from unicorn import UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_MEM_WRITE
 from unicorn.arm_const import UC_ARM_REG_PRIMASK, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_SP
 
+import trials
 from machine import ARM, COMPARES, SPI, TICK
 
 S = None  # the running suite, set by it
@@ -150,7 +151,7 @@ def damaged_frames():
 def strike_everywhere(m, places, ready, action, after):
     """Run action once at each place when ready holds, then check."""
     reached = 0
-    for place in places:
+    for place in trials.share(places):
         done = []
 
         def strike(x):
@@ -184,7 +185,7 @@ def tick_preempts():
             need(not m.violations and not m.wrong, f"transfer {device}, {place:#x}: {m.violations[:2]}, {m.wrong} wrong counts")
         total += strike_everywhere(m, places, lambda x: x.stack and x.stack[-1][0] == SPI and
                                    x.uc.mem_read(x.names["active"], 1)[0] == device, now, after)
-    need(total > 300, f"only {total} instants")
+    trials.more_than(300, total, "instants")
     return f"{total} instants"
 
 
@@ -260,7 +261,8 @@ def off_wins():
             release()
         return strike_everywhere(m, places, lambda x: x.stack and x.stack[-1][0] == SPI, lost, after)
     counts = sweep(False), sweep(True)
-    need(min(counts) > 60, f"only {counts} instants")
+    trials.more_than(60, counts[0], "instants while driving")
+    trials.more_than(60, counts[1], "instants while starting")
     need(longest[0] < 250, f"{longest[0]} instructions from the tick to the first phase off")
     return f"{counts} instants, off begins at most {longest[0]} instructions after the tick is due"
 
