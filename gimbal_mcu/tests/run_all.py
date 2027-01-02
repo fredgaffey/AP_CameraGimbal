@@ -4,6 +4,7 @@
     run_all.py --list                          the cases and their expected seconds, as JSON
     run_all.py --shard 2/8 --results two.json  one of eight shards
     run_all.py --case port/stalls              one case with all its parts, can be repeated
+    run_all.py --quick                         a few fast cases, for each push
     run_all.py --merge *.json                  one verdict for all shards
     run_all.py --build                         only build the images, for --case and --shard later
     run_all.py --update-cases [RESULTS ...]    rewrite cases.json after a case was added or timed
@@ -67,6 +68,10 @@ COMMANDS = {
 }
 # Long cases, and into how many parts they go. See trials.py. The parts are cases of their own, "port/off-wins@2of8".
 PARTS = {}
+# For each push: under two minutes with the builds, on four cores and without the stock image.
+QUICK = ("host/simulation", "host/profiles", "host/links-review", "host/review-findings", "updater/simulation",
+         "port/stalls", "port/stack-margin", "port/injected-faults", "port/early-crash-startup", "port/early-hang-startup",
+         "port/image-contract", "port/host-logic", "port/motor-one-writer", "port/not-no-crash-limit")
 
 
 def stock_image():
@@ -433,6 +438,7 @@ def main():
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--shard", metavar="I/N")
     parser.add_argument("--case", action="append", metavar="NAME")
+    parser.add_argument("--quick", action="store_true", help="only the cases for each push")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
     parser.add_argument("--results", type=Path, metavar="FILE")
     parser.add_argument("--merge", nargs="+", metavar="FILE")
@@ -447,6 +453,8 @@ def main():
     if missing("unicorn") is None and not (options.list or options.merge or options.case):
         if set(cases) != {*COMMANDS, *real_names()}:    # a new case must not be left out in silence
             sys.exit("cases.json does not match the suites. Run run_all.py --update-cases")
+    if options.quick:
+        options.case = [*(options.case or ()), *QUICK]
     if options.case:
         unknown = [w for w in options.case if not any(w in (n, n.split("@")[0]) for n in cases)]
         if unknown:
