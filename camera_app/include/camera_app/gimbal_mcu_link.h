@@ -20,10 +20,11 @@ public:
     // All zero until the MCU has sent it. Meaningful while fresh().
     const apcam_gmcu_health_report &health() const { return health_; }
 
-    // As in the MCU's own MAVLink heartbeat: a fault, or a horizon that may be off.
+    // As in the MCU's own MAVLink heartbeat: a fault, or a horizon that may be off. Silence is no recovery,
+    // and a gimbal that has gone silent is not well either. update() forgets one that has become stock.
     bool critical(uint64_t now) const
     {
-        return fresh(now) && (status_.state == APCAM_GMCU_FAULT || (health_.flags & APCAM_GMCU_HORIZON_DEGRADED));
+        return known_ && (!fresh(now) || status_.state == APCAM_GMCU_FAULT || (health_.flags & APCAM_GMCU_HORIZON_DEGRADED));
     }
 
     // Motors off until the power is switched off and on.

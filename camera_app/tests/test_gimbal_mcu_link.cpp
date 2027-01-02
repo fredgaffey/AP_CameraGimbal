@@ -273,13 +273,13 @@ static void test_health()
     link.update(m.now, true, send, &out, nullptr, nullptr);
     assert(out.count == 2 && out.payload[0] == 10);
     assert(link.health().link_health[APCAM_GMCU_LINK_ADC] == APCAM_GMCU_HEALTH_FAILED && link.health().uncalibrated == 5);
-    // For the gimbal's heartbeat: only while it is known and fresh.
-    assert(link.critical(m.now) && !link.critical(m.now + 60000));
+    // For the gimbal's heartbeat. It does not seem to recover by going silent.
+    assert(link.critical(m.now) && link.critical(m.now + 60000) && !ca_gimbal_mcu_link().critical(m.now));
     p[6] = 0;
     link.receive(APCAM_GMCU_HEALTH, p, sizeof(p), m.now);
     assert(!link.critical(m.now));
     status(m, APCAM_GMCU_FAULT);
-    assert(link.critical(m.now));
+    assert(link.critical(m.now) && link.critical(m.now + APCAM_GMCU_FRESH_MS + 1));
     // Motors off until the power is cycled: no web motion, and its own reason.
     status(m, APCAM_GMCU_READY);
     p[6] = APCAM_GMCU_MOTORS_LATCHED;
