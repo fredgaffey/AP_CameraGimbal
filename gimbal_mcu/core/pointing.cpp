@@ -282,11 +282,12 @@ void Pointing::step(const Pointing_Input &input, const Command *command, Output 
     held_.command_result = Command_Result::NONE;
     // Half a millisecond from the estimator, to spread the work over the ticks.
     const bool supervised = tick_ % ticks_per_ms_ == ticks_per_ms_ / 2U;
-    if (supervised) {
-        supervise(input.time_us, held_);
-    } else if (tick_ % ticks_per_ms_ == ticks_per_ms_ / 2U - 1U) {
+    if (tick_ % ticks_per_ms_ == (ticks_per_ms_ > 1 ? ticks_per_ms_ / 2U - 1U : 0U)) {
         measure(input.time_us);
         report(held_);
+    }
+    if (supervised) {
+        supervise(input.time_us, held_);
     }
     // Do not wait for the controller's next turn to stop.
     const bool inhibit = stabilised_.faults || drive_fault_axes_ || uncalibrated_axes_ ||

@@ -267,7 +267,8 @@ void Stabiliser::step(const Stabiliser_Input &input, Stabiliser_Output &output)
         if (tick_ % ticks_from_ms(1000) == 0) {
             vehicle_.end_second();
         }
-    } else if (tick_ % ticks_per_ms_ == ticks_per_ms_ - 1U) {
+    }
+    if (tick_ % ticks_per_ms_ == ticks_per_ms_ - 1U) {
         // Away from the estimator and the controller. The attitude is this millisecond's.
         faults_ |= supervise(input);
     }
