@@ -44,8 +44,7 @@ import a8_update as up  # noqa: E402
 import motor_test_cases  # noqa: E402
 
 motor_test_cases.us = sys.modules[__name__]
-VENDOR = Path(os.environ.get("A8_VENDOR_0412", Path.home() /
-                             "gimble/firmware/vendor/gimbal-v0.4.12-svn10733.bin"))
+VENDOR = Path(os.environ.get("A8_VENDOR_0412", "/A8_VENDOR_0412-not-set"))
 VENDOR_MAIN, STOCK_049_MAIN = 0x08028D84, 0x080290DC
 os.environ["A8_MCU_IMAGE_0412"] = str(VENDOR)
 suite.BUILD = suite.ROOT / "build/siyi_a8_usb"

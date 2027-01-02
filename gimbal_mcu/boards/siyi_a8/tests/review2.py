@@ -1,6 +1,6 @@
 """Adversarial cases: arming, saving, erasing and stopping at the worst moment.
 
-    ~/gimble/.venv/bin/python -B gimbal_mcu/boards/siyi_a8/tests/review2.py [name ...]
+    python3 -B gimbal_mcu/boards/siyi_a8/tests/review2.py [name ...]
 
 Each case states what the image should do. A failing case reproduces a defect. Exits non-zero
 if any case fails or nothing ran.

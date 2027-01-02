@@ -29,9 +29,9 @@ Seen on that gimbal on 2 January 2027:
 | [boards/siyi_a8/](boards/siyi_a8/README.md) | The A8 port: drivers, motor output, boot guard, USB, settings. Start with its README |
 | [boards/](boards) | Also synthetic boards for simulation |
 | [tools/](tools) | Installer, status reader and package builder for the A8 |
-| [sim/](sim) | Mechanical models, Renode platform |
+| [sim/](sim) | Mechanical models |
 | [tests/](tests), [review/](review) | Host tests. Tests that need the A8 image are in `boards/siyi_a8/tests` |
-| [docs/](docs) | [Sensor test from RAM](docs/ram-probe.md), which comes first, [writing flash by ST-Link and restoring SIYI's firmware](docs/swd-restore.md), simulation only, [installing](docs/install.md), [first bench test](docs/first-bench-test.md), [USB findings](docs/usb-feasibility.md) |
+| [docs/](docs) | [Sensor test from RAM](docs/ram-probe.md), which comes first, [writing flash by ST-Link and restoring SIYI's firmware](docs/swd-restore.md), simulation only, [installing](docs/install.md), [first bench test](docs/first-bench-test.md) |
 
 The design is in the [specification](../docs/gimbal-mcu.md). Motor settings and limits come from the stock
 firmware. The [board README](boards/siyi_a8/README.md#where-the-limits-and-gains-come-from) says which do not.
@@ -47,7 +47,7 @@ Run from the repository root, with `make -f tools/dev.mk TARGET`. Tests and imag
 | `gimbal-mcu-profiles-test` | Board profiles, memory and resource limits | |
 | `gimbal-mcu-closed-loop-test` | Controller with simulated mechanics | |
 | `gimbal-mcu-plant-test` | The simulated gimbal against formulas, energy and momentum | MuJoCo |
-| `gimbal-mcu-stabiliser-test` | Estimator and stabiliser on simulated gimbals with sensor and motor faults | MuJoCo, stock evidence for the comparison |
+| `gimbal-mcu-stabiliser-test` | Estimator and stabiliser on simulated gimbals with sensor and motor faults | MuJoCo |
 | `gimbal-mcu-protocol-test` | Links against reference encoders, and fuzzing | |
 | `gimbal-mcu-review-test`, `gimbal-mcu-links-review-test` | Defects that reviews found | |
 | `gimbal-mcu-port` | Builds the A8 image, motors locked | |
@@ -57,7 +57,6 @@ Run from the repository root, with `make -f tools/dev.mk TARGET`. Tests and imag
 | `gimbal-mcu-usbdev-test` | USB and the boot guard with the original loader | Unicorn, stock image |
 | `gimbal-mcu-ui-test` | The USB control page, its server and who is refused | Unicorn, stock image, MuJoCo, Playwright |
 | `gimbal-mcu-updater-test`, `gimbal-mcu-install-test` | The installer, with cable pulls and power cuts | Unicorn, stock image |
-| `gimbal-mcu-renode-test`, `gimbal-mcu-renode-plant-test` | The controller on an emulated Cortex-M | Renode |
 
 `gimbal_mcu/tests/run_all.py` runs all of these, in parallel or as independent shards:
 
@@ -67,7 +66,9 @@ python3 gimbal_mcu/tests/run_all.py --shard 1/8 --jobs 4 --results shard1.json
 python3 gimbal_mcu/tests/run_all.py --merge shard*.json
 ```
 
-`--quick` runs a few fast cases in under a minute. GitHub runs them for each push, and all shards for pull requests.
+`--ci` is the short set that GitHub runs for each change, in some ten minutes: each rule once, without SIYI's image. Everything
+takes a day of processor time, mostly broken versions that a test must notice and trials of every moment of a fault. Start
+it by hand (`everything` in the workflow) after a change to the tests or the protections.
 A long case has parts, such as `port/off-wins@2of8`. `--merge` fails unless the parts made every trial once.
 A case that this machine cannot run is reported as skipped, with the reason. After adding a case, run it with
 `--update-cases`.
@@ -75,10 +76,9 @@ A case that this machine cannot run is reported as skipped, with the reason. Aft
 * MuJoCo 4.2.0, in the git-ignored `build/`: `python3 -m venv build/mujoco && build/mujoco/bin/pip install -r gimbal_mcu/sim/requirements.txt`.
   Set `GIMBAL_MUJOCO` if it is elsewhere. Without it, what needs it is reported as `skipped` with exit status 2. That is not a pass.
 * Unicorn: `pip install unicorn==2.1.4`, and set `GIMBAL_MCU_PYTHON` to that Python.
-* Stock image: `firmware/share/SIYI-A8-mini-V3-N32G4FR-full-512KiB.bin` of
-  [gimble-rev](https://github.com/fredgaffey/gimble-rev). Set `A8_MCU_IMAGE` to its path.
-* Stock evidence: `firmware/evidence` of the same repository. Set `GIMBAL_A8_EVIDENCE` to its path, and
-  `GIMBAL_REPLAY_PYTHON` to the Python with Unicorn.
+* Stock image: SIYI's firmware is copyrighted and not in this repository. Set `A8_MCU_IMAGE` to the 512 KiB flash content
+  that you read from your own gimbal by ST-Link, and `A8_VENDOR_0412` to the gimbal image of SIYI's update 0.4.12. Without
+  them the tests that need them are skipped.
 * `A8_JOBS` sets the number of parallel cases. The A8 suites take more than 20 minutes. Single cases run by name:
   `$GIMBAL_MCU_PYTHON -B gimbal_mcu/boards/siyi_a8/tests/suite.py off-wins`.
 * `python3 -B -m gimbal_mcu.tests.mutate [FILE ...] --per-file 50 --shard 1/20 --json OUT` breaks the C++ source in one
@@ -113,8 +113,7 @@ python3 gimbal_mcu/tools/a8_ui.py status         # also watch and record: the sa
 * The sensor test that runs from RAM gets no answer from any sensor on the real board, though the installed image does.
 * If the motion sensor resets in flight, the motors go off.
 * Mounted upside down and controlled over SIYI's protocol, ArduPilot publishes a wrong camera direction. Use MAVLink there.
-* All parameters of the simulated gimbal are invented. Comparisons with stock were made before its physics was corrected,
-  and need to be repeated.
+* All parameters of the simulated gimbal are invented.
 * The encoder-aided attitude estimator, an algorithm by Pieter van Goor, is included but not connected to the motor control.
 * The last full test run was on an earlier state, `447dd39`: 844 of 860 cases passed. The faults it found are fixed, and the
   cases near later changes were run again, but not the whole set.

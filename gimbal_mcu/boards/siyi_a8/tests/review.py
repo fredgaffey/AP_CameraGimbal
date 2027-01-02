@@ -1,6 +1,6 @@
 """Adversarial cases from an independent review of the A8 port. Run with the suite's Python:
 
-    ~/gimble/.venv/bin/python -B gimbal_mcu/boards/siyi_a8/tests/review.py [name ...]
+    python3 -B gimbal_mcu/boards/siyi_a8/tests/review.py [name ...]
 
 Each case states what the port promises. A failing case is a reproducer for a defect.
 """

@@ -88,7 +88,7 @@ def plant(evidence):
             found = evidence.collect(run.result().stdout, mode)
             evidence.check("PLANT-BUILD", f"{mode}/{case} exit status with checks", run.result().returncode == 0 and found > 0, 0,
                            run.result().returncode)
-    # The one-axis model for Renode and the closed-loop tests, which do without MuJoCo.
+    # The one-axis model for the closed-loop tests, which do without MuJoCo.
     path = [tuple(map(float, line.split())) for line in evidence.run([jobs["optimized"].result(), "joint"]).stdout.splitlines()]
     for label, inertia, expected in (("agrees", 2e-4, True), ("with 5 % more inertia disagrees", 2.1e-4, False)):
         small, worst = Joint(inertia, damping=4e-4, high=0.1), 0.0

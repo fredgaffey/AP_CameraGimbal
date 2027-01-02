@@ -693,14 +693,6 @@ build/c13/c13-overlay: tools/c13_overlay.c | c13-toolchain-check
 	@mkdir -p $(@D)
 	$(C13_UCLIBC_PREFIX)gcc -std=gnu11 -Os -Wall -Wextra -Werror -s -o $@ $< -ldl
 
-# Synthetic Cortex-M4 only. No device access.
-.PHONY: gimbal-mcu-renode-test gimbal-mcu-renode-plant-test
-gimbal-mcu-renode-test:
-	python3 -B gimbal_mcu/sim/renode/run.py 6
-
-gimbal-mcu-renode-plant-test:
-	python3 -B gimbal_mcu/sim/renode/run.py 7
-
 # Standalone, host-only controller tests. Never linked into a camera release.
 .PHONY: gimbal-mcu-test
 gimbal-mcu-test: build/gimbal_mcu/axis_pid.so build/gimbal_mcu/controller_sim_a8.so
@@ -709,7 +701,7 @@ gimbal-mcu-test: build/gimbal_mcu/axis_pid.so build/gimbal_mcu/controller_sim_a8
 # SIYI A8 Mini board port, run offline against the captured factory firmware (A8_DUMP).
 # Needs Unicorn 2 in GIMBAL_MCU_PYTHON and the Arm GCC 10 toolchain. Independent cases run
 # in parallel. CASE="motor stalls" selects by substring.
-GIMBAL_MCU_PYTHON ?= $(HOME)/gimble/.venv/bin/python
+GIMBAL_MCU_PYTHON ?= python3
 .PHONY: gimbal-mcu-port gimbal-mcu-port-test gimbal-mcu-port-bench-motors
 gimbal-mcu-port:
 	$(MAKE) -f gimbal_mcu/boards/siyi_a8/build.mk OUT=build/siyi_a8/locked
@@ -729,12 +721,6 @@ gimbal-mcu-port-test:
 gimbal-mcu-port-review-test:
 	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/review2.py
 	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/joined.py
-
-# The same images under the contract that the evidence repository derives from stock's motor code.
-# A8_MOTOR_CONTRACT names its folder. Exits 2 if it is not there.
-.PHONY: gimbal-mcu-port-contract-test
-gimbal-mcu-port-contract-test:
-	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/boards/siyi_a8/tests/stock_contract.py
 
 # USB port of the A8 image against the original loader and stock application. Also needs the
 # vendor's 0.4.12 image (A8_VENDOR_0412). Exits 2 if anything could not be run.
@@ -807,45 +793,14 @@ gimbal-mcu-plant-test:
 gimbal-mcu-stabiliser-test:
 	python3 -B -m gimbal_mcu.tests.run_stabiliser
 
-# Simulation-only USB/MCU update study (task 9). The unit tests exercise the
-# recovered loader protocol, full image validation and disconnect recovery
-# against an in-process loader model; there is no serial or USB transport.
-.PHONY: gimbal-mcu-usb-test
-gimbal-mcu-usb-test:
-	cd gimbal_mcu/tools && python3 -B -m unittest -v test_mcu_update_sim
-
-# Release gate. A stock A8 USB install stays BLOCKED until a real transport,
-# the MCU post-commit recovery route and the camera-over-USB route are proven
-# on hardware (see gimbal_mcu/docs/usb-feasibility.md). This target always
-# reports "blocked" and exits nonzero while either route is unproven, so it
-# cannot be mistaken for a passing release check. The simulation tests above
-# still run and must pass first.
-.PHONY: gimbal-mcu-usb-capability-test
-gimbal-mcu-usb-capability-test: gimbal-mcu-usb-test
-	@echo "gimbal-mcu-usb-capability-test: BLOCKED"
-	@echo "  MCU loader protocol and image validation: simulated (pass)"
-	@echo "  real serial/USB transport: MISSING (NullTransport only)"
-	@echo "  MCU recovery after a committed app fails to start: UNPROVEN"
-	@echo "  camera image over USB: relay inference, not demonstrated"
-	@echo "  -> release blocked; see gimbal_mcu/docs/usb-feasibility.md"
-	@exit 1
-
-# microSD install study (task 9). Runs the original loader and stock application in Unicorn 2.
-# A8_MCU_IMAGE names the captured 512 KiB controller image, which is not in this repository.
-# Always exits nonzero while anything in gimbal_mcu/tests/sd_gate.py is unproven.
-GIMBAL_MCU_PYTHON ?= python3
-.PHONY: gimbal-mcu-sd-test
-gimbal-mcu-sd-test:
-	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/tests/sd_gate.py
-
-# A8 USB install tool, against the original loader and stock applications in Unicorn 2.
-# Exits nonzero while anything in gimbal_mcu/tests/updater_gate.py was not run.
 # The USB page, without hardware. The second needs Playwright.
 .PHONY: gimbal-mcu-ui-test
 gimbal-mcu-ui-test:
 	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/tools/test_a8_ui.py
 	GIMBAL_MCU_PYTHON=$(GIMBAL_MCU_PYTHON) python3 -B gimbal_mcu/tools/test_a8_ui_page.py
 
+# A8 USB install tool, against the original loader and stock applications in Unicorn 2.
+# Exits nonzero while anything in gimbal_mcu/tests/updater_gate.py was not run.
 .PHONY: gimbal-mcu-updater-test
 gimbal-mcu-updater-test:
 	$(GIMBAL_MCU_PYTHON) -B gimbal_mcu/tests/updater_gate.py

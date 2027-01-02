@@ -68,8 +68,12 @@ public:
         while (count_) {
             slot &item = at(0);
             // Keep the driver's own queue short, as nothing overtakes that: 512 bytes take 22 ms.
+#ifdef TIOCOUTQ    // Cygwin's simulator has none
             int waiting = 0;
             if (urgent_first && !item.sent && item.type < STOP && ioctl(fd, TIOCOUTQ, &waiting) == 0 && waiting > 512) return 0;
+#else
+            (void)urgent_first;
+#endif
             const ssize_t written = write(fd, item.data + item.sent, item.length - item.sent);
             if (written < 0 && errno == EINTR) continue;
             if (written < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {

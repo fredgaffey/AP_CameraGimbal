@@ -25,15 +25,14 @@ It has only run offline, in an emulator. **Do not flash it yet**: see the last s
 make -f tools/dev.mk gimbal-mcu-port        # build/siyi_a8/locked/app.bin
 make -f tools/dev.mk gimbal-mcu-port-test   # all offline tests, in parallel; a blocked test is not a pass
 make -f tools/dev.mk gimbal-mcu-port-review-test    # faults, races and stops with motors driven
-make -f tools/dev.mk gimbal-mcu-port-contract-test  # motor outputs under rules taken from stock's code
 make -f tools/dev.mk gimbal-mcu-port-bench-motors  # bench only, build/siyi_a8/bench-motors
 make -f tools/dev.mk gimbal-mcu-usbdev-test # USB, against the original loader and stock applications
 make -f tools/dev.mk gimbal-mcu-bench-package # the motors-locked package, in build/a8-mcu-bench
 make -f tools/dev.mk gimbal-mcu-bench-test  # that package, with the owner's tools
 ```
 
-Register values cite fact IDs such as `[heater.output]` from the evidence files
-`claude-board/board.json` and `claude-motor/motor.json` in the gimble repository.
+Names in brackets, such as `[heater.output]`, mark facts about the board. They were found by disassembling the
+stock firmware and running it in an emulator, and are in the developers' notes.
 
 ## Builds
 

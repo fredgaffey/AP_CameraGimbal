@@ -1,7 +1,7 @@
 """The gaps that the second review named: USB traffic during control and saves, interrupts at every
 instruction of the stop path, and stops that begin with the controller really driving the motors.
 
-    ~/gimble/.venv/bin/python -B gimbal_mcu/boards/siyi_a8/tests/joined.py [name ...]
+    python3 -B gimbal_mcu/boards/siyi_a8/tests/joined.py [name ...]
 """
 import os
 import struct

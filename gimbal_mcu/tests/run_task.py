@@ -95,7 +95,7 @@ def core(evidence):
 
     for name, file, old, new in MUTATIONS:
         copy = evidence.directory / "mutants" / name
-        shutil.copytree(MCU, copy, ignore=shutil.ignore_patterns("__pycache__", "renode"), dirs_exist_ok=True)
+        shutil.copytree(MCU, copy, ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
         target = copy / "core" / file
         text = target.read_text()
         if text.count(old) != 1:

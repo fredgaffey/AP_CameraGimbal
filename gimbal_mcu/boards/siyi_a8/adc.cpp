@@ -11,7 +11,7 @@ struct Channel {
     uint32_t channel;
 };
 
-// Stock reading order [current_adc], then the supply on ADC2 channel 13 (gpt-motor).
+// Stock reading order [current_adc], then the supply on ADC2 channel 13.
 constexpr Channel CHANNELS[CURRENT_COUNT + 1] = {
     {ADC1, 6}, {ADC1, 7}, {ADC1, 8}, {ADC1, 9}, {ADC1, 1},
     {ADC2, 1}, {ADC2, 2}, {ADC1, 3}, {ADC2, 4}, {ADC2, 13},

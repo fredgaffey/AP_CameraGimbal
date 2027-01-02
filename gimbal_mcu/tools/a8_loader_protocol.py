@@ -5,28 +5,18 @@ SIMULATION ONLY. This module contains NO serial or USB transport. The only
 transport here is NullTransport, which refuses to send and says so. Nothing in
 this file can touch a real device.
 
-Everything below is reconstructed from offline evidence, not from a datasheet:
-
-  * recovered loader 0.2.1 in firmware/recovered-c/bootloader.c
-      - frame parser        FUN_080026bc   (0x080026bc)
-      - begin  (cmd 0x20)   FUN_08002d14   (0x08002d14)
-      - data   (cmd 0x23)   FUN_08002b8a   (0x08002b8a)
-      - finish (cmd 0x26)   FUN_08002c2c   (0x08002c2c)
-      - commit ready word   0x55aa55aa written by finish on success
-  * the loader update descriptor recovered from RAM
-      (gimble-evidence .../claude-board/links.py): max window 0x7a000,
-      device 0x2e, link address 0x08003800, marker offset 0x200.
-  * firmware/renode/transfer.c, which drives the same three handlers.
+The format and the decisions were found by disassembling the loader 0.2.1 and running
+it in an emulator. There is no datasheet for them. No code of it is used here.
 
 The model reproduces the handlers' *decisions* (accept / reject and the status
 byte), which is what a host updater must agree with. It is not a cycle model of
-the MCU; use firmware/renode (Renode) for that.
+the MCU.
 """
 
 from __future__ import annotations
 from dataclasses import dataclass, field
 
-# --- constants from the recovered loader ----------------------------------
+# --- constants of the factory loader ---------------------------------------
 DEVICE_GIMBAL_MCU = 0x2E        # loader only answers frames addressed here
 HOST = 0xD0                     # loader requires this source marker
 FLAG_F0 = 0xF0                  # byte at frame index 9 ("checksum select")
@@ -82,7 +72,7 @@ class NullTransport:
     def send(self, _frame: bytes) -> bytes:
         raise NoTransport(
             "NullTransport cannot talk to a device. This tool is simulation "
-            "only; drive LoaderModel in-process or the Renode fixture instead."
+            "only; drive LoaderModel in-process instead."
         )
 
 
@@ -91,7 +81,7 @@ def build_frame(cmd: int, payload: bytes = b"", *, device: int = DEVICE_GIMBAL_M
                 src: int = HOST) -> bytes:
     """Encode one host->loader frame.
 
-    Layout (recovered FUN_080026bc): AA 00 02 <len> 55 00 00 <src> <device>
+    Layout (0x080026bc in the loader): AA 00 02 <len> 55 00 00 <src> <device>
     F0 <cmd> <payload...> 66, where <len> counts payload bytes after <cmd>.
     """
     if not 0 <= len(payload) <= 0xFF:

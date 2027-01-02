@@ -34,8 +34,7 @@ from machine import APP, ARM, COMPARES, FF, FLASH, MARKS, PHASES, READY, RETAINE
 ROOT = Path(__file__).resolve().parents[4]
 SOURCE = ROOT / "gimbal_mcu"
 BUILD = ROOT / "build/siyi_a8"
-DUMP = Path(os.environ.get("A8_DUMP", Path.home() /
-                           "gimble/firmware/share/SIYI-A8-mini-V3-N32G4FR-full-512KiB.bin"))
+DUMP = Path(os.environ.get("A8_DUMP", "/A8_DUMP-not-set"))
 COLD, WARM, HEALTHY = 0xA5C3965A, 0x5A3CA569, 0x3C5A69C3
 COOKIE, FAULTED = 0x6B1D0C3E, 0x0FA17ED5
 ENDING, STATUS, FAULT_COUNT, FAULT = (RETAINED + n for n in (8, 12, 24, 28))
@@ -190,7 +189,7 @@ def early_crash(place, how):
 
 def install(m, app):
     """Put an image in place and let the real loader code commit it. The transfer itself
-    is covered by the Renode suite of the evidence repository."""
+    is covered by usb_suite.py."""
     need(m.boot(loader=True) == "loader", "not in the loader")
     m.uc.mem_write(APP, app)
     context = m.call(0x08002474)
@@ -1596,7 +1595,7 @@ def motor_trips():
         ("demand expired", trip(128, lambda x: None, None, 1.1))])
 
 
-LIMITS = Path(os.environ.get("A8_LIMITS", Path.home() / "gimble-re-control/firmware/evidence/motor-hardware/limits.json"))
+LIMITS = Path(os.environ.get("A8_LIMITS", "/A8_LIMITS-not-set"))
 
 
 def stock_limits():

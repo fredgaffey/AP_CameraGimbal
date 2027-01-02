@@ -5,7 +5,7 @@
     run_all.py --shard 2/8 --results two.json  one of eight shards
     run_all.py --suite stabiliser              all cases of one suite
     run_all.py --case port/stalls              one case with all its parts, can be repeated
-    run_all.py --quick                         a few fast cases, for each push
+    run_all.py --ci                            the short set for pull requests
     run_all.py --merge *.json                  one verdict for all shards
     run_all.py --build                         only build the images, for --case and --shard later
     run_all.py --update-cases [RESULTS ...]    rewrite cases.json after a case was added or timed
@@ -69,14 +69,10 @@ COMMANDS = {
     "host/flash-writer": (MAKE + "gimbal-mcu-flash-writer-test", ("arm", "unicorn")),
     **{f"host/swd-flash-{part}": (f"{MAKE}gimbal-mcu-swd-flash-test SWD_FLASH_PARTS={part}", ("arm", "unicorn", "stock")) for part in ("refusals", "work")},
     **{f"host/swd-flash-cuts-{i}": (f"{MAKE}gimbal-mcu-swd-flash-test SWD_FLASH_PARTS=cuts SWD_FLASH_CUTS={i}of8", ("arm", "unicorn", "stock")) for i in range(1, 9)},
-    "updater/simulation": (MAKE + "gimbal-mcu-usb-test", ()),
     "host/usb-page": ("$GIMBAL_MCU_PYTHON -B gimbal_mcu/tools/test_a8_ui.py", ("unicorn", "stock")),
-    "updater/sd": (MAKE + "gimbal-mcu-sd-test", ("unicorn", "stock")),
     **{f"updater/updater-{i}": (f"UPDATER_PART={i}of5 {MAKE}gimbal-mcu-updater-test", ("unicorn", "stock")) for i in range(1, 6)},
     **{f"updater/install-{i}": (f"{MAKE}gimbal-mcu-bench-package && INSTALL_PART={i}of13 {MAKE}gimbal-mcu-install-test",
                                 ("arm", "unicorn", "stock")) for i in range(1, 14)},
-    "renode/controller": (MAKE + "gimbal-mcu-renode-test", ("arm", "renode")),
-    "renode/plant": (MAKE + "gimbal-mcu-renode-plant-test", ("arm", "renode")),
     "web/camera-link": ("make -C camera_app gimbal-mcu-link-test", ()),
     "web/usb-page": ("python3 -B gimbal_mcu/tools/test_a8_ui_page.py", ("web", "arm", "unicorn", "stock", "mujoco")),
     "web/page": (MAKE + "gimbal-mcu-web-test", ("web",)),
@@ -102,10 +98,15 @@ PARTS = {"port/off-wins": 16, "port/not-early-stop-lost": 12, "port/not-late-fir
     "joined/not-forgotten-by-reset": 6, "joined/not-random-words-latch": 6}
 # Jobs of hours, which are no part of a run. They run alone, before a release.
 SEPARATE = {"bench/power-ups": "1,000 power-ups, about 7 CPU hours: boards/siyi_a8/tests/bench_suite.py --power-ups"}
-# For each push: under two minutes with the builds, on four cores and without the stock image.
-QUICK = ("host/simulation", "host/profiles", "host/links-review", "host/review-findings", "updater/simulation",
-         "port/stalls", "port/stack-margin", "port/injected-faults", "port/early-crash-startup", "port/early-hang-startup",
-         "port/image-contract", "port/host-logic", "port/motor-one-writer", "port/not-no-crash-limit")
+# For pull requests: what needs no file of SIYI's. The broken versions show that the tests notice a fault, and long
+# cases try every trial. Both are for a run by hand after the tests or the protections change, not for each change.
+CI_LONGEST = 60    # expected seconds of a case
+
+
+def for_ci(name, seconds):
+    suite_name, case = name.split("/", 1)
+    return (suite_name != "bench" and not case.startswith(("not-", "mutant-")) and "stock" not in COMMANDS.get(name, ("", ()))[1]
+            and seconds <= CI_LONGEST and ("@" not in case or "@1of" in case))
 
 
 def stock_image():
@@ -118,9 +119,6 @@ def missing(need):
         return None if shutil.which(ARM + "g++") else f"no Arm compiler at {ARM}g++ (A8_ARM)"
     if need == "stock":
         return None if stock_image().is_file() else "no stock image (A8_MCU_IMAGE)"
-    if need == "renode":
-        cached = Path.home() / ".cache/ardupilot/renode/selected.json"    # run.py looks there as well
-        return None if shutil.which("renode") or os.environ.get("RENODE") or cached.is_file() else "no Renode"
     if need == "mujoco":
         try:
             return mujoco_build.flags() and None
@@ -343,7 +341,7 @@ def run_case(name, seconds, builds):
 
 
 def run_all(chosen, builds, jobs, results_file, sources):
-    lacks = {n: missing(n) for n in ("arm", "mujoco", "unicorn", "stock", "renode", "web")}
+    lacks = {n: missing(n) for n in ("arm", "mujoco", "unicorn", "stock", "web")}
     results, ready = [], []
 
     def report(result):
@@ -502,7 +500,7 @@ def main():
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--shard", metavar="I/N")
     parser.add_argument("--case", action="append", metavar="NAME")
-    parser.add_argument("--quick", action="store_true", help="only the cases for each push")
+    parser.add_argument("--ci", action="store_true", help="only the short set for pull requests")
     parser.add_argument("--suite", action="append", default=[], metavar="NAME")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
     parser.add_argument("--results", type=Path, metavar="FILE")
@@ -518,8 +516,8 @@ def main():
     if missing("unicorn") is None and not (options.list or options.merge or options.case):
         if set(cases) != {*COMMANDS, *real_names()}:    # a new case must not be left out in silence
             sys.exit("cases.json does not match the suites. Run run_all.py --update-cases")
-    if options.quick:
-        options.case = [*(options.case or ()), *QUICK]
+    if options.ci:
+        options.case = [*(options.case or ()), *(n for n in cases if for_ci(n, cases[n]))]
     if options.suite:
         options.case = [*(options.case or ()), *(n for n in cases if n.split("/")[0] in options.suite)]
         if not options.case:
@@ -528,7 +526,8 @@ def main():
         unknown = [w for w in options.case if not any(w in (n, n.split("@")[0]) for n in cases)]
         if unknown:
             sys.exit(f"no such case: {' '.join(unknown)}")
-        cases = {n: s for n, s in cases.items() if n in options.case or n.split("@")[0] in options.case}
+        wanted = set(options.case)
+        cases = {n: s for n, s in cases.items() if n in wanted or n.split("@")[0] in wanted}
     if options.shard:
         cases = shard(cases, options.shard)
     if options.list:

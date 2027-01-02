@@ -359,7 +359,7 @@ def judge(mutant, suite, builder, limits):
 
 
 def copy_tree(target):
-    ignore = shutil.ignore_patterns("__pycache__", "renode")
+    ignore = shutil.ignore_patterns("__pycache__")
     shutil.copytree(ROOT / "gimbal_mcu", target / "gimbal_mcu", ignore=ignore)
     for folder in ("include", "sitl", "camera_app/include"):
         shutil.copytree(ROOT / folder, target / folder, ignore=shutil.ignore_patterns("__pycache__"))

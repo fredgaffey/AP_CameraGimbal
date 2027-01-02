@@ -1,8 +1,6 @@
-// N32G4FR registers used by this port. Offsets and values come from the stock firmware,
-// not from a compatible part. Names in [brackets] are fact IDs in the evidence files
-// claude-board/board.json and claude-motor/motor.json. [log] is the register write log
-// printed by claude-board/emu.py. [loader] is the factory loader's own flash code at
-// 0x080006CC to 0x080007BC.
+// N32G4FR registers used by this port. Offsets and values are those that the stock firmware uses,
+// not those of a compatible part. Names in [brackets] mark facts about the board: see the README.
+// [log] is a log of register writes of the stock firmware in an emulator, [loader] the same of the factory loader.
 #pragma once
 
 #include <stdint.h>
