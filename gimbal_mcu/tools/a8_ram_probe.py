@@ -31,7 +31,9 @@ FLASH, FLASH_SIZE = 0x08000000, 0x80000
 RAM, RAM_END = 0x20000000, 0x20008000       # the only range that is ever written
 CPUID, CHIP_ID, OPTIONS, DHCSR = 0xE000ED00, 0xE0042000, 0x4002201C, 0xE000EDF0
 APB2_CLOCKS, APB1_CLOCKS = 0x40021018, 0x4002101C
-REGISTERS = (CPUID, CHIP_ID, OPTIONS, DHCSR, APB2_CLOCKS, APB1_CLOCKS)
+RESET_CAUSES = 0x40021024     # bits stay until the firmware clears them
+CAUSES = {26: "reset pin", 27: "power-on", 28: "command", 29: "independent watchdog", 30: "window watchdog", 31: "low power"}
+REGISTERS = (CPUID, CHIP_ID, OPTIONS, DHCSR, APB2_CLOCKS, APB1_CLOCKS, RESET_CAUSES)
 CHUNK = 256     # words
 
 # As in boards/siyi_a8/ram_probe/ram_probe.cpp
@@ -259,6 +261,11 @@ def halt_at_reset(link, message):
         raise Stop(message)
 
 
+def show_causes(link, when):
+    value = link.word(RESET_CAUSES)
+    print(f"Causes of resets {when}: {', '.join(n for bit, n in CAUSES.items() if value >> bit & 1) or 'none'} ({value:#010x})")
+
+
 def decode(raw):
     if len(raw) != BLOCK_SIZE:
         raise Stop("The result has the wrong size")
@@ -373,8 +380,13 @@ def run(options, image):
             link.send(command)
         if link.read(RAM, len(image)) != image:
             raise Stop("The program in RAM differs from the file. It was not started")
+        show_causes(link, "before the start")
         link.send(f"resume 0x{entry(image):08x}")
-        wait_for_result(link)
+        try:
+            wait_for_result(link)
+        except Stop:
+            show_causes(link, "after the failure")
+            raise
         result = decode(link.read(BLOCK, BLOCK_SIZE))
         lost = False
         rows = judge(result)
@@ -439,7 +451,7 @@ def check(openocd, image):
         print(f"  read_memory 0x{address:08x} 32 1")
     for command in load_commands(image):
         print(f"  {command[:70]} ...    {command.count(' ') - 2} words of the program")
-    print(f"  read_memory 0x{RAM:08x} 32 {CHUNK}    and so on, {len(image)} bytes\n  resume 0x{entry(image):08x}")
+    print(f"  read_memory 0x{RAM:08x} 32 {CHUNK}    and so on, {len(image)} bytes\n  read_memory 0x{RESET_CAUSES:08x} 32 1\n  resume 0x{entry(image):08x}")
     print(f"  read_memory 0x{BLOCK:08x} 32 {len(NAMES)}    until the program has ended")
     print(f"  read_memory 0x{BLOCK:08x} 32 {CHUNK}    and so on, {BLOCK_SIZE} bytes\n  reset run\n"
           f"  read_memory 0x{DHCSR:08x} 32 1\n  shutdown")

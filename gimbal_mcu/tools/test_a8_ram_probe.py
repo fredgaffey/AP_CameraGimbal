@@ -24,7 +24,7 @@ if mode == "no probe":
     sys.exit("Error: open failed")
 flash, block = open(os.environ["FAKE_FLASH"], "rb").read(), open(os.environ["FAKE_BLOCK"], "rb").read()
 ram, state = bytearray(0x8000), dict(was_reset=True, low=False, halted=False, started=False, polls=0)
-words = {0xE000ED00: 0x410FC241, 0xE0042000: 0x00080000 | 0x00A04500, 0x4002201C: 0x03FFFFFC, 0x4002101C: 0, 0x40021018: 0}
+words = {0xE000ED00: 0x410FC241, 0xE0042000: 0x00080000 | 0x00A04500, 0x4002201C: 0x03FFFFFC, 0x4002101C: 0, 0x40021018: 0, 0x40021024: 0x10000000}
 words.update({"wrong chip": {0xE0042000: 0x10036410}, "protected": {0x4002201C: 0x03FFFFFE},
               "protected for ever": {0x4002201C: 0x83FFFFFC}, "hardware watchdog": {0x4002201C: 0x03FFFFF8},
               "stock has run": {0x40021018: 0x1D}}.get(mode, {}))
@@ -63,6 +63,7 @@ def answer(c):
                 return "Failed to read memory"
             ram[0x200:0x200 + len(block)] = block
             if mode == "reset while running":
+                words[0x40021024] = 0x30000000
                 ram[0x200:0x210] = bytes(16)
             elif mode == "hangs" or state["polls"] < 3:
                 struct.pack_into("<2I", ram, 0x20C, 2, 0 if mode == "hangs" else state["polls"])
@@ -202,6 +203,10 @@ class Tool(unittest.TestCase):
         self.assertEqual(self.run_mode("good", FAKE_VERSION="0.11.0")[0], 2)
 
         self.assertEqual(self.run_mode("one bad read")[0], 0)
+        text = self.run_mode("reset while running")[1]
+        self.assertIn("before the start: command (0x10000000)", text)
+        self.assertIn("after the failure: command, independent watchdog (0x30000000)", text)
+        self.assertLess(text.index("after the failure"), text.index("Resetting the MCU"))
 
     def test_problems_are_shown(self):
         for changes, row in ((dict(flags=63 - 2), "roll encoder"), (dict(imu_id=0xFF, imu_ok=0), "motion sensor"),
