@@ -1,0 +1,425 @@
+#!/usr/bin/env python3
+"""Runs the gimbal MCU tests, all of them or one shard. Standard library only.
+
+    run_all.py --list                          the cases and their expected seconds, as JSON
+    run_all.py --shard 2/8 --results two.json  one of eight shards
+    run_all.py --case port/stalls              one case, can be repeated
+    run_all.py --merge *.json                  one verdict for all shards
+    run_all.py --build                         only build the images, for --case and --shard later
+    run_all.py --update-cases [RESULTS ...]    rewrite cases.json after a case was added or timed
+
+Each case runs in its own process with its own folder and time limit. Images are built once per suite
+and variant, then only read. What a machine cannot run is "skipped" with the reason, never "passed".
+Exit status: 1 if anything failed or is missing, otherwise 0.
+"""
+import argparse
+import hashlib
+import importlib
+import importlib.util
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+BOARD = ROOT / "gimbal_mcu/boards/siyi_a8/tests"
+CASE_FILE = Path(__file__).with_name("cases.json")
+DEFAULT_SECONDS = 60
+ARM = os.environ.get("A8_ARM", "/opt/gcc-arm-none-eabi-10-2020-q4-major/bin/arm-none-eabi-")
+PYTHON = os.environ.get("GIMBAL_MCU_PYTHON", sys.executable)
+
+# suite: (module, its set of builds). Some modules replace suite.BUILD and suite.VARIANTS when they are
+# imported, so no process ever loads two suites, and no two sets of builds share a folder.
+SUITES = {"port": ("suite", "port"), "review": ("review", "port"), "review2": ("review2", "port"),
+          "usbdev": ("usb_suite", "usb"), "usb-review": ("usb_review", "usb"),
+          "joined": ("joined", "joined"), "bench": ("bench_suite", "bench")}
+BUILDER = {"port": "port", "usb": "usbdev", "joined": "joined", "bench": "bench"}
+MAKE = "make -f tools/dev.mk "
+REVIEW = "python3 -B -m gimbal_mcu.tests.review."
+# case: (command, what it needs). Each runs in its own copy of the sources.
+COMMANDS = {
+    "host/simulation": (MAKE + "gimbal-mcu-test", ()),
+    "host/core": (MAKE + "gimbal-mcu-core-test", ("arm",)),
+    "host/profiles": (MAKE + "gimbal-mcu-profiles-test", ("arm",)),
+    "host/closed-loop": (MAKE + "gimbal-mcu-closed-loop-test", ()),
+    "host/stabiliser": (MAKE + "gimbal-mcu-stabiliser-test", ("arm",)),
+    "host/protocol": (MAKE + "gimbal-mcu-protocol-test", ("arm",)),
+    "host/links-review": (MAKE + "gimbal-mcu-links-review-test", ()),
+    "host/review-findings": (REVIEW + "run findings", ()),
+    "host/review-differential": (REVIEW + "differential 0 1500", ()),
+    "host/review-fuzz": (REVIEW + "run fuzz 0 3000", ()),
+    "updater/simulation": (MAKE + "gimbal-mcu-usb-test", ()),
+    "updater/sd": (MAKE + "gimbal-mcu-sd-test", ("unicorn", "stock")),
+    "updater/updater": (MAKE + "gimbal-mcu-updater-test", ("unicorn", "stock")),
+    "updater/install": (MAKE + "gimbal-mcu-install-test", ("arm", "unicorn", "stock")),
+    "renode/controller": (MAKE + "gimbal-mcu-renode-test", ("arm", "renode")),
+    "renode/plant": (MAKE + "gimbal-mcu-renode-plant-test", ("arm", "renode")),
+    "web/camera-link": ("make -C camera_app gimbal-mcu-link-test", ()),
+    "web/page": (MAKE + "gimbal-mcu-web-test", ("web",)),
+}
+
+
+def stock_image():
+    return Path(os.environ.get("A8_DUMP") or os.environ.get("A8_MCU_IMAGE") or "/stock-image-not-set")
+
+
+def missing(need):
+    """Why this machine lacks it, or None."""
+    if need == "arm":
+        return None if shutil.which(ARM + "g++") else f"no Arm compiler at {ARM}g++ (A8_ARM)"
+    if need == "stock":
+        return None if stock_image().is_file() else "no stock image (A8_MCU_IMAGE)"
+    if need == "renode":
+        return None if shutil.which("renode") or os.environ.get("RENODE") else "no Renode"
+    module = {"unicorn": "unicorn", "web": "playwright"}[need]
+    python = PYTHON if need == "unicorn" else "python3"
+    found = subprocess.run([python, "-c", f"import {module}"], capture_output=True)
+    return None if found.returncode == 0 else f"{python} has no {module}"
+
+
+def source_hash():
+    """Of everything that decides an image or a verdict."""
+    total = hashlib.sha256(ARM.encode())
+    for top in ("gimbal_mcu", "sitl", "include"):
+        for path in sorted((ROOT / top).rglob("*")):
+            if path.is_file() and not {"__pycache__", "build"} & set(path.parts[len(ROOT.parts):]):
+                total.update(f"{path.relative_to(ROOT)}\0".encode() + hashlib.sha256(path.read_bytes()).digest())
+    return total.hexdigest()[:16]
+
+
+# In the process of one board case or build
+
+def load(suite_name, folder):
+    """The suite's module and {case: function}, with every build path inside folder."""
+    sys.path[:0] = [str(BOARD), str(ROOT)]
+    suite = importlib.import_module("suite")
+    suite.BUILD = folder    # before the import: review.py keeps its own copy
+    module = importlib.import_module(SUITES[suite_name][0])
+    suite.BUILD = folder    # and after it: usb_suite and bench_suite have replaced it
+    if suite_name == "bench":
+        module.OUTPUT, module.POWER_UP_RESULT = folder / "package", folder / "power-ups.json"
+    if suite_name == "joined":
+        suite.VARIANTS.setdefault("unlocked", "-DSIYI_A8_MOTOR_UNLOCK=1")
+    if isinstance(module.CASES, list):
+        return module, {f.__name__.replace("_", "-"): f for f in module.CASES}
+    cases = {}
+    for name, entry in module.CASES.items():
+        function, *arguments = entry if isinstance(entry, tuple) else (entry,)
+        cases[name] = lambda f=function, a=arguments: f(*a)
+    if suite_name in ("port", "usbdev", "bench"):
+        def negative(defect):
+            suite.CASES, suite.MUTANTS = module.CASES, module.MUTANTS
+            return suite.negative(defect)
+        cases.update({f"not-{n}": lambda n=n: negative(n) for n in module.MUTANTS})
+    return module, cases
+
+
+def child_build(key, variant, folder):
+    module, _ = load(BUILDER[key], folder)
+    suite = sys.modules["suite"]
+    if variant == "plant":
+        importlib.import_module("whole_path").plant_library()
+    elif key == "bench":
+        if not module.prepare():
+            sys.exit("the bench package was not built")
+    else:
+        made = suite.build(variant)
+        sys.exit(made.stderr[-3000:] if made.returncode else 0)
+
+
+def child_case(name, folder):
+    """Writes result.json. A process that dies before that has failed."""
+    suite_name, case = name.split("/", 1)
+    wanted = []
+    suite_cases = load(suite_name, folder / "build")[1]
+    vendor = getattr(sys.modules.get("usb_suite"), "VENDOR", stock_image())
+    absent = {str(p) for p in (stock_image(), sys.modules["suite"].DUMP, vendor) if not p.is_file()}
+
+    def watch(event, arguments):    # also in forked trials, hence the file
+        if event == "open" and str(arguments[0]) in absent:
+            wanted.append(1)
+            os.close(os.open(folder / "image-wanted", os.O_CREAT | os.O_WRONLY))
+    sys.addaudithook(watch)
+    try:
+        status, detail = "passed", suite_cases[case]() or ""
+    except BaseException as error:
+        status = "skipped" if type(error).__name__ == "Blocked" else "failed"
+        detail = str(error) if status == "skipped" else traceback.format_exc(limit=-3)
+    if (folder / "image-wanted").exists():
+        status, detail = "skipped", "no stock image (A8_MCU_IMAGE, A8_VENDOR_0412)"
+    (folder / "result.json").write_text(json.dumps([status, str(detail)[-3000:]]))
+
+
+# In the process that was called
+
+def limited(command, seconds, log, **options):
+    """Exit status, or None if it was stopped with everything that it started."""
+    with open(log, "wb") as out:
+        process = subprocess.Popen(command, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                   start_new_session=True, **options)
+        try:
+            return process.wait(seconds)
+        except subprocess.TimeoutExpired:
+            return None
+        finally:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+
+
+def environment(**more):
+    image = {"A8_DUMP": str(stock_image()), "A8_MCU_IMAGE": str(stock_image())} if stock_image().is_file() else {}
+    return {**os.environ, **image, "PYTHONDONTWRITEBYTECODE": "1", "GIT_OPTIONAL_LOCKS": "0",
+            "GIMBAL_MCU_PYTHON": PYTHON, "A8_JOBS": "1", "GIMBAL_JOBS": "1", **more}
+
+
+def variants(key):
+    code = ("import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import run_all\n"
+            "run_all.load(sys.argv[2], Path('/nonexistent')); print(*sys.modules['suite'].VARIANTS)")
+    out = subprocess.run([PYTHON, "-B", "-c", code, str(Path(__file__).parent), BUILDER[key]],
+                         capture_output=True, text=True, env=environment())
+    if out.returncode:
+        raise RuntimeError(out.stderr[-2000:] or out.stdout[-2000:])
+    return out.stdout.split()
+
+
+def build_all(keys, builds, jobs):
+    """{set of builds: why it cannot be used}. A set appears under its final name only when complete."""
+    wrong, work = {}, []
+    for key in keys:
+        if (builds / key).is_dir():
+            continue
+        part = builds / f".{key}-{os.getpid()}"
+        part.mkdir(parents=True)
+        try:
+            names = ["package"] if key == "bench" else [*variants(key), *(["plant"] if key != "usb" else [])]
+            work += [(key, name, part) for name in names]
+        except RuntimeError as error:
+            wrong[key] = str(error)
+
+    def one(item):
+        key, name, part = item
+        log = part / f"{name}.log"
+        code = limited([PYTHON, "-B", __file__, "--child-build", key, name, str(part)], 900, log, env=environment())
+        return key, name, code, log.read_text(errors="replace")[-2000:]
+    with ThreadPoolExecutor(jobs) as pool:
+        for key, name, code, text in pool.map(one, work):
+            if code != 0:
+                wrong[key] = f"cannot build {key}/{name}: {text}"
+    for key, part in {(key, part) for key, _, part in work}:
+        if key in wrong:
+            shutil.rmtree(part)
+            continue
+        for path in part.rglob("*"):
+            if path.is_file() and not path.is_symlink():
+                path.chmod(path.stat().st_mode & ~0o222)
+        try:
+            part.rename(builds / key)
+        except OSError:    # another run was first
+            shutil.rmtree(part)
+    return wrong
+
+
+def own_tree(folder):
+    """A copy of the sources, so that commands can write to build/ as they like."""
+    skip = {"build", ".git", "local", "release", "__pycache__"}
+    tree = folder / "tree"
+    shutil.copytree(ROOT, tree, symlinks=True, ignore=lambda d, names: skip & set(names))
+    git = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], cwd=ROOT, capture_output=True, text=True)
+    if git.returncode == 0:
+        (tree / ".git").write_text(f"gitdir: {git.stdout.strip()}\n")
+    return tree
+
+
+def run_case(name, seconds, builds):
+    began, status, detail = time.time(), "failed", ""
+    limit = max(300, 5 * seconds)
+    folder = Path(tempfile.mkdtemp(prefix="gimbal-test-"))
+    try:
+        log = folder / "log"
+        env = environment(TMPDIR=str(folder))
+        if name in COMMANDS:
+            code = limited(["bash", "-c", COMMANDS[name][0]], limit, log, cwd=own_tree(folder), env=env)
+            text = log.read_text(errors="replace")
+            if code == 0 and text.strip():
+                status = "passed"
+            elif code and "BLOCKED" in text and "FAIL" not in text:
+                status = "skipped"      # ran, but says itself that a part needs something else
+            detail = f"exit {code}: {text[-3000:]}"
+        else:
+            (folder / "build").mkdir()
+            for path in (builds / SUITES[name.split("/")[0]][1]).iterdir():
+                (folder / "build" / path.name).symlink_to(path)
+            code = limited([PYTHON, "-B", __file__, "--child-case", name, str(folder)], limit, log, env=env, cwd=ROOT)
+            detail = f"exit {code}: {log.read_text(errors='replace')[-3000:]}"
+            if code == 0 and (folder / "result.json").is_file():
+                status, text = json.loads((folder / "result.json").read_text())
+                detail = text if status != "failed" else text + log.read_text(errors="replace")[-2000:]
+        if code is None:
+            status, detail = "failed", f"stopped after {limit:.0f} s. {detail}"
+    except Exception:
+        detail = traceback.format_exc(limit=-3)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    return dict(case=name, status=status, seconds=round(time.time() - began, 1), detail=detail)
+
+
+def run_all(chosen, builds, jobs, results_file, sources):
+    lacks = {n: missing(n) for n in ("arm", "unicorn", "stock", "renode", "web")}
+    results, ready = [], []
+
+    def report(result):
+        results.append(result)
+        print(f"{result['status'].upper():7} {result['case']} {result['seconds']} s", flush=True)
+        if result["status"] != "passed":
+            print("    " + result["detail"].strip()[-1500:].replace("\n", "\n    "), flush=True)
+        if results_file:
+            new = results_file.with_name(results_file.name + ".new")
+            new.write_text(json.dumps(dict(sources=sources, results=results), indent=1) + "\n")
+            new.replace(results_file)
+    for name in chosen:
+        needs = COMMANDS[name][1] if name in COMMANDS else \
+            ("arm", "unicorn", "stock") if name.startswith("bench/") else ("arm", "unicorn")
+        reasons = [lacks[n] for n in needs if lacks[n]]
+        if reasons:
+            report(dict(case=name, status="skipped", seconds=0, detail="; ".join(reasons)))
+        else:
+            ready.append(name)
+    keys = sorted({SUITES[n.split("/")[0]][1] for n in ready if n not in COMMANDS})
+    wrong = build_all(keys, builds, jobs)
+    with ThreadPoolExecutor(jobs) as pool:
+        waiting = []
+        for name in sorted(ready, key=lambda n: -chosen[n]):
+            error = None if name in COMMANDS else wrong.get(SUITES[name.split("/")[0]][1])
+            if error:
+                report(dict(case=name, status="failed", seconds=0, detail=error))
+            else:
+                waiting.append(pool.submit(run_case, name, chosen[name], builds))
+        for future in as_completed(waiting):
+            report(future.result())
+    return results
+
+
+def shard(cases, text):
+    """The longest case goes to the emptiest shard. Every machine computes the same shares."""
+    number, count = map(int, text.split("/"))
+    if not 1 <= number <= count:
+        sys.exit(f"no shard {text}")
+    shares = [[0, i, {}] for i in range(count)]
+    for name in sorted(cases, key=lambda n: (-cases[n], n)):
+        share = min(shares, key=lambda s: s[:2])
+        share[0] += cases[name]
+        share[2][name] = cases[name]
+    return shares[number - 1][2]
+
+
+def merge(files, cases):
+    found, problems, sources = {}, [], set()
+    for file in files:
+        try:
+            content = json.loads(Path(file).read_text())
+            sources.add(content["sources"])
+            for result in content["results"]:
+                found.setdefault(result["case"], []).append(result)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            problems.append(f"{file} cannot be read: {error!r}")
+    if len(sources) > 1:
+        problems.append(f"results of different sources: {sorted(sources)}")
+    problems += [f"{n} gave no result" for n in cases if n not in found]
+    problems += [f"{n} is not a known case" for n in found if n not in cases]
+    for name, results in found.items():
+        if len({r["status"] for r in results}) > 1:
+            problems.append(f"{name} ran more than once with different results")
+    return verdict([r for results in found.values() for r in results], problems)
+
+
+def verdict(results, problems=()):
+    by = {s: [r for r in results if r["status"] == s] for s in ("passed", "skipped", "failed")}
+    problems = [*problems, *(f"{r['case']} has no valid status" for r in results if r["status"] not in by)]
+    for result in by["skipped"]:
+        print(f"skipped {result['case']}: {(result['detail'].strip().splitlines() or ['no reason'])[-1]}")
+    for result in by["failed"]:
+        print(f"FAILED {result['case']}: {(result['detail'].strip().splitlines() or ['no output'])[-1]}")
+    for problem in problems:
+        print(f"PROBLEM {problem}")
+    print(f"{len(by['passed'])} passed, {len(by['skipped'])} skipped, {len(by['failed'])} failed, "
+          f"{len(problems)} problems")
+    return 1 if by["failed"] or problems or not results else 0
+
+
+def update_cases(files, old):
+    """Names from the suites, seconds from result files, the largest if there are several."""
+    timed = {}
+    for file in files:
+        for result in json.loads(Path(file).read_text())["results"]:
+            if result["status"] == "passed":
+                timed[result["case"]] = max(result["seconds"], timed.get(result["case"], 0))
+    names = [*COMMANDS, *real_names()]
+    return {n: round(timed.get(n, old.get(n, DEFAULT_SECONDS)), 1) for n in sorted(names)}
+
+
+def real_names():
+    code = ("import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import run_all\n"
+            "for c in run_all.load(sys.argv[2], Path('/nonexistent'))[1]: print(sys.argv[2] + '/' + c)")
+    names = []
+    for suite_name in SUITES:
+        names += subprocess.run([PYTHON, "-B", "-c", code, str(Path(__file__).parent), suite_name], check=True,
+                                stdout=subprocess.PIPE, text=True, env=environment()).stdout.split()
+    return names
+
+
+def main():
+    if sys.argv[1:2] == ["--child-build"]:
+        return child_build(sys.argv[2], sys.argv[3], Path(sys.argv[4]))
+    if sys.argv[1:2] == ["--child-case"]:
+        return child_case(sys.argv[2], Path(sys.argv[3]))
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--list", action="store_true")
+    parser.add_argument("--shard", metavar="I/N")
+    parser.add_argument("--case", action="append", metavar="NAME")
+    parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
+    parser.add_argument("--results", type=Path, metavar="FILE")
+    parser.add_argument("--merge", nargs="+", metavar="FILE")
+    parser.add_argument("--build", action="store_true")
+    parser.add_argument("--builds", type=Path, metavar="DIR", help="where the images are kept")
+    parser.add_argument("--update-cases", nargs="*", metavar="RESULTS")
+    options = parser.parse_args()
+    cases = json.loads(CASE_FILE.read_text()) if CASE_FILE.exists() else {}
+    if options.update_cases is not None:
+        CASE_FILE.write_text(json.dumps(update_cases(options.update_cases, cases), indent=1) + "\n")
+        return 0
+    if missing("unicorn") is None and not (options.list or options.merge or options.case):
+        if set(cases) != {*COMMANDS, *real_names()}:    # a new case must not be left out in silence
+            sys.exit("cases.json does not match the suites. Run run_all.py --update-cases")
+    if options.case:
+        unknown = [n for n in options.case if n not in cases]
+        if unknown:
+            sys.exit(f"no such case: {' '.join(unknown)}")
+        cases = {n: cases[n] for n in options.case}
+    if options.shard:
+        cases = shard(cases, options.shard)
+    if options.list:
+        print(json.dumps([dict(case=n, seconds=s) for n, s in cases.items()], indent=1))
+        return 0
+    if options.merge:
+        return merge(options.merge, cases)
+    sources = source_hash()
+    builds = (options.builds or ROOT / "build/gimbal_mcu_tests").resolve() / sources
+    if options.build:
+        wrong = build_all(BUILDER, builds, options.jobs)
+        print("\n".join(wrong.values()) or f"built in {builds}")
+        return 1 if wrong else 0
+    return verdict(run_all(cases, builds, options.jobs, options.results, sources))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
