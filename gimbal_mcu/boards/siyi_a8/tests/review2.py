@@ -14,7 +14,7 @@ import zlib
 import suite
 import whole_path as path
 from machine import COMPARES, FF, FLASH, READY as READY_WORD, SETTINGS, STATE, Machine
-from trials import forked
+from trials import different, forked
 from suite import COLD, HEALTHY, clean, identity, need
 from unicorn import UC_HOOK_MEM_WRITE
 from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R12
@@ -107,7 +107,8 @@ def healthy_mark_erase_while_driven():
         return run
     found = forked(m, [((d, n), asks(d, n)) for d in range(0, 4000, 1000) for n in range(0, 1000, 20)])
     no_failures(found)
-    need(set(found.values()) == {"released", "no erase"}, f"the race was not hit: {set(found.values())}")
+    need(set(found.values()) <= {"released", "no erase"}, f"erased while driven: {set(found.values())}")
+    different(2, found.values(), "outcomes of the race")
     return f"{list(found.values()).count('released')} of {len(found)} trials erased, all before arming"
 
 
@@ -443,7 +444,8 @@ def loader_entry_during_save():
     found = forked(m, [(n, enters(*n)) for n in PLACES])
     no_failures(found)
     inside = {v.split(" ")[0] for v in found.values() if "inside" in v}
-    need(len(inside) >= 9 and any(v.endswith(" 30") for v in found.values()), f"too few different words hit: {found}")
+    different(9, inside, "words of the save hit")
+    different(1, [v for v in found.values() if v.endswith(" 30")], "entries that kept the old value")
     return f"{len(found)} entries, at {len(inside)} different words of the save"
 
 

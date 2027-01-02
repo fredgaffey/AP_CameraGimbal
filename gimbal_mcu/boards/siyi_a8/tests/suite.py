@@ -26,6 +26,7 @@ from unicorn.arm_const import UC_ARM_REG_BASEPRI, UC_ARM_REG_PC, UC_ARM_REG_PRIM
 
 import bus_cases
 import drive_cases
+import trials
 import whole_path
 from machine import APP, ARM, COMPARES, FF, FLASH, MARKS, PHASES, READY, RETAINED, SETTINGS, STATE, Machine, PowerCut, \
     calibration, flash_image, symbols
@@ -256,7 +257,7 @@ def no_usb_fallback():
 def usb_build_healthy():
     """With the USB path a normally running locked image is trusted and never drifts into
     the loader, once a host has reached it. A missing IMU does not matter, a dead USB path does."""
-    for imu in (0x3D, 0xFF):
+    for imu in trials.share((0x3D, 0xFF)):
         m = machine("usb", loader=True)
         m.imu = {0x75: imu}
         need(m.boot(loader=True, power_loss=True) == "application", "no boot")
@@ -272,18 +273,18 @@ def usb_build_healthy():
 def usb_faults():
     """A dead USB path blocks trust in an image that never proved it, and nothing else. Once
     an image has proved its USB path, a later USB fault no longer counts against it."""
-    m = machine("usb")
-    m.boot(power_loss=True)
-    need(m.run(1) is None, "reset")
-    m.put("test_usb_fault", 1)
-    need(m.run(6) is None and m.marks()[1:] == [COLD], "marked healthy without a working USB path")
-    need(len(m.feeds) > 250, "a USB fault must not stop a flying unit")
-    m = machine("usb", marks=[identity("usb"), COLD, HEALTHY, COLD])
-    m.boot(power_loss=True)
-    need(m.run(1) is None, "reset")
-    m.put("test_usb_fault", 1)
-    need(m.run(6) is None and m.marks()[-1] == HEALTHY, "a USB fault counts against a proven image")
-    clean(m)
+    for marks in trials.share(([], [identity("usb"), COLD, HEALTHY, COLD])):
+        m = machine("usb", marks=marks) if marks else machine("usb")
+        m.boot(power_loss=True)
+        need(m.run(1) is None, "reset")
+        m.put("test_usb_fault", 1)
+        need(m.run(6) is None, "reset")
+        if marks:
+            need(m.marks()[-1] == HEALTHY, "a USB fault counts against a proven image")
+            clean(m)
+        else:
+            need(m.marks()[1:] == [COLD], "marked healthy without a working USB path")
+            need(len(m.feeds) > 250, "a USB fault must not stop a flying unit")
 
 
 def usb_capability():
@@ -818,7 +819,7 @@ def erase_refused():
 
 def bad_proof_word():
     """The USB proof has the same fault: it goes to another word, or it is missing and says so."""
-    for bad, recorded in (((2,), True), (range(2, 20), True), (range(2, 512), True), (range(1, 512), None)):
+    for bad, recorded in trials.share((((2,), True), (range(2, 20), True), (range(2, 512), True), (range(1, 512), None))):
         m = machine("usb")
         m.bad_words = bad
         m.boot(power_loss=True)
@@ -1001,6 +1002,7 @@ def request(m):
 
 def each_forked(m, actions):
     """Run each action on a private copy of a warmed-up machine."""
+    actions = trials.share(actions)
     for label, action in actions:
         sys.stderr.flush()
         pid = os.fork()
@@ -1219,7 +1221,7 @@ def heater_setting():
 
 def imu_faults():
     """No IMU or no valid record keeps the heater off and the unit alive."""
-    for imu, records in (({0x75: 0xFF}, None), ({0x75: 0x3D}, b"\0" * 0x2000), ({0x75: 0x3D}, b"\xff" * 0x2000)):
+    for imu, records in trials.share((({0x75: 0xFF}, None), ({0x75: 0x3D}, b"\0" * 0x2000), ({0x75: 0x3D}, b"\xff" * 0x2000))):
         m = machine("path", records=records)
         m.imu = dict(imu)
         m.boot(power_loss=True)
@@ -1355,6 +1357,8 @@ def image_end():
     folder = BUILD / f"image-end-{os.getpid()}"
     try:
         shutil.copytree(BUILD / "locked", folder)
+        for path in (folder, *folder.rglob("*")):    # the shared build may be read-only
+            path.chmod(path.stat().st_mode | 0o200)
         real = files("locked")[1]["_image_end"]
         for limit in (real, real - 1):
             for name in ("app.elf", "app.bin"):
