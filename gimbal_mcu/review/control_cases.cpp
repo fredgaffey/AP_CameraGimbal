@@ -205,6 +205,55 @@ bool turns()
     return !live(r) || !r.pointing.status().heading_valid || (fabs(before) > 3 || fabs(r.plant.heading() / D) > 1);
 }
 
+// A hand pulls a motor that is known to be right past its limit. To turn the drive around then, for a
+// trial, would throw the joint onto its stop.
+bool outward()
+{
+    Rig r;
+    start(r);
+    for (int i = 0; i < 6; i++) {
+        r.fly(2, order(Mode::ANGLE, Y, 0, 0, 0, (i % 2 ? 131 : 60) * D));
+    }
+    r.fly(1);
+    require(live(r) && r.pointing.status().angle_rad[YAW] > 130 * D, "yaw has followed for a long time");
+    const double from = r.plant.joint[YAW];
+    double pulled = 0;
+    bool tried = false;
+    r.tamper = [&](Rig &x) {
+        pulled = fmin(pulled + 40 * D / 4000, 6 * D);
+        x.plant.joint[YAW] = from + pulled;
+        x.plant.rate[YAW] = 40 * D;
+        x.in.encoder.count[YAW] = x.plant.count(YAW, Sim::neutral_count(YAW));
+        tried = tried || x.out.probing;
+    };
+    r.run(.2);
+    require(pulled > 5.9 * D && r.volts[YAW] < -1, "pulled past the limit against the drive");
+    printf("pulled from %.1f to %.1f deg, tried %d\n", from / D, r.plant.joint[YAW] / D, tried);
+    return tried || !live(r);
+}
+
+// The vehicle turns on while yaw waits at its limit for a locked heading. The camera then turns with the
+// vehicle and no count changes, which is no stopped encoder.
+bool waiting()
+{
+    Rig r;
+    start(r, true);
+    send(r, order(Mode::HOLD, Y, Y, 0, 0, 0));
+    r.vehicle = [](double t) { return Own::Vehicle{{0, 0, 40 * D * fmin(fmax(t - 4, 0), 6)}, {}}; };
+    r.fly(5.5);
+    bool limited = false;
+    const double rest = r.plant.joint[YAW];  // by friction
+    r.tamper = [rest](Rig &x) {
+        x.plant.joint[YAW] = rest;
+        x.plant.rate[YAW] = 0;
+        x.in.encoder.count[YAW] = x.plant.count(YAW, Sim::neutral_count(YAW));
+    };
+    r.run(1.2, [&] { limited = limited || r.pointing.status().limited_axes == Y; });
+    printf("yaw waited %d, sensor bits %#x, enabled %d\n", limited, r.pointing.status().sensor_faults, r.out.enabled_axes);
+    require(limited, "yaw at its limit");
+    return !live(r) || r.pointing.status().sensor_faults;
+}
+
 bool bank()
 {
     // A level camera turning right at 20 m/s. Specific force is rightward
@@ -284,7 +333,7 @@ bool one_khz()
 struct Case { const char *name; bool (*run)(); };
 constexpr Case cases[] = {
     {"frozen", frozen}, {"mixed", mixed}, {"heat", heat}, {"probe", probe},
-    {"takeover", takeover}, {"one-khz", one_khz}, {"turns", turns}, {"bank", bank}
+    {"takeover", takeover}, {"one-khz", one_khz}, {"turns", turns}, {"bank", bank}, {"outward", outward}, {"waiting", waiting}
 };
 } // namespace
 
