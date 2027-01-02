@@ -24,3 +24,14 @@ itself, or if the supply reaches its current limit. After `STOPPED`, read the re
 
 The gimbal stops by itself after 0.3 s without USB and at the end of the 2 s test. This first version has **no stop** for
 current, supply, wrong or too much movement, or travel limits. It relies on the current limit of the bench supply: 12 V, 1 A.
+
+## Live control
+
+```sh
+python3 tools/a8_jog.py page                                          # http://127.0.0.1:8767
+python3 tools/a8_jog.py turn yaw --to 60 0 --out yaw-PRIVATE.json     # by itself, with more voltage if it gets stuck
+```
+
+Hold an arrow to turn a joint. It holds its place when you let go. Space switches all motors off, and so do 60 s without
+a press and 0.3 s without the program. The field waits for a joint that is held, 15 degrees ahead of it at most. There
+are no travel limits. On one real gimbal all three joints turned this way.

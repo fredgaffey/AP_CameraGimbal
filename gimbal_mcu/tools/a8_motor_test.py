@@ -6,7 +6,7 @@
     a8_motor_test.py stop                                  turns everything off
 
 Needs the motor-test image. Ctrl-C stops a running test. If this program dies, the gimbal stops by
-itself after 0.3 s. NEVER TRIED ON HARDWARE. The file is private: it holds readings of this unit.
+itself after 0.3 s. Tried on one real gimbal. The file is private: it holds readings of this unit.
 """
 import argparse
 import os

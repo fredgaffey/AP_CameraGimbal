@@ -4,7 +4,8 @@ Replacement firmware for the motor controller of a camera gimbal. It stabilises 
 and talks to the camera and the autopilot. The first target is the SIYI A8 mini (Nations N32G4FR, Cortex-M4F,
 144 MHz). The camera's own computer runs separate software in [`camera_app/`](../camera_app).
 
-**The motor-locked image has run on one real A8 mini. No motor has been driven on hardware yet.** The rest was tested in
+**It has run on one real A8 mini, and a test image has turned all three motors there. It has not stabilised a real camera
+yet.** The rest was tested in
 simulation and by running the built image in an emulator. The default A8 image cannot drive the motors.
 
 Seen on that gimbal on 2 January 2027:
@@ -15,6 +16,9 @@ Seen on that gimbal on 2 January 2027:
 * The first image crashed about 18 times within some minutes, and its boot guard handed over to the loader as intended. One
   crash record shows an interrupt that jumped to the code behind a sleep instruction. Without that instruction the next
   image ran for more than 8 minutes until it was replaced.
+* With the motor test image, yaw, roll and pitch turn from a web page, open loop like a stepper motor, see
+  [first motor test](docs/first-motor-test.md). In a 2 V test yaw followed an 11 degree swing by about 9 degrees, and a
+  rising field raises its encoder count. Single current readings jump by up to some 180 codes while the timers run.
 
 ## Layout
 
@@ -104,6 +108,7 @@ python3 gimbal_mcu/tools/a8_ui.py status         # also watch and record: the sa
 
 ## Known problems
 
+* The motor test image has no software limit on current, supply or travel. It is for a bench supply that limits the current.
 * One start froze in the sensor set-up, with the image that crashed. The cause is not known, and it has not been seen since.
 * The sensor test that runs from RAM gets no answer from any sensor on the real board, though the installed image does.
 * If the motion sensor resets in flight, the motors go off.
