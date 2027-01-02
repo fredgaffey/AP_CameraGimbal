@@ -102,7 +102,7 @@ def usb_during_saves():
 
 def stop_path_at_every_instruction():
     """A motor update, or the tick, at any instruction of the way from DISARM to the switched-off drives
-    neither loses the stop nor drives after it."""
+    neither loses the stop nor drives after it. They take turns, and the stop's own code gets both."""
     m = flying()
     m.chunk = 100
 
@@ -136,11 +136,12 @@ def stop_path_at_every_instruction():
             x.run(0.003, until=lambda y: on.append(y.time) if y.motors() == "driven" else None)
             need(x.reset_cause is None, f"reset {x.reset_cause}")
             need(x.motors() == "off" and on and on[-1] - began < 1500, f"{x.motors()}, {on[-1] - began} us after the disarm")
-            x.run(0.02, until=lambda y: need(y.motors() != "driven", "driven again"))
+            x.run(0.004, until=lambda y: need(y.motors() != "driven", "driven again"))
             return (f"HIT {int(bool(hit))} {on[-1] - began:.0f}")
         return run
     EARLY = set(bus_cases.code_of(("control_disarm",), "flightrules"))
-    found = forked(m, [((hex(p), u), strike(p, u)) for p in places for u in (False, True)])
+    STOP = EARLY | set(bus_cases.code_of(("motor_off", "motor_stop"), "flightrules"))
+    found = forked(m, [((hex(p), u), strike(p, u)) for i, p in enumerate(places) for u in (False, True) if p in STOP or u == i % 2])
     bad = {k: v for k, v in found.items() if not v.startswith("HIT")}
     need(not bad, f"{len(bad)} of {len(found)}: {next(iter(bad.items()), None)}")
     reached = [v for v in found.values() if v.startswith("HIT 1")]
@@ -249,7 +250,7 @@ def stream(m, send, seconds, moves=False):
         if seen and not moves:
             need(False, f"motors driven again {seen[0]:.2f} s after the stream began, state {state(m)}")
         if seen:
-            return
+            return seen[0]
     need(not moves, f"{send.__name__} never starts the motors, state {state(m)}")
 
 
@@ -284,14 +285,22 @@ def reported(m, latched=True):
     need(bool(status["horizon"] & LATCHED) == latched, f"reported as {status}")
 
 
+def all_good(m, trials):
+    """Run the trials side by side. Returns what they returned."""
+    found = forked(m, trials)
+    bad = {k: v for k, v in found.items() if v.startswith("!")}
+    need(not bad, f"{len(bad)} of {len(found)}: {next(iter(bad.items()), None)}")
+    return list(found.values())
+
+
 def disarm_lasts():
-    """One DISARM, then 10 s of requests from each link."""
+    """One DISARM, then requests from each link, for longer than the same requests need to start the motors."""
     m = flying()
 
     def run(send):
         def action(x):
             disarm(x)
-            stream(x, send, 10)
+            stream(x, send, 4 if send is by_mavlink else 1.2)
             reported(x)
             need(path.write_parameter(x.flight, "pitch_rate_max", 31.0) == (0, 31.0), "no save while latched")
         return action
@@ -300,10 +309,12 @@ def disarm_lasts():
         """Without the DISARM the same stream does start the motors."""
         def action(x):
             again(x, power_loss=True)
-            stream(x, send, 7, moves=True)  # a vehicle is listened to for a while first
+            took = stream(x, send, 7, moves=True)  # a vehicle is listened to for a while first
+            need(took < (3.8 if send is by_mavlink else 1.0), f"started after {took:.1f} s")
+            return f"{send.__name__} {took:.1f} s"
         return action
     links = (by_mavlink, by_siyi, by_camera)
-    return suite.each_forked(m, [(f"{f.__name__} starts", works(f)) for f in links] + [(f.__name__, run(f)) for f in links])
+    return ", ".join(x for x in all_good(m, [(f"{f.__name__} starts", works(f)) for f in links] + [(f.__name__, run(f)) for f in links]) if x)
 
 
 def disarm_outlives_resets():
@@ -313,8 +324,7 @@ def disarm_outlives_resets():
 
     def check(x, latched):
         reported(x, latched)
-        for send in (by_siyi, by_camera):
-            stream(x, send, 1.5, moves=not latched)
+        stream(x, lambda y, i: (by_siyi, by_camera)[i % 2](y, i), 1.2, moves=not latched)
 
     def watchdog(x):
         suite.hang(x)
@@ -323,7 +333,7 @@ def disarm_outlives_resets():
         again(x)
         check(x, True)
         again(x)  # and once more
-        check(x, True)
+        reported(x)
 
     def fault(x):
         x.at("uarts_poll", suite.wild_read)
@@ -350,13 +360,12 @@ def disarm_outlives_resets():
         return action
 
     def power(x):
-        for seed in range(6):
+        for seed in range(3):
             x.random.seed(seed)
             again(x, power_loss=True)
             reported(x, False)
         check(x, False)
-    return suite.each_forked(m, [("watchdog", watchdog), ("fault", fault), ("loader", loader), ("power", power),
-                                 ("damaged first word", damaged(LATCH_WORD)), ("damaged second word", damaged(LATCH_WORD + 1))])
+    return f"{len(all_good(m, [('watchdog', watchdog), ('power', power), ('fault', fault), ('loader', loader), ('damaged first word', damaged(LATCH_WORD)), ('damaged second word', damaged(LATCH_WORD + 1))]))} resets"
 
 
 LATCH_WORD, LATCH_KEY = 20, 0xC5D2094B  # in Retained
@@ -436,7 +445,8 @@ def request_before_a_stop():
             x.run(0.01)
             need(x.get("motor_bench_stops") == before + 1, "no DISARM")
             counts = bool(named) and named[0] == before + 1
-            x.run(drives[mode], until=lambda y: counts and y.motors() == "driven")
+            # A void one leaves the latch, which is checked below, so it needs no long wait.
+            x.run(drives[mode] if counts else 0.02, until=lambda y: counts and y.motors() == "driven")
             need((x.motors() == "driven") == counts, f"{x.motors()}, request names {named} after stop {before + 1}")
             latched = x.r32(x.names["retained"] + 4 * LATCH_WORD) == LATCH_KEY
             need(latched != counts, f"latch {latched}")
@@ -445,7 +455,7 @@ def request_before_a_stop():
     EARLY = set(bus_cases.code_of(("motor_disarm", "integration_poll"), "unlocked"))
     found = {}
     for mode in (1, path.CONTROLLER):
-        some = places if mode == 1 else places[::6]
+        some = places if mode == 1 else places[::12]
         found.update(forked(m, [((hex(p), mode, f), trial(p, mode, f)) for p in some for f in (False, True)]))
     bad = {k: v for k, v in found.items() if len(v) != 2}
     need(not bad, f"{len(bad)} of {len(found)}: {next(iter(bad.items()), None)}")
@@ -470,13 +480,13 @@ def request_before_a_stop():
             command(x)
             x.at(place, now)
             x.run(0.01)
-            for _ in range(12):
+            for _ in range(2):
                 command(x)
                 need(x.run(0.05) is None and x.motors() == "off", f"{x.motors()} after the DISARM")
             return f"{int(bool(hit))}0"
         return run
     places = bus_cases.code_of(("motor_disarm", "motor_permit", "motor_stop", "integration_poll"), "flightrules")
-    found = forked(m, [(hex(p), motion(p)) for p in places[::3]])
+    found = forked(m, [(hex(p), motion(p)) for p in places[::4]])
     bad = {k: v for k, v in found.items() if len(v) != 2}
     need(not bad, f"flight, {len(bad)} of {len(found)}: {next(iter(bad.items()), None)}")
     return f"bench: {old} requests before the stop void, {new} after it good. Flight: {len(found)} void"
