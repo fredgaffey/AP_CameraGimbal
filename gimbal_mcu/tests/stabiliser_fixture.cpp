@@ -2,6 +2,7 @@
 // count_instructions.py writes `input`, then calls fixture_step once per tick.
 #include "../boards/sim_a8_voltage/profile.h"
 #include "../core/pointing.h"
+#include "../sim/neutral.h"
 
 using namespace Gimbal;
 
@@ -16,9 +17,9 @@ __attribute__((used, noinline)) int fixture_init()
 {
     Stabiliser_Config config{};
     config.tick_hz = 4000;
-    config.neutral_count[ROLL] = 1330;
-    config.neutral_count[PITCH] = 1611;
-    config.neutral_count[YAW] = 1080;
+    for (uint8_t i = 0; i < 3; i++) {
+        config.neutral_count[i] = static_cast<uint16_t>(Sim::NEUTRAL[i]);
+    }
     config.imu.accel_scale = {1.0f, 1.0f, 1.0f};
     config.imu.gyro_alignment = gyro_alignment(0.0f, 0.0f);
     fixture_input.imu_valid = true;
@@ -35,9 +36,9 @@ __attribute__((used, noinline)) void fixture_step(uint32_t tick, uint32_t noise)
         fixture_input.imu.accel[i] = static_cast<int16_t>((i == 1 ? 4096 : 0) + static_cast<int>((noise >> (3 * i)) & 7U) - 3);
         fixture_input.imu.gyro[i] = static_cast<int16_t>(static_cast<int>((noise >> (9 + 3 * i)) & 7U) - 3);
     }
-    fixture_input.encoder.count[ROLL] = 1330;
-    fixture_input.encoder.count[PITCH] = 1611;
-    fixture_input.encoder.count[YAW] = 1080;
+    for (uint8_t i = 0; i < 3; i++) {
+        fixture_input.encoder.count[i] = static_cast<uint16_t>(Sim::NEUTRAL[i]);
+    }
     if (tick % 80 == 0) {
         fixture_input.aircraft = {fixture_input.time_us, {1.0f, 0.0f, 0.0f, 0.0f}, true};
     }
