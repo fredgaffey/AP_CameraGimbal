@@ -267,7 +267,8 @@ void Stabiliser::step(const Stabiliser_Input &input, Stabiliser_Output &output)
         if (tick_ % ticks_from_ms(1000) == 0) {
             vehicle_.end_second();
         }
-    } else if (tick_ % ticks_per_ms_ == ticks_per_ms_ - 1U) {
+    }
+    if (tick_ % ticks_per_ms_ == ticks_per_ms_ - 1U) {
         // Away from the estimator and the controller. The attitude is this millisecond's.
         faults_ |= supervise(input);
     }
@@ -408,6 +409,9 @@ void Stabiliser::shape_targets(const Stabiliser_Input &input)
             const float turn = target_yaw_ - yaw_feedback_, joint = joint_rad_[YAW];
             move_at_rate(target_yaw_, stick_yaw_, target_yaw_ - (joint + turn - config_.joint_min_rad[YAW]),
                          target_yaw_ + (config_.joint_max_rad[YAW] - joint - turn));
+            if (!config_.stock_heading) {
+                find_heading();
+            }
             turn_back();
         } else {
             move_at_rate(target_yaw_, stick_yaw_, -YAW_MAX_RAD, YAW_MAX_RAD);
@@ -473,6 +477,26 @@ void Stabiliser::hold(uint8_t axes)
     }
 }
 
+// A locked heading that stays out of reach falls behind by whole turns as the vehicle goes round.
+// Once it can be reached on the other side, go there as to a commanded heading.
+void Stabiliser::find_heading()
+{
+    constexpr float TURN = 2.0f * PI_F, BEHIND = PI_F + 0.17f;
+    const float left = target_yaw_ - yaw_feedback_;
+    if (!(limited_axes_ & axis_bit(YAW)) || state_ != Stabiliser_State::STABILISE || fabsf(left) < BEHIND) {
+        return;
+    }
+    const float nearest = wrap_pi(left), joint = joint_rad_[YAW] + nearest;
+    if (joint >= config_.joint_min_rad[YAW] && joint <= config_.joint_max_rad[YAW]) {
+        goal_yaw_ = yaw_feedback_ + nearest;
+        target_yaw_ = yaw_feedback_;
+        slew_yaw_ = 0.0f;
+        returning_ = true;
+    } else if (fabsf(left) > TURN) {
+        target_yaw_ -= copysignf(TURN, left);
+    }
+}
+
 // The turn that puts the camera on goal_heading_, as a target in the frame of target_yaw_.
 float Stabiliser::heading_goal() const
 {
@@ -513,6 +537,9 @@ void Stabiliser::slew_to_point(Yaw_Mode mode)
         }
         if (previous_aided_) {  // the yaw loop is on the vehicle's heading
             goal_yaw_ = heading_goal();
+            if (limited_axes_ & axis_bit(YAW)) {
+                target_yaw_ = yaw_feedback_ + wrap_pi(target_yaw_ - yaw_feedback_);  // without the turns it waited
+            }
         }
     }
     slew(target_roll_, goal_roll_, slew_roll_, ROLL);
@@ -920,8 +947,17 @@ uint32_t Stabiliser::supervise(const Stabiliser_Input &input)
         motion.near_stop_axes |= axis_bit(YAW);
     }
     if (config_.timing == Timing_Rule::FLIGHT) {
-        // A joint that waits at its limit turns the whole target with the vehicle.
-        motion.near_stop_axes |= limited_axes_ ? uint8_t{7} : uint8_t{0};
+        // A joint that waits at its limit turns the whole target with the vehicle. The others may then
+        // rest as the camera turns, unless they are being sent somewhere.
+        constexpr float SENT_RADS = 0.0523599f;
+        const float speed[AXIS_COUNT] = {greater(fabsf(slew_roll_), fabsf(roll_rads_)),
+                                         greater(fabsf(slew_pitch_), fabsf(stick_pitch_) * (RATE_MAX_RADS / STICK_FULL)),
+                                         greater(fabsf(slew_yaw_), fabsf(stick_yaw_) * (RATE_MAX_RADS / STICK_FULL))};
+        for (uint8_t i = 0; i < AXIS_COUNT; i++) {
+            if (limited_axes_ && ((limited_axes_ & axis_bit(i)) || speed[i] < SENT_RADS)) {
+                motion.near_stop_axes |= axis_bit(i);
+            }
+        }
     }
     motion.stabilising = state_ == Stabiliser_State::STABILISE || state_ == Stabiliser_State::LEVEL;
     motion.centring = state_ == Stabiliser_State::CENTRE;

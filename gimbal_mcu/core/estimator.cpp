@@ -388,6 +388,10 @@ void Attitude_Estimator::judge(const Vector3 &unit, const float gravity[3], floa
         }
         return;
     }
+    // Stock follows the accelerometer closely for its first 10 s. A turn in that time tilts its horizon.
+    if (!stock_ && !unsure_ && startup_left_ > SETTLE_MS) {
+        startup_left_ = SETTLE_MS;
+    }
     const bool coasting = reject_ || unsure_ || tilted_ || doubt_ > 0.5f;
     coast_ms_ = coasting ? coast_ms_ + elapsed_ms : 0U;
     // About 20 degrees, although the correction had time: the gyro cannot be right.

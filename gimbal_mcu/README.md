@@ -53,12 +53,34 @@ Run from the repository root, with `make -f tools/dev.mk TARGET`. Tests and imag
 
 ## Known problems
 
-Independent audits found these. Fixes are being written or are on the named branch, and are not in this one yet.
+Independent reviews found these. All are reproduced, and fixes are being written.
 
-* The camera asks the autopilot for its attitude at 10 Hz. The stabiliser needs more than 16 Hz, so it refuses
-  earth-frame targets, without telling the pilot.
-* Mounted upside down, the angles in SIYI message 0x0D make ArduPilot report a wrong camera direction.
-* Looking straight down, the camera software loses the yaw angle.
+Control (`gimbal-mcu-audit-fixes` has a case for each)
+
+* When the motors get hot in level mode, the camera is told to go to neutral but keeps pushing at 2 V.
+* A 20 ms pause during the start test can switch all motors off.
+* Two short trips beyond the travel limit, 0.3 s apart, count as one long one and switch the motors off.
+* Centring can exceed its 2 V limit, up to 3.4 V for 20 ms.
+* A pitch rate goes on after the same sender has changed to a yaw-only command.
+
+A8 board (`gimbal-mcu-audit-storage`)
+
+* An impossible heater setting gives full heat. The heater is off in the default build.
+* A newer settings record with values out of range replaces a valid older one.
+* Every 12.4 days, one lost sensor reading at the counter's rollover does not stop the motors.
+* A user trim that takes the accelerometer scale out of range prevents the start.
+
+Links
+
+* Camera side (`gimbal-mcu-audit-camera`): with SIYI's own gimbal firmware mounted upside down, pitch is limited to the
+  wrong range. A busy serial line can delay a stop by 0.8 s. After a restart of the MCU, motion can be accepted while
+  disarm is refused. Repeating a save can bring an older value back. A fault seems to clear when the link goes silent.
+* Mounted upside down and controlled over SIYI's protocol, ArduPilot points the camera wrongly. Use MAVLink there.
+
+Simulation (`gimbal-mcu-audit-sim`)
+
+* The model is wrong at joint stops and in a motor's first milliseconds, and the random gimbals have impossible
+  inertias. Comparisons with stock need to be repeated after the fix.
 
 ## Not known without hardware
 
@@ -228,6 +250,17 @@ capture. Regenerate them with `tests/make_protocol_vectors.py`.
   `6B/63` releases the motors whoever is in control: call `take_disarm()` before each controller step.
 - SDK `08` uses the native preset numbers. Lock and follow can be selected once stabilised. Joint
   control always answers FPV. Replies state the mode in use.
+- Upside down, use ArduPilot's MAVLink mount (`MNT1_TYPE 6`), not its SIYI one (`MNT1_TYPE 8`). Two faults:
+  - Open: in SITL, targets relative to the nose end 90 to 160 degrees from where they were asked. Targets
+    relative to north arrive. The cause is not known, and may be in our links. The case
+    `siyi-inverted` of `tests/test_ardupilot_gimbal_mcu.py` fails because of it.
+  - ArduPilot publishes a wrong direction. Its `send_target_angles()` turns our `0D` reply over for an
+    upside-down gimbal, and its `get_attitude_quaternion()` does not. Stock firmware's `0D` code knows no
+    mounting either, so we keep the reply.
+- A fixed heading needs the vehicle's attitude at 16 Hz or more. The camera asks the autopilot for 50 Hz on our
+  link, unless at least 40 Hz arrive already. Below 16 Hz the target is refused, and the pilot gets a message.
+- Travel is told as the sender sees it: pitch -90 to +25 degrees, or -25 to +90 upside down. A target beyond it
+  goes to the end, with a limit flag in `GIMBAL_DEVICE_ATTITUDE_STATUS` and a message to the pilot.
 - MAVLink stays silent for 3 s after the first autopilot heartbeat, to hear other vehicles. An autopilot
   that addresses this gimbal wins over one that does not. Only that autopilot (component 1) may steer.
   Where several vehicles are in radio range, configure the system ID.

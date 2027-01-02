@@ -184,8 +184,9 @@ void estimator()
 
     e.reset();
     for (int k = 0; k < 12000; k++) e.update(tilted(5), {0.02f, 0, 0}, 0.001f, nullptr);
-    // 0.02 rad/s over a 0.67 s filter leans gravity by 0.0134 rad. Times 0.02 x 1.05 x 12 s: 0.0034.
-    between("gyro bias on X moves as designed", e.bias_rads().x, -0.0042, -0.0028);
+    // After the first second the filter has 3.7 s, and 0.02 rad/s leans gravity by up to 0.07 rad. Times
+    // 0.02 x 1.05 x 12 s that is 0.018, less the time to build up and what the bias already takes away.
+    between("gyro bias on X moves as designed", e.bias_rads().x, -0.012, -0.007);
     const float pitch = e.attitude().pitch_rad;
     int coast = 0, lost = 0;
     for (int k = 0; k < 70000 && !lost; k++) {

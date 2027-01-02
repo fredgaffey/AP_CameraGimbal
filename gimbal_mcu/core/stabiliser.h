@@ -188,6 +188,7 @@ private:
     void slew_to_point(Yaw_Mode mode);
     float heading_goal() const;
     uint32_t pause_max_us() const { return config_.timing == Timing_Rule::FLIGHT ? FLIGHT_PAUSE_MAX_US : 10000U; }
+    void find_heading();
     void turn_back();
     float reachable(uint8_t axis, float target_rad, float feedback_rad);
     void hold_heading(float joint_yaw_rad);

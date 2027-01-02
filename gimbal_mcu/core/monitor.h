@@ -65,7 +65,8 @@ public:
     // In the drive's unit, reduced while unproven or degraded.
     float demand_limit() const;
     // Turn a control demand into the one to apply. A test replaces it with its own.
-    void shape(Axis_Output &demand);
+    // cap: what the motor may get, whatever asks for it.
+    void shape(Axis_Output &demand, float cap);
     float demand() const { return demand_; }  // what the drive does now
     bool probing() const { return probing_; }
     bool testing() const { return probing_ || limit_test_us_; }
@@ -82,10 +83,11 @@ public:
     Degraded degraded() const { return degraded_; }
     const Axis_Protection &limits() const { return limits_; }
 
+    float undegraded_limit() const;
+
 private:
     float joint_demand(const Axis_Output &demand) const;
     bool effort() const { return full_limit_ > 0.0f; }
-    float undegraded_limit() const;
     bool opposed(uint64_t now_us, float angle_rad, float rate_rads);
     bool probe(uint64_t now_us, float angle_rad, float speed_rads);
     void begin_probe(uint64_t now_us, float angle_rad);

@@ -22,6 +22,7 @@ public:
     static constexpr uint16_t CONVERGE_MS = 200;
     static constexpr uint16_t CONTRADICT_MS = 5000;
     static constexpr uint16_t UNSURE_MS = 600;      // wait for 1 g at power-up, then start unsure
+    static constexpr uint16_t SETTLE_MS = 1000;     // of strong correction once the horizon is found
     static constexpr uint16_t DEGRADED_MS = 2000;   // without trusted gravity, before reporting it
     static constexpr uint16_t STILL_MS = 20000;     // no vehicle accelerates along a line for so long
 
