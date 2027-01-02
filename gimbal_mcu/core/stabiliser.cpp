@@ -302,6 +302,8 @@ void Stabiliser::step(const Stabiliser_Input &input, Stabiliser_Output &output)
         output.joint_rad[i] = joint_rad_[i];
     }
     output.state = state_;
+    output.ceiling_v = state_ == Stabiliser_State::STABILISE ? STABILISE_RATE[ROLL].output_limit
+                     : state_ == Stabiliser_State::OFF ? 0.0f : CENTRE[ROLL].output_limit;
     output.mount = mount_;
     output.attitude_status = estimator_.status();
     // Where stock assumes the stops, and 10 degrees for stops that differ and a camera that sank into them.

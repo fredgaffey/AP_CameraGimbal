@@ -424,7 +424,7 @@ bool Controller::control(const Sample &sample, float dt_s, Output &output)
                                  dt_s, demand_limit(i), demand[i], saturated)) {
             return false;
         }
-        axis.monitor.shape(demand[i], ceiling(i));
+        axis.monitor.shape(demand[i], pointing_ ? pointing_->ceiling_v[i] : ceiling(i));
         if (saturated) {
             saturated_axes |= axis_bit(i);
         }

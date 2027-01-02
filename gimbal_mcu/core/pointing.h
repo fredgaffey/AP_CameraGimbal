@@ -78,6 +78,7 @@ private:
     Command_Result frame_result(const Command &command) const;
     void apply(const Command &command);
     void finish(uint8_t axes);
+    float ceiling(uint8_t axis) const;
     void queue(const Command &command);
     bool entitled(const Command &command) const;
     void supervise(uint64_t now_us, Output &output);

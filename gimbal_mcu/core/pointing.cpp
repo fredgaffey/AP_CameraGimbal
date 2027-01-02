@@ -130,6 +130,12 @@ void Pointing::finish(uint8_t axes)
     moving_axes_ = 0;
 }
 
+// The most an axis may get now, whoever asks: the controller, a trial of its monitor or the stabiliser.
+float Pointing::ceiling(uint8_t axis) const
+{
+    return lesser(controller_.ceiling(axis), stabilised_.ceiling_v);
+}
+
 // Joint speed from the encoders. The gyro cannot tell it from the vehicle's own turning.
 void Pointing::measure(uint64_t now_us)
 {
@@ -166,6 +172,7 @@ void Pointing::supervise(uint64_t now_us, Output &output)
         demand.error_rad[i] = joint_sign(i) * clamp(stabilised_.error_rad[i], GENTLE_RAD);
         demand.setpoint_rad[i] = sample.angle_rad[i] + demand.error_rad[i];
         demand.voltage_v[i] = q_voltage(i, stabilised_.q_v[i]);
+        demand.ceiling_v[i] = ceiling(i);
     }
     const Command *command = has_stop_ ? &stop_ : has_pending_ ? &pending_ : nullptr;
     (has_stop_ ? has_stop_ : has_pending_) = false;
@@ -298,7 +305,7 @@ void Pointing::step(const Pointing_Input &input, const Command *command, Output 
     }
     // The last word on every voltage, wherever it came from.
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
-        held_.axis[i].voltage_v = clamp(held_.axis[i].voltage_v, controller_.ceiling(i));
+        held_.axis[i].voltage_v = clamp(held_.axis[i].voltage_v, ceiling(i));
         applied_v_[i] = held_.axis[i].voltage_v;
     }
     copy_record(output, held_);

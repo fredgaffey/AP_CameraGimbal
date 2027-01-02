@@ -124,6 +124,7 @@ struct Stabiliser_Input {
 
 struct Stabiliser_Output {
     float q_v[AXIS_COUNT];  // positive lowers every encoder count
+    float ceiling_v;        // the most any axis may get in this state, whoever asks. Applied in Pointing::step
     Stabiliser_State state;
     Mount mount;
     Attitude_Status attitude_status;
