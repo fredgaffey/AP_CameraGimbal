@@ -83,6 +83,8 @@ struct Flight {
     P::Status status{};
     Command_Result last = Command_Result::NONE;
     uint32_t refused = 0;
+    uint32_t failure_flags = 0;
+    std::string heard;
     int siyi_mode = -1;
     double peak_speed = 0;  // of the camera, deg/s, since reset by a test
     View previous{};
@@ -271,11 +273,25 @@ struct Flight {
             P::add_pointing(pointing.status(), now_us, status);
             link.update(now_us, status);
             uint8_t sent[256];
-            while (link.pull_external(sent, sizeof(sent), now_us)) {}
+            while (const size_t n = link.pull_external(sent, sizeof(sent), now_us)) listen(sent, n);
             while (link.pull_camera(sent, sizeof(sent), now_us)) {}
             const View v = camera();
             peak_speed = std::max({peak_speed, angle_deg(v.forward, previous.forward) * 1000, angle_deg(v.right, previous.right) * 1000});
             previous = v;
+        }
+    }
+    // What ArduPilot keeps of GIMBAL_DEVICE_ATTITUDE_STATUS.
+    void listen(const uint8_t *data, size_t size)
+    {
+        heard.append(reinterpret_cast<const char *>(data), size);
+        while (heard.size() >= 12) {
+            const uint8_t *p = reinterpret_cast<const uint8_t *>(heard.data());
+            const size_t whole = p[0] == 0xfd ? 12U + p[1] : 1U;
+            if (heard.size() < whole) return;
+            if (whole > 1 && (p[7] | p[8] << 8) == P::Mavlink_Field::Gimbal_Device_Attitude_Status::ID) {
+                failure_flags = P::get_u32(p + 10 + P::Mavlink_Field::Gimbal_Device_Attitude_Status::FAILURE_FLAGS);
+            }
+            heard.erase(0, whole);
         }
     }
     void run(double seconds, const std::function<void()> &each = nullptr)
@@ -683,6 +699,52 @@ void reach()
         below("unwound at the slew rate, deg/s", h.peak_speed, 110);
         below("heading regained, deg", angle_deg(h.camera().forward, wanted(0, -0.2, 0).forward), 0.7);
         h.healthy();
+    }
+}
+
+// The travel that the gimbal advertises is the travel that it has, and a target beyond it is reported.
+void travel()
+{
+    for (bool inverted : {false, true}) {
+        for (double pitch : {-90.0, -60.0, -25.0, 25.0, 60.0, 90.0}) {
+            test = "target at " + std::to_string(static_cast<int>(pitch)) + " degrees" + side(inverted);
+            Flight f(Driver::MAVLINK, inverted);
+            f.start();
+            f.autopilot = [pitch](Flight &x) { x.mavlink_angles(0, pitch * DEG, 0.3, false); };
+            f.run(5.0);
+            f.healthy();
+            uint8_t payload[P::DEVICE_INFORMATION_SIZE];
+            namespace Field = P::Mavlink_Field::Gimbal_Device_Information;
+            P::encode_information(payload, Flight::config(), f.status.mounting, 0);
+            const double low = P::get_float(payload + Field::PITCH_MIN) / DEG, high = P::get_float(payload + Field::PITCH_MAX) / DEG;
+            const bool offered = pitch >= low - 0.1 && pitch <= high + 0.1;
+            between("camera pitch, deg", -asin(f.camera().forward[2]) / DEG, std::clamp(pitch, low, high) - 1, std::clamp(pitch, low, high) + 1);
+            if (pitch > low + 1 && pitch < high - 1) yes("no limit in the failure flags", (f.failure_flags & 7) == 0);
+            if (!offered) yes("pitch limit in the failure flags", (f.failure_flags & 7) == 2);
+            between("direction reachable", offered, inverted ? pitch > -26 : pitch < 26, inverted ? pitch > -26 : pitch < 26);
+        }
+    }
+}
+
+// Headings at any rate of the vehicle's attitude: followed, or refused and said so. Never neither.
+void streams()
+{
+    for (bool inverted : {false, true}) {
+        for (unsigned hz : {4U, 5U, 8U, 10U, 16U, 20U, 25U, 40U, 50U}) {
+            test = "attitude at " + std::to_string(hz) + " Hz" + side(inverted);
+            Flight f(Driver::MAVLINK, inverted);
+            f.attitude_hz = hz;
+            f.start();
+            f.autopilot = [](Flight &x) { x.mavlink_angles(0, -0.3, 0.7, true); };
+            f.run(4.0);
+            f.healthy();
+            const double error = angle_deg(f.camera().forward, wanted(0, -0.3, 0.7).forward);
+            if (hz >= 20) {
+                below("on the heading, deg", error, 1);
+            } else if (error > 1) {
+                between("refusal told to Linux", f.status.refusal, static_cast<double>(Command_Result::NO_HEADING), static_cast<double>(Command_Result::NO_HEADING));
+            }
+        }
     }
 }
 
@@ -1106,6 +1168,8 @@ const struct { const char *name, *id; void (*run)(); } CASES[] = {
     {"refusals", "POINT-REFUSE", refusals},
     {"losses", "POINT-LOSS", losses},
     {"reach", "POINT-LIMIT", reach},
+    {"travel", "POINT-TRAVEL", travel},
+    {"streams", "POINT-STREAM", streams},
     {"lease", "POINT-LEASE", lease},
     {"speeds", "POINT-SPEED", speeds},
     {"forces", "POINT-FORCE", forces},

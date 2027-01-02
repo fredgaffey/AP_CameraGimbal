@@ -97,10 +97,11 @@ private:
                       size_t size, uint64_t now_us);
     void reply_siyi(Link_Source source, uint16_t sequence, uint8_t opcode, const uint8_t *payload,
                     size_t size, uint64_t now_us);
-    void send_mavlink(Priority priority, uint32_t id, const uint8_t *payload, size_t size,
+    bool send_mavlink(Priority priority, uint32_t id, const uint8_t *payload, size_t size,
                       uint64_t now_us);
     void send_attitude_status(Priority priority, uint64_t now_us);
     void send_information(uint64_t now_us);
+    uint8_t beyond_travel(const Motion_Command &command) const;
 
     Config config_;
     Settings_Port *settings_;
@@ -148,6 +149,8 @@ private:
     uint8_t mavlink_sequence_{};
     uint8_t system_id_;
     bool heartbeat_started_{};
+    bool told_travel_{}, told_inverted_{};  // what the last GIMBAL_DEVICE_INFORMATION said
+    uint8_t beyond_axes_{};                 // of the last target
 };
 
 }  // namespace Protocol

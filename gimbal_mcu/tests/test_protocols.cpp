@@ -723,6 +723,70 @@ static void test_vehicle_state()
     }
 }
 
+// The payload of the newest message with this ID, or null.
+static const uint8_t *newest(const Bytes &out, unsigned id)
+{
+    const uint8_t *found = nullptr;
+    for (size_t at = 0; at + 12 <= out.size; at += 12U + out.data[at + 1]) {
+        if (out.data[at] == 0xfd && (out.data[at + 7] | (out.data[at + 8] << 8)) == static_cast<int>(id)) {
+            found = out.data + at + 10;
+        }
+    }
+    return found;
+}
+
+static bool says_pitch(const Bytes &out, double low, double high)
+{
+    namespace Field = Mavlink_Field::Gimbal_Device_Information;
+    const uint8_t *p = newest(out, Field::ID);
+    return p && close_to(get_float(p + Field::PITCH_MIN), rad(low), 1e-4) && close_to(get_float(p + Field::PITCH_MAX), rad(high), 1e-4);
+}
+
+// Travel is advertised, used and reported in the frame in which the sender asks.
+static void test_travel()
+{
+    namespace Report = Mavlink_Field::Gimbal_Device_Attitude_Status;
+    {
+        Rig rig(Mounting::INVERTED, fixed_identity());
+        rig.external(V::request_info);
+        CHECK(says_pitch(rig.drain(false), -25, 90));
+    }
+    {
+        Rig rig(Mounting::UNKNOWN, fixed_identity());
+        rig.advance(1000);
+        rig.drain(false);
+        rig.external(V::request_info);
+        CHECK(says_pitch(rig.drain(false), -90, 25));
+        rig.status.mounting = Mounting::INVERTED;  // found out once the camera is level
+        rig.advance(1000);
+        CHECK(says_pitch(rig.drain(false), -25, 90));
+        rig.advance(1000);
+        CHECK(newest(rig.drain(false), Mavlink_Id::GIMBAL_DEVICE_INFORMATION) == nullptr);  // once
+    }
+    for (const Mounting mounting : {Mounting::UPRIGHT, Mounting::INVERTED}) {
+        for (const double pitch : {-60.0, -25.0, 0.0, 25.0, 60.0}) {
+            Rig rig(mounting, fixed_identity());
+            rig.link.update(rig.now_us, rig.status);
+            rig.drain(false);
+            uint8_t payload[SET_ATTITUDE_SIZE]{}, packet[64];
+            namespace Set = Mavlink_Field::Gimbal_Device_Set_Attitude;
+            put_float(payload + Set::Q, static_cast<float>(cos(rad(pitch) / 2)));
+            put_float(payload + Set::Q + 8, static_cast<float>(sin(rad(pitch) / 2)));
+            for (int i = 0; i < 3; i++) put_float(payload + Set::ANGULAR_VELOCITY_X + 4 * i, NAN);
+            rig.external(packet, build_mavlink2(packet, sizeof(packet), 1, 1, 1, Set::ID, payload, sizeof(payload)));
+            const bool reachable = mounting == Mounting::UPRIGHT ? pitch <= 25 : pitch >= -25;
+            bool flagged = false;
+            for (int i = 0; i < 300; i++) {
+                rig.advance(1000);
+                const uint8_t *p = newest(rig.drain(false), Report::ID);
+                flagged = p ? (get_u32(p + Report::FAILURE_FLAGS) & 2) != 0 : flagged;
+            }
+            if (flagged == reachable) printf("  mounting %d pitch %.0f\n", static_cast<int>(mounting), pitch);
+            CHECK(flagged != reachable);
+        }
+    }
+}
+
 static unsigned count_messages(const Bytes &out, unsigned id)
 {
     unsigned found = 0;
@@ -1013,7 +1077,7 @@ int main()
         {"keep alive", test_keep_alive},         {"stale pose", test_stale_pose},
         {"delegation", test_delegation},         {"camera mavlink", test_camera_mavlink},
         {"set attitude", test_set_attitude},     {"device messages", test_device_messages},
-        {"vehicle state", test_vehicle_state},
+        {"vehicle state", test_vehicle_state}, {"travel", test_travel},
         {"telemetry", test_telemetry},           {"queues", test_queues}, {"sequence", test_sequence},
         {"no loader entry", test_no_loader_entry},
     };

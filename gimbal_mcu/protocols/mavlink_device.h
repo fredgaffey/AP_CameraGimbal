@@ -59,7 +59,8 @@ constexpr size_t ATTITUDE_STATUS_SIZE = Mavlink_Field::Gimbal_Device_Attitude_St
 void encode_heartbeat(uint8_t out[HEARTBEAT_SIZE], const Status &status);
 void encode_ack(uint8_t out[COMMAND_ACK_SIZE], uint16_t command, Mav_Result result, uint8_t system,
                 uint8_t component);
-void encode_information(uint8_t out[DEVICE_INFORMATION_SIZE], const Config &config, uint32_t time_ms);
+// The limits are those of the angles that a sender asks for, so they turn over with the gimbal.
+void encode_information(uint8_t out[DEVICE_INFORMATION_SIZE], const Config &config, Mounting mounting, uint32_t time_ms);
 void encode_attitude_status(uint8_t out[ATTITUDE_STATUS_SIZE], const Status &status, uint32_t time_ms);
 
 }  // namespace Protocol

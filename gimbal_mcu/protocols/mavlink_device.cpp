@@ -159,7 +159,7 @@ void encode_ack(uint8_t out[COMMAND_ACK_SIZE], uint16_t command, Mav_Result resu
     out[Field::TARGET_COMPONENT] = component;
 }
 
-void encode_information(uint8_t out[DEVICE_INFORMATION_SIZE], const Config &config, uint32_t time_ms)
+void encode_information(uint8_t out[DEVICE_INFORMATION_SIZE], const Config &config, Mounting mounting, uint32_t time_ms)
 {
     namespace Field = Mavlink_Field::Gimbal_Device_Information;
     memset(out, 0, DEVICE_INFORMATION_SIZE);
@@ -169,8 +169,9 @@ void encode_information(uint8_t out[DEVICE_INFORMATION_SIZE], const Config &conf
     put_u32(out + Field::FIRMWARE_VERSION, config.firmware_version);
     put_u32(out + Field::HARDWARE_VERSION, config.hardware_version);
     for (uint8_t i = 0; i < AXES; i++) {
-        put_float(out + Field::ROLL_MIN + 8 * i, config.angle_min_rad[i]);
-        put_float(out + Field::ROLL_MAX + 8 * i, config.angle_max_rad[i]);
+        const Travel travel = travel_of(config, mounting, i);
+        put_float(out + Field::ROLL_MIN + 8 * i, travel.min_rad);
+        put_float(out + Field::ROLL_MAX + 8 * i, travel.max_rad);
     }
     put_u16(out + Field::CAP_FLAGS, config.stabilised ? STABILISED_CAPABILITIES : config.capability_flags);
     put_text(out + Field::VENDOR_NAME, config.vendor_name, 32);
@@ -196,7 +197,10 @@ void encode_attitude_status(uint8_t out[ATTITUDE_STATUS_SIZE], const Status &sta
         put_float(out + Field::ANGULAR_VELOCITY_X + 4 * i, status.rate_rads[i]);
     }
     constexpr uint32_t MOTOR_ERROR = 32;  // requests have no answer of their own, so a refusal shows here
-    put_u32(out + Field::FAILURE_FLAGS, status.mavlink_failure_flags | (status.motors_latched ? MOTOR_ERROR : 0));
+    const uint32_t limits = (status.limited_axes & (1U << ROLL_AXIS) ? 1U : 0U) |   // AT_ROLL_LIMIT
+                            (status.limited_axes & (1U << PITCH_AXIS) ? 2U : 0U) |  // AT_PITCH_LIMIT
+                            (status.limited_axes & (1U << YAW_AXIS) ? 4U : 0U);     // AT_YAW_LIMIT
+    put_u32(out + Field::FAILURE_FLAGS, status.mavlink_failure_flags | limits | (status.motors_latched ? MOTOR_ERROR : 0));
     const bool level = (status.earth_axes & (1U << PITCH_AXIS)) != 0;
     put_u16(out + Field::FLAGS, static_cast<uint16_t>(FLAG_YAW_IN_VEHICLE_FRAME | (level ? FLAG_ROLL_LOCK | FLAG_PITCH_LOCK : 0) |
                                             (level && status.motion_mode == 0 ? FLAG_YAW_LOCK : 0)));

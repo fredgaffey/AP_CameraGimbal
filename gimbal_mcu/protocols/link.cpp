@@ -186,6 +186,11 @@ void Link::update(uint64_t now_us, const Status &status)
         // The vehicle drops a gimbal without heartbeats, so they do not yield.
         send_mavlink(Priority::REPLY, Mavlink_Id::HEARTBEAT, heartbeat, sizeof(heartbeat), now_us);
     }
+    // Nobody can know how the gimbal is mounted before it first moves, and ArduPilot asks for its
+    // travel before that. So tell again if it turns out to be upside down.
+    if (told_travel_ && status_.mounting != Mounting::UNKNOWN && told_inverted_ != (status_.mounting == Mounting::INVERTED)) {
+        send_information(now_us);
+    }
     if (status_interval_us_ && since(now_us, status_sent_us_) >= status_interval_us_ && pose_fresh(now_us)) {
         status_sent_us_ = now_us;
         send_attitude_status(Priority::TELEMETRY, now_us);
@@ -367,7 +372,9 @@ void Link::send_health(uint64_t now_us)
     memcpy(out + 1, status_.link_health, APCAM_GMCU_LINKS);
     out[1 + APCAM_GMCU_LINKS] = status_.uncalibrated_axes;
     out[2 + APCAM_GMCU_LINKS] = static_cast<uint8_t>((status_.horizon_degraded ? APCAM_GMCU_HORIZON_DEGRADED : 0) |
-                                                       (status_.motors_latched ? APCAM_GMCU_MOTORS_LATCHED : 0));
+                                                       (status_.motors_latched ? APCAM_GMCU_MOTORS_LATCHED : 0) |
+                                                       // Looking straight down is at the limit too, but not beyond it.
+                                                       (((status_.limited_axes & (1U << YAW_AXIS)) | beyond_axes_) ? APCAM_GMCU_LIMITED : 0));
     put_u32(out + 3 + APCAM_GMCU_LINKS, config_.boot_id);
     send_private(Priority::TELEMETRY, FLAG_PLAIN, APCAM_GMCU_HEALTH, out, sizeof(out), now_us);
 }
@@ -936,27 +943,34 @@ Mav_Result Link::run_command(uint16_t command, const uint8_t *payload, uint64_t 
     return Mav_Result::UNSUPPORTED;
 }
 
-void Link::send_mavlink(Priority priority, uint32_t id, const uint8_t *payload, size_t size, uint64_t now_us)
+bool Link::send_mavlink(Priority priority, uint32_t id, const uint8_t *payload, size_t size, uint64_t now_us)
 {
     uint8_t packet[12 + DEVICE_INFORMATION_SIZE];
     const size_t built = build_mavlink2(packet, sizeof(packet), mavlink_sequence_, system_id_,
                                         config_.component_id, id, payload, size);
-    if (external_tx_.push(priority, packet, built, now_us)) {
+    const bool sent = external_tx_.push(priority, packet, built, now_us);
+    if (sent) {
         mavlink_sequence_++;
     }
+    return sent;
 }
 
 void Link::send_information(uint64_t now_us)
 {
     uint8_t information[DEVICE_INFORMATION_SIZE];
-    encode_information(information, config_, static_cast<uint32_t>(now_us / 1000));
-    send_mavlink(Priority::REPLY, Mavlink_Id::GIMBAL_DEVICE_INFORMATION, information, sizeof(information), now_us);
+    encode_information(information, config_, status_.mounting, static_cast<uint32_t>(now_us / 1000));
+    if (send_mavlink(Priority::REPLY, Mavlink_Id::GIMBAL_DEVICE_INFORMATION, information, sizeof(information), now_us)) {
+        told_inverted_ = status_.mounting == Mounting::INVERTED;
+        told_travel_ = true;
+    }
 }
 
 void Link::send_attitude_status(Priority priority, uint64_t now_us)
 {
     uint8_t payload[ATTITUDE_STATUS_SIZE];
-    encode_attitude_status(payload, status_, static_cast<uint32_t>(status_.pose_us / 1000));
+    Status status = status_;
+    status.limited_axes |= beyond_axes_;
+    encode_attitude_status(payload, status, static_cast<uint32_t>(status_.pose_us / 1000));
     send_mavlink(priority, Mavlink_Id::GIMBAL_DEVICE_ATTITUDE_STATUS, payload, sizeof(payload), now_us);
 }
 
@@ -1023,7 +1037,7 @@ bool Link::preset_request(const uint8_t *payload, size_t size, Link_Source sourc
     if (down) {
         add_horizon(command);
     }
-    command.angle_rad[PITCH_AXIS] = down ? config_.angle_min_rad[PITCH_AXIS] : 0.0f;
+    command.angle_rad[PITCH_AXIS] = down ? config_.angle_min_rad[PITCH_AXIS] : 0.0f;  // as far as it goes, if upside down
     submit(command);
     return true;
 }
@@ -1050,6 +1064,9 @@ void Link::submit(const Motion_Command &request)
     } else {
         command.takeover = command.motion != Motion::HOLD && control_free(command.receipt_us);
     }
+    if (command.source == Link_Source::VEHICLE || control_free(command.receipt_us)) {
+        beyond_axes_ = beyond_travel(command);
+    }
     const uint8_t slot = index(command.source);
     if (has_pending_[slot] && pending_[slot].motion != Motion::KEEP_ALIVE) {
         count(counters_.superseded);
@@ -1057,6 +1074,23 @@ void Link::submit(const Motion_Command &request)
     pending_[slot] = command;
     has_pending_[slot] = true;
     count(counters_.commands);
+}
+
+// The controller goes as far as it can. A heading is not judged here: whether the yaw joint can
+// reach it depends on the vehicle, and the controller reports that itself.
+uint8_t Link::beyond_travel(const Motion_Command &command) const
+{
+    constexpr float ROUNDING_RAD = 0.00872665f;  // half a degree
+    uint8_t beyond = 0;
+    for (uint8_t i = 0; command.motion == Motion::ANGLE && i < AXES; i++) {
+        const uint8_t bit = static_cast<uint8_t>(1U << i);
+        const Travel travel = travel_of(config_, status_.mounting, i);
+        if ((command.axes & bit) && !(i == YAW_AXIS && (command.earth_axes & bit)) &&
+            (command.angle_rad[i] < travel.min_rad - ROUNDING_RAD || command.angle_rad[i] > travel.max_rad + ROUNDING_RAD)) {
+            beyond |= bit;
+        }
+    }
+    return beyond;
 }
 
 // A valid frame shows that its sender is present. It never replaces a real request.
