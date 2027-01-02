@@ -140,6 +140,9 @@ private:
     uint16_t last_motion_sequence_{};
     bool has_last_motion_{};
     uint64_t link_status_us_{};
+    uint64_t told_us_{};  // trouble, ahead of the next report
+    uint32_t told_faults_{};
+    bool told_doubt_{};
     bool link_status_started_{};
     uint64_t pose_sent_us_{};
     uint64_t heartbeat_us_{};

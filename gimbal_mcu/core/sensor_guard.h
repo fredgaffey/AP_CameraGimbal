@@ -74,6 +74,11 @@ public:
     bool probe_yaw() const { return frozen_[YAW].probe_ms != 0; }
     bool doubtful() const { return probe_yaw() || mismatch_.reached(MISMATCH_MS * 1000U) || doubt_ms_; }
 
+    // In flight: what makes the horizon doubtful without stopping the motors, sensor_fault_bit() values.
+    uint32_t doubts() const { return doubts_; }
+    // No knock lasts this long. Until the gyro is back, the camera is better off in its neutral pose.
+    bool gyro_lost() const { return gyro_saturated_.reached(GYRO_SATURATED_MS * 1000U); }
+
     bool gyro_on_rail() const { return gyro_saturated_.begun() && !gyro_railed(); }
 
     struct Motion {
@@ -99,6 +104,7 @@ public:
 private:
     uint32_t shut_off(uint32_t faults);
     uint16_t doubt_ms_{};
+    uint32_t doubts_{};
     uint16_t ticks_from_ms(uint16_t ms) const { return static_cast<uint16_t>(ms * ticks_per_ms_); }
 
     struct Frozen {

@@ -163,7 +163,16 @@ void Link::update(uint64_t now_us, const Status &status)
     external_scanner_.poll(now_us, [this](const Frame &frame) { external_frame(frame); });
     camera_stream_.poll(now_us, [this](const Frame &frame) { camera_stream_frame(frame); });
 
-    if (!link_status_started_ || since(now_us, link_status_us_) >= LINK_STATUS_INTERVAL_US) {
+    // Trouble is told at once, but what flickers may not fill the links.
+    constexpr uint64_t NEWS_US = 100000;
+    const bool news = (status_.fault_bits != told_faults_ || status_.horizon_degraded != told_doubt_) &&
+                      since(now_us, told_us_) >= NEWS_US;
+    if (news) {
+        told_faults_ = status_.fault_bits;
+        told_doubt_ = status_.horizon_degraded;
+        told_us_ = now_us;
+    }
+    if (news || !link_status_started_ || since(now_us, link_status_us_) >= LINK_STATUS_INTERVAL_US) {
         link_status_started_ = true;
         link_status_us_ = now_us;
         send_status(now_us);
@@ -179,9 +188,9 @@ void Link::update(uint64_t now_us, const Status &status)
     if (system_id_ == 0) {
         return;
     }
-    if (!heartbeat_started_ || since(now_us, heartbeat_us_) >= HEARTBEAT_INTERVAL_US) {
+    if (news || !heartbeat_started_ || since(now_us, heartbeat_us_) >= HEARTBEAT_INTERVAL_US) {
         // Keep the average at 1 Hz unless a whole beat was missed.
-        const bool late = !heartbeat_started_ || since(now_us, heartbeat_us_) >= 2 * HEARTBEAT_INTERVAL_US;
+        const bool late = news || !heartbeat_started_ || since(now_us, heartbeat_us_) >= 2 * HEARTBEAT_INTERVAL_US;
         heartbeat_us_ = late ? now_us : heartbeat_us_ + HEARTBEAT_INTERVAL_US;
         heartbeat_started_ = true;
         uint8_t heartbeat[HEARTBEAT_SIZE];

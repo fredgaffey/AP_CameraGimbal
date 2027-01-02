@@ -157,7 +157,9 @@ void Pointing::supervise(uint64_t now_us, Output &output)
     constexpr float GENTLE_RAD = 0.17453293f;
     Sample sample;  // every member of both records is set below
     sample.time_us = now_us;
-    sample.valid_axes = stabilised_.faults ? uint8_t{0} : ALL_AXES;
+    // In flight a railed IMU leaves driven motors on. It does not let them start.
+    const bool unfit = held_.state != State::ACTIVE && (stabilised_.doubts & sensor_fault_bit(Sensor_Fault::IMU_SATURATED));
+    sample.valid_axes = stabilised_.faults || unfit ? uint8_t{0} : ALL_AXES;
     sample.aircraft = input_.aircraft;
     // A joint that cannot be where its encoder says waits in CHECKS, like one without calibration.
     const uint8_t implausible = held_.state == State::ACTIVE ? uint8_t{0} : stabilised_.implausible_axes;
@@ -235,6 +237,7 @@ void Pointing::report(const Output &output)
     status_.heading_held = stabilised_.heading_held;
     status_.limited_axes = stabilised_.limited_axes;
     status_.sensor_faults = stabilised_.faults;
+    status_.imu_railed = (stabilised_.doubts & sensor_fault_bit(Sensor_Fault::IMU_SATURATED)) != 0;
     status_.implausible_axes = stabilised_.implausible_axes;
 }
 

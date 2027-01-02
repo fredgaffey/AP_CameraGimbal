@@ -45,6 +45,7 @@ struct Pointing_Status {
     bool heading_held;         // a heading target is being corrected to the vehicle's heading
     uint8_t limited_axes;      // waiting at a joint limit for a target out of reach
     uint32_t sensor_faults;    // sensor_fault_bit() values
+    bool imu_railed;           // a word of the IMU stays at its rail. Alone it stops no motor in flight
     uint8_t implausible_axes;  // cannot arm: the encoder has shown no life, or a joint beyond its stop
 };
 
