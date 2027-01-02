@@ -247,7 +247,7 @@ def wrong_files():
     """Every wrong file is refused before a port is looked for, and nothing says that it is good."""
     base = unpacked("wrong")
     good = package().read_bytes()
-    for name, data in (("cut.zip", good[:len(good) // 2]), ("text.bin", b"<html>404</html>"), ("empty.bin", b"")):
+    for name, data in (("cut.zip", good[:100000]), ("text.bin", b"<html>404</html>"), ("empty.bin", b"")):
         (base / name).write_bytes(data)
     image = bytearray((base / "package/gimbal.bin").read_bytes())
     image[5000] ^= 1

@@ -53,11 +53,13 @@ int main(int n, char **v)
         check("the camera centres", r.state() == Stabiliser_State::CENTRE, int(r.state()));
         check("and reports that it has no attitude", !r.pointing.status().aligned, r.pointing.status().aligned);
     }
-    if (want("attitude-loss")) {  // the same in the middle of a move
+    if (want("attitude-loss")) for (bool again : {false, true}) {  // the same in the middle of a move
         Rig r; r.fly(4); r.fly(.3, order(Mode::ANGLE, 2, 2, 0, -40 * D, 0)); const double at = r.plant.elevation();
-        check("the move has not ended yet, deg", fabs(at + 40 * D) > 10 * D, at / D);
-        r.tamper = [&](Rig &q) { q.in.imu.gyro[1] = int16_t(32760 + (q.tick & 3)); }; r.run(.02); r.tamper = nullptr; r.fly(6, keep_alive());
-        check("the camera goes on to where it was sent, error deg", fabs(r.plant.elevation() + 40 * D) < 1 * D && !r.out.fault_bits, r.plant.elevation() / D + 40);
+        check("the move has not ended yet, deg", at > -10 * D, at / D);
+        r.tamper = [&](Rig &q) { q.in.imu.gyro[1] = int16_t(32760 + (q.tick & 3)); }; r.run(.02); r.tamper = nullptr;
+        r.fly(6, again ? order(Mode::ANGLE, 2, 2, 0, -40 * D, 0) : keep_alive()); const double end = r.plant.elevation();
+        if (again) check("the camera arrives if the command goes on, error deg", fabs(end + 40 * D) < 1 * D && !r.out.fault_bits, end / D + 40);
+        else check("and if not, it goes on to the goal it had then, by deg", end < at - 5 * D && !r.out.fault_bits, (end - at) / D);
     }
     if (want("stuck-encoder")) for (int axis : {1, 2}) for (bool lock : {false, true}) {
         if (axis == 1 && lock) continue;

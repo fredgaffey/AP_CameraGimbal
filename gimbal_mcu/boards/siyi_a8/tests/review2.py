@@ -562,7 +562,7 @@ CASES = {f.__name__.replace("_", "-"): f for f in (
 GATES = {"sensors-not-judged": ("sensors-dead-before-request", "control.cpp", "ready_ms >= JUDGED_MS;", "ready_ms >= 1;"),
          "erase-not-held-apart": ("healthy-mark-erase-while-driven", "main.cpp", "control_reserve(true);", "true;"),
          "request-kept": ("old-motion-arms-later", "control.cpp",
-                          "    if (follow == Motor_Follow::ON_COMMAND && has_command && !in_flight && command.mode != Mode::KEEP_ALIVE &&\n"
+                          "    if (follow == Motor_Follow::ON_COMMAND && has_command && !in_flight && command.takeover &&\n"
                           "        command.mode != Mode::HOLD && may_arm) {",
                           "    static bool kept;\n    kept = kept || (follow == Motor_Follow::ON_COMMAND && has_command && !in_flight);\n"
                           "    if (kept && output.state == State::READY) {\n        kept = false;"),
