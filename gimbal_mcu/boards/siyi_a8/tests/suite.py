@@ -1191,8 +1191,7 @@ def heater_default_off():
 
 
 def imu_faults():
-    """No IMU or no valid record keeps the heater off and the unit alive. A sensor that
-    drops its power setting is switched on again, and its data is refused until then."""
+    """No IMU or no valid record keeps the heater off and the unit alive."""
     for imu, records in (({0x75: 0xFF}, None), ({0x75: 0x3D}, b"\0" * 0x2000), ({0x75: 0x3D}, b"\xff" * 0x2000)):
         m = machine("path", records=records)
         m.imu = dict(imu)
@@ -1201,22 +1200,44 @@ def imu_faults():
             need(m.run(0.1) is None and m.heater_on() == 0, "heater on without valid data")
         need(len(m.feeds) > 20, "not running")
         clean(m)
+
+
+def imu_reset():
+    """A sensor that loses any part of its setup gets all of it again, and no sample counts before
+    that and stock's 50 ms to start are over. One wrong read costs one sample."""
+    setup = {0x4C: 0x80, 0x4E: 0x0F, 0x4F: 0x42, 0x50: 0x42, 0x52: 0x11}
+
+    def valid(m):
+        frame = m.names["frames"] + 40 * m.uc.mem_read(m.names["newest"], 1)[0]
+        return m.uc.mem_read(frame + 32, 1)[0]
+
+    def lose(change, settled=True):
+        def run(m):
+            change(m)
+            began, accepted = m.time, m.get("accepted")
+            need(m.run(0.002, until=lambda x: not valid(x)) is None and not valid(m), "a sample counts without the setup")
+            need(m.get("accepted") - accepted <= 1, "a sample counted after the loss")
+            m.run(0.2, until=valid)
+            need(valid(m), "not repaired")
+            wrong = [hex(k) for k, v in setup.items() if m.imu.get(k) != v]
+            need(not wrong, f"samples count without {wrong}")
+            took = (m.time - began) / 1000
+            need(took > 50 if settled else took < 1, f"samples count after {took} ms")
+            need(m.run(0.1) is None and valid(m), "lost again")
+        return run
+
+    def one_wrong_read(m):
+        good = m.imu[0x4F]
+        m.imu[0x4F] = good ^ 1
+        m.run(0.001, until=lambda x: not valid(x))
+        m.imu[0x4F] = good
     m = machine("path")
     m.boot(power_loss=True)
-    need(m.run(1.0) is None and m.imu[0x4E] == 0x0F, "setup")
-
-    def valid():
-        return m.uc.mem_read(m.call("sensors_latest") + 32, 1)[0]
-    m.imu[0x4E] = 0
-    state = m.uc.context_save()
-    m.run(0.0003)
-    state = m.uc.context_save()
-    need(not valid(), "data used from a sensor that is off")
-    m.uc.context_restore(state)
-    m.run(0.002)
-    need(m.imu[0x4E] == 0x0F, "not repaired")
-    need(valid(), "not valid after the repair")
-    clean(m)
+    need(m.run(1.0) is None and all(m.imu[k] == v for k, v in setup.items()) and valid(m), "no start")
+    m.run(0.002, until=lambda x: x.asleep and not x.events)
+    trials = [("all", lose(lambda m: setattr(m, "imu", {0x75: 0x3D}))), ("one read", lose(one_wrong_read, False))]
+    trials += [(hex(k), lose(lambda m, k=k: m.imu.update({k: 0}))) for k in setup]
+    return each_forked(m, trials)
 
 
 def no_crystal():
@@ -1638,7 +1659,7 @@ CASES = {f.__name__.replace("_", "-"): (f,) for f in (
     link_status,
     usb_build_healthy, usb_faults, service_faults, late_transfers, reset_in_flight, usb_capability, update_request, brownouts,
     bad_mark_words, erase_refused, bad_proof_word, refused_loader_entry, guard_details, guard_minimal, masked_sections,
-    heater_default_off, blocked_is_not_passed, page_wear, flash_refuses, injected_faults, stalls, watchdog_alone, heater_overrun, imu_faults, no_crystal,
+    heater_default_off, blocked_is_not_passed, page_wear, flash_refuses, injected_faults, stalls, watchdog_alone, heater_overrun, imu_faults, imu_reset, no_crystal,
     serial_and_adc, image_contract, image_end, motor_config, motor_one_writer, motor_trips, stock_limits, starts_ready,
     motor_sleep_option, host_logic)}
 CASES.update({name: (function,) for part in (whole_path, bus_cases, drive_cases) for name, function in part.CASES.items()})
@@ -1754,6 +1775,9 @@ MUTANTS = {
     "bench-rides-through": ("path-rules", "unlocked", B + "rules.h", '{"bench", 0, 200000', '{"bench", 1, 200000'),
     "bench-without-readings": ("path-rules", "unlocked", B + "rules.h", '{"bench", 0, 200000', '{"bench", 0, UINT32_MAX'),
     "bench-rules-in-flight": ("path-rules", "flightrules", B + "rules.h", "TIMING == Gimbal::Timing_Rule::FLIGHT ? FLIGHT_RULES : BENCH_RULES", "false ? FLIGHT_RULES : BENCH_RULES"),
+    "imu-repair-skips-one": ("imu-reset", "path", B + "sensors.cpp", "setup_step = imu_ok && !good && setup_lost ? 0 :", "setup_step = imu_ok && !good && setup_lost ? 2 :"),
+    "imu-power-alone-checked": ("imu-reset", "path", B + "sensors.cpp", "(setup_read & SETUP_MASK) == SETUP_VALUE", "(setup_read >> 16 & 15) == 15"),
+    "imu-not-settled": ("imu-reset", "path", B + "sensors.cpp", "good && now >= imu_good_from_us", "good"),
     "axes-assumed-calibrated": ("calibrated-axes", "unlocked", B + "control.cpp", "calibrated_axes &= static_cast<uint8_t>(~axis_bit(i));", "(void)joint;"),
     "imu-assumed-calibrated": ("calibrated-axes", "unlocked", B + "control.cpp", "imu.valid ? ALL_AXES : uint8_t{0}", "ALL_AXES"),
     "uncalibrated-not-reported": ("calibrated-axes", "unlocked", B + "control.cpp", "    published.uncalibrated_axes = output.uncalibrated_axes;\n", ""),

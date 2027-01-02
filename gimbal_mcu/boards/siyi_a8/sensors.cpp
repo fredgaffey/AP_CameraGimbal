@@ -18,38 +18,60 @@ namespace Siyi_A8 {
 
 namespace {
 
+struct Register_Setup {
+    uint8_t address, mask, value;
+};
+// [imu.setup]. A start writes them in this order, and so does a repair.
+constexpr Register_Setup IMU_SETUP[] = {
+    {0x4C, 0x80, 0x80}, {0x4E, 0x0C, 0x0C}, {0x4E, 0x0F, 0x0F}, {0x50, 0xFF, 0x42}, {0x4F, 0xFF, 0x42}, {0x52, 0xFF, 0x11}};
+constexpr uint8_t SETUP_COUNT = sizeof(IMU_SETUP) / sizeof(IMU_SETUP[0]);
+constexpr uint8_t SETUP_FIRST = 0x4C, SETUP_LENGTH = 7;  // one read covers them all
+// The same table as one little-endian number, so that a check takes two comparisons.
+constexpr uint64_t setup_bits(uint8_t Register_Setup::*part)
+{
+    uint64_t bits = 0;
+    for (const Register_Setup &setup : IMU_SETUP) {
+        bits |= static_cast<uint64_t>(setup.*part) << 8 * (setup.address - SETUP_FIRST);
+    }
+    return bits;
+}
+constexpr uint64_t SETUP_MASK = setup_bits(&Register_Setup::mask), SETUP_VALUE = setup_bits(&Register_Setup::value);
+constexpr uint32_t IMU_SETTLE_US = 50000;  // stock's wait after the setup
+
+constexpr uint8_t IMU_WHO_AM_I = 0x75, IMU_ID = 0x3D;  // [imu.who_am_i]
+
+// Command bytes: IMU read from 0x1D [imu.sample_read], encoder 0x0000.
+const uint8_t IMU_COMMAND[15] = {0x80 | 0x1D};
+const uint8_t ENCODER_COMMAND[2] = {0, 0};
+const uint8_t SETUP_CHECK[1 + SETUP_LENGTH] = {0x80 | SETUP_FIRST};
+const uint8_t IDENTITY_CHECK[2] = {0x80 | IMU_WHO_AM_I, 0};
+
 struct Device {
     uint32_t port;
     uint32_t pin;
     uint32_t length;
+    const uint8_t *command;
 };
 
-// [imu.chip_select] [angle.chip_select]. First the IMU power register, which stock also
-// checks before each sample (board-check item 8), then the sample, then enum Encoder, and
-// last the identity.
-constexpr Device DEVICES[] = {
-    {GPIOC, 10, 2}, {GPIOC, 10, 15}, {GPIOB, 3, 2}, {GPIOB, 4, 2}, {GPIOB, 5, 2}, {GPIOC, 10, 2}};
+// [imu.chip_select] [angle.chip_select]. First the IMU's setup registers, of which stock checks
+// one before each sample (board-check item 8), then the sample, then enum Encoder, and last the
+// identity.
+const Device DEVICES[] = {
+    {GPIOC, 10, sizeof(SETUP_CHECK), SETUP_CHECK}, {GPIOC, 10, sizeof(IMU_COMMAND), IMU_COMMAND},
+    {GPIOB, 3, 2, ENCODER_COMMAND}, {GPIOB, 4, 2, ENCODER_COMMAND}, {GPIOB, 5, 2, ENCODER_COMMAND},
+    {GPIOC, 10, 2, IDENTITY_CHECK}};
 constexpr uint8_t DEVICE_COUNT = 6, IDENTITY = 5;
 constexpr uint8_t SAMPLE = 1, FIRST_ENCODER = 2;
-constexpr uint8_t IMU_POWER = 0x4E, IMU_POWER_ON = 0x0F;
-constexpr uint8_t IMU_WHO_AM_I = 0x75, IMU_ID = 0x3D;  // [imu.who_am_i]
 constexpr uint8_t IDLE = 0xFF;
 constexpr uint8_t STUCK_LIMIT = 20;
 constexpr uint32_t IMU_STALE_US = 1000000;
 
 constexpr uint32_t RX = dma1_channel(4), TX = dma1_channel(5);
 
-// Command bytes are constant: IMU read from 0x1D [imu.sample_read], encoder 0x0000.
-const uint8_t IMU_COMMAND[15] = {0x80 | 0x1D};
-const uint8_t ENCODER_COMMAND[2] = {0, 0};
-const uint8_t POWER_CHECK[2] = {0x80 | IMU_POWER, 0};
-const uint8_t IDENTITY_CHECK[2] = {0x80 | IMU_WHO_AM_I, 0};
-const uint8_t POWER_REPAIR[2] = {IMU_POWER, IMU_POWER_ON};
-
 volatile uint8_t active = IDLE;  // written by the sensor interrupt only
 volatile bool round_wanted;
 bool intact;  // no byte too many or too few in this round
-uint8_t spi_receive[DEVICE_COUNT][16];
+alignas(4) uint8_t spi_receive[DEVICE_COUNT][16];
 Sensor_Frame frames[2];
 volatile uint8_t newest;
 volatile uint32_t completed;  // rounds, with or without a frame
@@ -57,12 +79,16 @@ volatile uint32_t accepted;   // frames
 volatile uint32_t timeouts;
 volatile uint32_t rejected;
 uint8_t stuck[ENCODER_COUNT];
-uint8_t last_imu[14];
+uint32_t last_imu[4];
 uint64_t imu_changed_us;
 bool imu_ok;
 uint8_t imu_id_read;
 Encoder_Registers registers;
-bool repairing;       // this round writes the power register instead of checking it
+uint64_t setup_read;    // as last read
+uint8_t setup_write[2];
+uint8_t setup_step = SETUP_COUNT;  // which entry of IMU_SETUP this round writes. At the end it reads them
+bool setup_lost;                   // the last read was wrong
+uint64_t imu_good_from_us;         // samples before this do not count
 
 void select(const Device &device, bool on)
 {
@@ -83,14 +109,12 @@ void transfer(uint8_t index)
     reg32(RX + DMA_CTRL) = DMA_PRIORITY_HIGH | DMA_MEMORY_STEP | DMA_DONE_IRQ;
     reg32(TX + DMA_CTRL) = DMA_PRIORITY_HIGH | DMA_MEMORY_STEP | DMA_TO_PERIPHERAL;
     reg32(RX + DMA_MEMORY) = reinterpret_cast<uint32_t>(spi_receive[index]);
-    const uint8_t *command = index == IDENTITY        ? IDENTITY_CHECK
-                             : index >= FIRST_ENCODER ? ENCODER_COMMAND
-                             : index == SAMPLE        ? IMU_COMMAND
-                             : repairing              ? POWER_REPAIR
-                                                      : POWER_CHECK;
+    const bool writing = index == 0 && setup_step < SETUP_COUNT;
+    const uint8_t *command = writing ? setup_write : device.command;
+    const uint32_t length = writing ? sizeof(setup_write) : device.length;
     reg32(TX + DMA_MEMORY) = reinterpret_cast<uint32_t>(command);
-    reg32(RX + DMA_COUNT) = device.length;
-    reg32(TX + DMA_COUNT) = device.length;
+    reg32(RX + DMA_COUNT) = length;
+    reg32(TX + DMA_COUNT) = length;
     select(device, true);
     reg32(RX + DMA_CTRL) = DMA_PRIORITY_HIGH | DMA_MEMORY_STEP | DMA_DONE_IRQ | DMA_ENABLE;
     reg32(TX + DMA_CTRL) =
@@ -127,6 +151,34 @@ int16_t big_endian(const uint8_t *p)
     return static_cast<int16_t>(p[0] << 8 | p[1]);
 }
 
+uint8_t setup_value(const Register_Setup &setup)
+{
+    const uint8_t kept = static_cast<uint8_t>(setup_read >> 8 * (setup.address - SETUP_FIRST) & ~setup.mask);
+    return kept | setup.value;
+}
+
+// A sensor that was reset has lost scales and filters as well as power. One wrong read costs its
+// sample. After a second every register is written again, one a round, and then the sensor has
+// time to start. Samples count again when all registers read right and that time is over.
+bool setup_good(uint64_t now)
+{
+    bool good = false;
+    if (setup_step < SETUP_COUNT) {
+        setup_step++;
+        imu_good_from_us = now + IMU_SETTLE_US;
+    } else {
+        memcpy(&setup_read, &spi_receive[0][1], sizeof(setup_read));
+        good = (setup_read & SETUP_MASK) == SETUP_VALUE;
+        setup_step = imu_ok && !good && setup_lost ? 0 : SETUP_COUNT;
+        setup_lost = !good && !setup_lost;
+    }
+    if (setup_step < SETUP_COUNT) {
+        setup_write[0] = IMU_SETUP[setup_step].address;
+        setup_write[1] = setup_value(IMU_SETUP[setup_step]);
+    }
+    return good && now >= imu_good_from_us;
+}
+
 // False if the round cannot be trusted. The last frame then stays as it is.
 bool finish()
 {
@@ -139,16 +191,20 @@ bool finish()
     Sensor_Frame &frame = frames[newest ^ 1];
     frame.time_us = now;
 
-    // A sensor that lost its setup is switched on again, and its data waits for a good check.
-    const bool powered = !repairing && (spi_receive[0][1] & IMU_POWER_ON) == IMU_POWER_ON;
-    repairing = imu_ok && !repairing && !powered;
+    const bool set_up = setup_good(now);
 
     const uint8_t *imu = &spi_receive[SAMPLE][1];
-    if (memcmp(imu, last_imu, sizeof(last_imu)) != 0) {
-        memcpy(last_imu, imu, sizeof(last_imu));
-        imu_changed_us = now;
+    uint32_t words[4];  // the 14 bytes at imu, and one on each side that does not count
+    memcpy(words, imu - 1, sizeof(words));
+    words[0] &= 0xFFFFFF00;
+    words[3] &= 0x00FFFFFF;
+    uint32_t changed = 0;
+    for (uint8_t i = 0; i < 4; i++) {
+        changed |= words[i] ^ last_imu[i];
+        last_imu[i] = words[i];
     }
-    frame.imu_valid = imu_ok && powered && now - imu_changed_us < IMU_STALE_US;
+    imu_changed_us = changed != 0 ? now : imu_changed_us;
+    frame.imu_valid = imu_ok && set_up && now - imu_changed_us < IMU_STALE_US;
     frame.temperature_raw = big_endian(imu);
     for (uint8_t i = 0; i < 3; i++) {
         frame.accel_raw[i] = big_endian(imu + 2 + 2 * i);
@@ -210,14 +266,14 @@ bool imu_write(uint8_t address, uint8_t value)
     return imu_access(address, value, unused);
 }
 
-bool imu_modify(uint8_t address, uint8_t clear, uint8_t set)
+bool imu_set(const Register_Setup &setup)
 {
     uint8_t value;
-    if (!imu_read(address, value)) {
+    if (!imu_read(setup.address, value)) {
         return false;
     }
-    const uint8_t wanted = static_cast<uint8_t>((value & ~clear) | set);
-    return imu_write(address, wanted) && imu_read(address, value) && value == wanted;
+    const uint8_t wanted = static_cast<uint8_t>((value & ~setup.mask) | setup.value);
+    return imu_write(setup.address, wanted) && imu_read(setup.address, value) && value == wanted;
 }
 
 bool encoder_word(const Device &device, uint8_t high, uint8_t &value)
@@ -259,11 +315,12 @@ bool imu_setup()
         return false;
     }
     delay_us(100000);
-    const bool ok = imu_modify(0x4C, 0x80, 0x80) && imu_modify(0x4E, 0x0C, 0x0C) &&
-                    imu_modify(0x4E, 0x03, 0x03) && imu_modify(0x50, 0xFF, 0x42) &&
-                    imu_modify(0x4F, 0xFF, 0x42) && imu_modify(0x52, 0xFF, 0x11) &&
-                    imu_write(0x76, 0);
-    delay_us(50000);
+    bool ok = true;
+    for (const Register_Setup &setup : IMU_SETUP) {
+        ok = ok && imu_set(setup);
+    }
+    ok = ok && imu_write(0x76, 0);
+    delay_us(IMU_SETTLE_US);
     return ok;
 }
 
