@@ -1,32 +1,72 @@
-# Gimbal MCU development
+# Gimbal MCU firmware
 
-Firmware for the small processor that holds a gimbal's camera level: it reads the IMU and the joint sensors
-and drives the motors. It is experimental and has run only in simulators and emulators.
+Replacement firmware for the motor controller of a camera gimbal. It stabilises the camera, drives the three motors
+and talks to the camera and the autopilot. The first target is the SIYI A8 mini (Nations N32G4FR, Cortex-M4F,
+144 MHz). The camera's own computer runs separate software in [`camera_app/`](../camera_app).
+
+**It has never run on a real gimbal.** Everything below was tested in simulation and by running the built image in an
+emulator. The default A8 image cannot drive the motors.
+
+## Layout
 
 | Folder | Contents |
 | --- | --- |
-| `core/` | Controller, stabiliser and protections. No hardware |
-| `protocols/` | Serial links: SIYI, MAVLink and our own messages to the camera's Linux |
-| `boards/` | One folder for each board. [siyi_a8](boards/siyi_a8/README.md) is the SIYI A8 mini, the only real one. The others are synthetic |
-| `sim/`, `tests/` | Simulated gimbal, and host tests |
+| [core/](core) | Portable C++17: attitude estimate, stabilising, pointing, limits and protections. No hardware access |
+| [protocols/](protocols) | MAVLink gimbal device, SIYI SDK and the private camera link |
+| [boards/siyi_a8/](boards/siyi_a8/README.md) | The A8 port: drivers, motor output, boot guard, USB, settings. Start with its README |
+| [boards/](boards) | Also synthetic boards for simulation |
+| [tools/](tools) | Installer, status reader and package builder for the A8 |
+| [sim/](sim) | Mechanical models, Renode platform |
+| [tests/](tests), [review/](review) | Host tests. Tests that need the A8 image are in `boards/siyi_a8/tests` |
+| [docs/](docs) | [Installing](docs/install.md), [first bench test](docs/first-bench-test.md), [USB findings](docs/usb-feasibility.md) |
 
-The [specification](../docs/gimbal-mcu.md) and the [plan](../docs/gimbal-mcu-plan.json) also describe work
-that is not done yet.
+The design is in the [specification](../docs/gimbal-mcu.md). Motor settings and limits come from the stock
+firmware. The [board README](boards/siyi_a8/README.md#where-the-limits-and-gains-come-from) says which do not.
 
-Run the tests from the repository root. They need a host C and C++ compiler, Python 3, Make and, for the core
-and profile tests, the GNU Arm toolchain. Set `GIMBAL_ARM_PREFIX` if it is not in
-`/opt/gcc-arm-none-eabi-10-2020-q4-major/bin/arm-none-eabi-`.
+## Build and test
 
-```sh
-make -f tools/dev.mk gimbal-mcu-test              # six baseline tests
-make -f tools/dev.mk gimbal-mcu-core-test         # controller rules, mutants, Cortex-M4F compile
-make -f tools/dev.mk gimbal-mcu-profiles-test     # profiles, linker maps, resource limits
-make -f tools/dev.mk gimbal-mcu-closed-loop-test  # A8 frames through controller and mechanics
-make -f tools/dev.mk gimbal-mcu-review-test       # past defects, model comparison, fuzzing
-```
+Run from the repository root, with `make -f tools/dev.mk TARGET`. Tests and images need Arm GCC 10: set
+`GIMBAL_ARM_PREFIX` if it is not in `/opt/gcc-arm-none-eabi-10-2020-q4-major/bin/arm-none-eabi-`.
 
-The last three write `build/gimbal_mcu/<run_id>/<task>/report.json` with a log, maps and
-traces. Replay a recorded run with `python3 -m gimbal_mcu.sim.trace <trace.ndjson>`.
+| Target | Checks | Also needs |
+| --- | --- | --- |
+| `gimbal-mcu-core-test` | Controller rules, and that broken versions fail | |
+| `gimbal-mcu-profiles-test` | Board profiles, memory and resource limits | |
+| `gimbal-mcu-closed-loop-test` | Controller with simulated mechanics | |
+| `gimbal-mcu-stabiliser-test` | Estimator and stabiliser on simulated gimbals with sensor and motor faults | Stock evidence for the comparison |
+| `gimbal-mcu-protocol-test` | Links against reference encoders, and fuzzing | |
+| `gimbal-mcu-review-test`, `gimbal-mcu-links-review-test` | Defects that reviews found | |
+| `gimbal-mcu-port` | Builds the A8 image, motors locked | |
+| `gimbal-mcu-port-test` | The A8 image in an emulator, its motor output against stock, and broken versions | Unicorn, stock image |
+| `gimbal-mcu-usbdev-test` | USB and the boot guard with the original loader | Unicorn, stock image |
+| `gimbal-mcu-updater-test`, `gimbal-mcu-install-test` | The installer, with cable pulls and power cuts | Unicorn, stock image |
+| `gimbal-mcu-renode-test`, `gimbal-mcu-renode-plant-test` | The controller on an emulated Cortex-M | Renode |
+
+* Unicorn: `pip install unicorn==2.1.4`, and set `GIMBAL_MCU_PYTHON` to that Python.
+* Stock image: `firmware/share/SIYI-A8-mini-V3-N32G4FR-full-512KiB.bin` of
+  [gimble-rev](https://github.com/fredgaffey/gimble-rev). Set `A8_MCU_IMAGE` to its path.
+* Stock evidence: `firmware/evidence` of the same repository. Set `GIMBAL_A8_EVIDENCE` to its path, and
+  `GIMBAL_REPLAY_PYTHON` to the Python with Unicorn.
+* `A8_JOBS` sets the number of parallel cases. The A8 suites take more than 20 minutes. Single cases run by name:
+  `$GIMBAL_MCU_PYTHON -B gimbal_mcu/boards/siyi_a8/tests/suite.py off-wins`.
+* Exit status 2 with `BLOCKED` means that a part can only be tested on hardware. It is not a pass.
+
+## Known problems
+
+Independent audits found these. Fixes are being written or are on the named branch, and are not in this one yet.
+
+* The camera asks the autopilot for its attitude at 10 Hz. The stabiliser needs more than 16 Hz, so it refuses
+  earth-frame targets, without telling the pilot.
+* Mounted upside down, the angles in SIYI message 0x0D make ArduPilot report a wrong camera direction.
+* Looking straight down, the camera software loses the yaw angle.
+* On the A8 the control step takes up to 169 us of its 138 us, and all interrupts of one tick 236 us of 203 us,
+  counted with every fetch waiting for flash. The A8 test `path-timing` fails for that reason.
+
+## Not known without hardware
+
+* Motor direction, strength, resistance and safe current
+* The motor driver's type and dead time. The MCU adds none, and neither does stock
+* Real timing of flash, interrupts and USB
 
 ## Controller
 
@@ -44,7 +84,7 @@ sample and at most one command per tick. Rules worth knowing before changing it
 One algorithm is compiled in: `pid_min` for torque, `pid_voltage` for a signed motor
 voltage or `servo_min` for position servos. Both PIDs call the C11 [axis_pid.c](axis_pid.c),
 which stays the numerical reference, but each refuses the other's gains. Board profiles
-under `boards/` hold every hardware number.
+under `boards/` hold every hardware number. All except `siyi_a8` are synthetic.
 
 ## Runaway and stall protection
 
@@ -161,7 +201,7 @@ angle error. It rejects excessive overshoot and final error. It keeps the baseli
 unless a candidate improves both the nominal response and a reversed step with
 25% more inertia. Tests check a third load independently.
 
-All gains and mechanical parameters are synthetic. The model omits axis coupling,
+All gains and mechanical parameters of this simulation are synthetic. The model omits axis coupling,
 gravity imbalance, base motion, dry friction and motor electronics. The test targets
 have no motor output or flashing path. The default SITL simulator and camera release
 packages are unchanged.

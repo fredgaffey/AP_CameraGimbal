@@ -14,6 +14,7 @@
 
 #include "../boards/sim_a8_voltage/profile.h"
 #include "../core/pointing.h"
+#include "../protocols/a8_units.h"
 #include "../protocols/adapter.h"
 #include "../protocols/link.h"
 #include "../protocols/mavlink_device.h"
@@ -82,6 +83,8 @@ struct Flight {
     P::Status status{};
     Command_Result last = Command_Result::NONE;
     uint32_t refused = 0;
+    uint32_t failure_flags = 0;
+    std::string heard;
     int siyi_mode = -1;
     double peak_speed = 0;  // of the camera, deg/s, since reset by a test
     View previous{};
@@ -152,12 +155,13 @@ struct Flight {
     // AP_Mount_MAVLink::send_target_angles and send_target_rates.
     void mavlink_target(const float q[4], const float rates[3], bool earth_frame, uint16_t extra = 0)
     {
-        uint8_t payload[32]{};
-        for (int i = 0; i < 4; i++) P::put_float(payload + 4 * i, q[i]);
-        for (int i = 0; i < 3; i++) P::put_float(payload + 16 + 4 * i, rates[i]);
-        P::put_u16(payload + 28, static_cast<uint16_t>((earth_frame ? 4 | 8 | 16 : 0) | extra));
-        payload[30] = 1;
-        payload[31] = 154;
+        namespace Field = P::Mavlink_Field::Gimbal_Device_Set_Attitude;
+        uint8_t payload[Field::SIZE]{};
+        for (int i = 0; i < 4; i++) P::put_float(payload + Field::Q + 4 * i, q[i]);
+        for (int i = 0; i < 3; i++) P::put_float(payload + Field::ANGULAR_VELOCITY_X + 4 * i, rates[i]);
+        P::put_u16(payload + Field::FLAGS, static_cast<uint16_t>((earth_frame ? 4 | 8 | 16 : 0) | extra));
+        payload[Field::TARGET_SYSTEM] = 1;
+        payload[Field::TARGET_COMPONENT] = 154;
         mavlink(284, payload, sizeof(payload));
     }
     void mavlink_angles(double roll, double pitch, double yaw, bool earth_frame, uint16_t extra = 0)
@@ -189,13 +193,19 @@ struct Flight {
     // AP_Mount_Siyi::send_target_angles: a proportional loop around the reported pose.
     void siyi_angles(double pitch, double yaw, bool earth_frame)
     {
-        const Pointing_Status &s = pointing.status();
+        uint8_t wire[12]{};
+        if (!P::sdk_pose(status, wire)) return siyi_rotate(0, 0, false);  // as without a recent reply
+        double now_pitch = P::get_i16(wire + 2) * 0.1 * DEG, now_yaw = -P::get_i16(wire) * 0.1 * DEG;
+        if (inverted) {  // GimbalMountingDirection::UPSIDE_DOWN
+            now_pitch = -std::remainder(now_pitch + M_PI, 2 * M_PI);
+            now_yaw = -now_yaw;
+        }
         double yaw_bf = earth_frame ? std::remainder(yaw - vehicle_rpy()[2], 2 * M_PI) : yaw;
         if (fabs(yaw_bf) > 135 * DEG) {
             yaw_bf = std::clamp(yaw_bf, -135 * DEG, 135 * DEG);
             earth_frame = false;
         }
-        siyi_rotate(100 * 1.5 * (pitch - s.angle_rad[PITCH]) / (90 * DEG), 100 * 1.5 * (yaw_bf - s.angle_rad[YAW]) / (90 * DEG), earth_frame);
+        siyi_rotate(100 * 1.5 * (pitch - now_pitch) / (90 * DEG), 100 * 1.5 * (yaw_bf - now_yaw) / (90 * DEG), earth_frame);
     }
     void angles(double pitch, double yaw, bool earth_frame)
     {
@@ -210,11 +220,12 @@ struct Flight {
             for (int i = 0; i < 3; i++) P::put_float(payload + 4 + 4 * i, static_cast<float>(rpy[i]));
             siyi(0x22, payload, sizeof(payload));
         } else {  // AUTOPILOT_STATE_FOR_GIMBAL_DEVICE
-            uint8_t payload[53]{};
+            namespace Field = P::Mavlink_Field::Autopilot_State_For_Gimbal_Device;
+            uint8_t payload[Field::SIZE]{};
             const Attitude a = plant.vehicle(now_us, inverted);
-            for (int i = 0; i < 4; i++) P::put_float(payload + 8 + 4 * i, a.quaternion_wxyz[i]);
-            payload[51] = 1;
-            payload[52] = 154;
+            for (int i = 0; i < 4; i++) P::put_float(payload + Field::Q + 4 * i, a.quaternion_wxyz[i]);
+            payload[Field::TARGET_SYSTEM] = 1;
+            payload[Field::TARGET_COMPONENT] = 154;
             mavlink(286, payload, sizeof(payload));
         }
     }
@@ -262,11 +273,25 @@ struct Flight {
             P::add_pointing(pointing.status(), now_us, status);
             link.update(now_us, status);
             uint8_t sent[256];
-            while (link.pull_external(sent, sizeof(sent), now_us)) {}
+            while (const size_t n = link.pull_external(sent, sizeof(sent), now_us)) listen(sent, n);
             while (link.pull_camera(sent, sizeof(sent), now_us)) {}
             const View v = camera();
             peak_speed = std::max({peak_speed, angle_deg(v.forward, previous.forward) * 1000, angle_deg(v.right, previous.right) * 1000});
             previous = v;
+        }
+    }
+    // What ArduPilot keeps of GIMBAL_DEVICE_ATTITUDE_STATUS.
+    void listen(const uint8_t *data, size_t size)
+    {
+        heard.append(reinterpret_cast<const char *>(data), size);
+        while (heard.size() >= 12) {
+            const uint8_t *p = reinterpret_cast<const uint8_t *>(heard.data());
+            const size_t whole = p[0] == 0xfd ? 12U + p[1] : 1U;
+            if (heard.size() < whole) return;
+            if (whole > 1 && (p[7] | p[8] << 8) == P::Mavlink_Field::Gimbal_Device_Attitude_Status::ID) {
+                failure_flags = P::get_u32(p + 10 + P::Mavlink_Field::Gimbal_Device_Attitude_Status::FAILURE_FLAGS);
+            }
+            heard.erase(0, whole);
         }
     }
     void run(double seconds, const std::function<void()> &each = nullptr)
@@ -674,6 +699,52 @@ void reach()
         below("unwound at the slew rate, deg/s", h.peak_speed, 110);
         below("heading regained, deg", angle_deg(h.camera().forward, wanted(0, -0.2, 0).forward), 0.7);
         h.healthy();
+    }
+}
+
+// The travel that the gimbal advertises is the travel that it has, and a target beyond it is reported.
+void travel()
+{
+    for (bool inverted : {false, true}) {
+        for (double pitch : {-90.0, -60.0, -25.0, 25.0, 60.0, 90.0}) {
+            test = "target at " + std::to_string(static_cast<int>(pitch)) + " degrees" + side(inverted);
+            Flight f(Driver::MAVLINK, inverted);
+            f.start();
+            f.autopilot = [pitch](Flight &x) { x.mavlink_angles(0, pitch * DEG, 0.3, false); };
+            f.run(5.0);
+            f.healthy();
+            uint8_t payload[P::DEVICE_INFORMATION_SIZE];
+            namespace Field = P::Mavlink_Field::Gimbal_Device_Information;
+            P::encode_information(payload, Flight::config(), f.status.mounting, 0);
+            const double low = P::get_float(payload + Field::PITCH_MIN) / DEG, high = P::get_float(payload + Field::PITCH_MAX) / DEG;
+            const bool offered = pitch >= low - 0.1 && pitch <= high + 0.1;
+            between("camera pitch, deg", -asin(f.camera().forward[2]) / DEG, std::clamp(pitch, low, high) - 1, std::clamp(pitch, low, high) + 1);
+            if (pitch > low + 1 && pitch < high - 1) yes("no limit in the failure flags", (f.failure_flags & 7) == 0);
+            if (!offered) yes("pitch limit in the failure flags", (f.failure_flags & 7) == 2);
+            between("direction reachable", offered, inverted ? pitch > -26 : pitch < 26, inverted ? pitch > -26 : pitch < 26);
+        }
+    }
+}
+
+// Headings at any rate of the vehicle's attitude: followed, or refused and said so. Never neither.
+void streams()
+{
+    for (bool inverted : {false, true}) {
+        for (unsigned hz : {4U, 5U, 8U, 10U, 16U, 20U, 25U, 40U, 50U}) {
+            test = "attitude at " + std::to_string(hz) + " Hz" + side(inverted);
+            Flight f(Driver::MAVLINK, inverted);
+            f.attitude_hz = hz;
+            f.start();
+            f.autopilot = [](Flight &x) { x.mavlink_angles(0, -0.3, 0.7, true); };
+            f.run(4.0);
+            f.healthy();
+            const double error = angle_deg(f.camera().forward, wanted(0, -0.3, 0.7).forward);
+            if (hz >= 20) {
+                below("on the heading, deg", error, 1);
+            } else if (error > 1) {
+                between("refusal told to Linux", f.status.refusal, static_cast<double>(Command_Result::NO_HEADING), static_cast<double>(Command_Result::NO_HEADING));
+            }
+        }
     }
 }
 
@@ -1100,6 +1171,8 @@ const struct { const char *name, *id; void (*run)(); } CASES[] = {
     {"refusals", "POINT-REFUSE", refusals},
     {"losses", "POINT-LOSS", losses},
     {"reach", "POINT-LIMIT", reach},
+    {"travel", "POINT-TRAVEL", travel},
+    {"streams", "POINT-STREAM", streams},
     {"lease", "POINT-LEASE", lease},
     {"speeds", "POINT-SPEED", speeds},
     {"forces", "POINT-FORCE", forces},

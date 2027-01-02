@@ -22,7 +22,7 @@ CORE = ("kinematics", "imu", "estimator", "sensor_guard", "vehicle_aid", "stabil
 # Everything from ArduPilot's bytes to the motor voltage.
 CHAIN = ("controller", "monitor", "pid_voltage", "profile", "trajectory", "pointing")
 POINTING_CASES = ("hold-mavlink-upright", "hold-mavlink-inverted", "hold-siyi-upright", "hold-siyi-inverted",
-                  "directions", "refusals", "losses", "reach", "lease", "speeds", "forces", "wiring", "inhibits")
+                  "directions", "refusals", "losses", "reach", "travel", "streams", "lease", "speeds", "forces", "wiring", "inhibits")
 VOLTAGE = "-DGIMBAL_ALGORITHM_PID_VOLTAGE"
 CASES = ("kinematics", "rates", "imu", "estimator", "aiding", "modes", "follow", "still", "faults", "stuck", "limits")
 REPLAY_PYTHON = Path(os.environ.get("GIMBAL_REPLAY_PYTHON", Path.home() / "gimble/.venv/bin/python"))
@@ -71,6 +71,8 @@ MUTATIONS = (
     ("attitude not checked", "pointing.cpp", "return Command_Result::NO_ATTITUDE;", "return Command_Result::ACCEPTED;", None, "refusals"),
     ("heading sign", "pointing.cpp", "goal.yaw_rad = -side * command", "goal.yaw_rad = side * command", None, "directions"),
     ("no joint limits", "stabiliser.cpp", "return feedback_rad + (wanted < low ? low : high) - joint;", "return target_rad;", None, "reach"),
+    ("upright travel for an inverted gimbal", "../protocols/types.h", "mounting == Mounting::INVERTED ? Travel", "false ? Travel", None, "travel"),
+    ("limit not reported", "../protocols/link.cpp", "beyond |= bit;", "", None, "travel"),
     ("lease lost by refusals", "controller.cpp", "output.command_result == pointing_->frame_result", "false", None, "losses"),
     ("expired rate goes on", "pointing.cpp", "now_us >= controller_.motion_expiry_us()", "false", None, "regressions expired-rate"),
     ("inverted heading report", "pointing.cpp", "inverted() ? stabilised_.heading_rad + PI_F", "inverted() ? stabilised_.heading_rad", None, "regressions heading-report"),

@@ -73,6 +73,8 @@
  *                          bit 1 motors off after a DISARM. They stay off until the power is
  *                          switched off and on, and all motion is refused from every link.
  *                          The state still says ready, so show this in its place.
+ *                          bit 2 the last target is beyond the travel, so the camera waits
+ *                          at the end of it.
  *      u32 boot_id         as in STATUS
  *    Linux answers each with 64, flags 09:
  *      u32 boot_id         from the message
@@ -95,6 +97,9 @@ enum apcam_gmcu_flag : uint8_t {
     APCAM_GMCU_CONTROL_FREE = 1, APCAM_GMCU_HAS_DISARM = 2, APCAM_GMCU_UNSAVED = 4, APCAM_GMCU_REDUCED = 8,
     APCAM_GMCU_REFUSAL_SHIFT = 4, APCAM_GMCU_REFUSAL_MASK = 15,
 };
+/* Refusals that Linux explains to the pilot. Gimbal::Command_Result has them all. */
+#define APCAM_GMCU_NO_ATTITUDE 13U
+#define APCAM_GMCU_NO_HEADING 14U
 enum apcam_gmcu_state : uint8_t {
     APCAM_GMCU_BOOT, APCAM_GMCU_CHECKS, APCAM_GMCU_READY,
     APCAM_GMCU_ACTIVE, APCAM_GMCU_FAULT, APCAM_GMCU_UPDATE_PENDING,
@@ -124,6 +129,7 @@ enum apcam_gmcu_result : uint8_t {
 #define APCAM_GMCU_HEALTH_SIZE 11U
 #define APCAM_GMCU_HORIZON_DEGRADED 1U
 #define APCAM_GMCU_MOTORS_LATCHED 2U
+#define APCAM_GMCU_LIMITED 4U /* the last target is beyond the travel */
 #define APCAM_GMCU_HEALTH_ANSWER_SIZE 4U
 #define APCAM_GMCU_READ_SIZE 17U
 #define APCAM_GMCU_READ_REPLY_SIZE 43U

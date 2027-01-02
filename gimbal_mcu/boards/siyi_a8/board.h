@@ -270,7 +270,7 @@ struct Board_Health {
 void board_health_update();  // main loop, 50 Hz
 // Faults of this unit, for the installer and the camera link. Zero is good. Bits 0 to 7 are
 // the board's, the rest the controller's. In a build with locked motors the controller refuses
-// its incomplete profile on purpose, and that one is left out.
+// its incomplete profile on purpose, and that one is left out. Bit 31: the image itself changed.
 uint32_t unit_faults();
 
 // Worst cases since the start

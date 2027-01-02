@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -35,6 +36,33 @@ def stamp(elf: bytes) -> bytes:
     return elf[:block] + up.BLOCK.pack(*values) + elf[block + up.BLOCK.size:]
 
 
+def flash_bytes(elf: bytes) -> bytes:
+    """What objcopy -O binary makes of a 32-bit ELF file: its loaded segments, with zeros between."""
+    start, = struct.unpack_from("<I", elf, 28)
+    size, count = struct.unpack_from("<HH", elf, 42)
+    parts = []
+    for i in range(count):
+        kind, offset, _, address, length = struct.unpack_from("<5I", elf, start + i * size)
+        if kind == 1 and length:
+            # The linker may put the file header into the first segment, below the image.
+            skip = max(0, up.proto.APP_LINK_ADDR - address)
+            parts.append((address + skip, elf[offset + skip:offset + length]))
+    image = bytearray(max(a + len(d) for a, d in parts) - up.proto.APP_LINK_ADDR)
+    for address, data in parts:
+        at = address - up.proto.APP_LINK_ADDR
+        image[at:at + len(data)] = data
+    return bytes(image)
+
+
+def stamp_checksum(elf: bytes) -> bytes:
+    """Store the size and the CRC-32 of the finished image. make() checks both again."""
+    at = find_once(elf, up.CHECK_MAGIC, "checksum block")
+    size = len(flash_bytes(elf))
+    elf = elf[:at] + up.CHECK_BLOCK.pack(up.CHECK_MAGIC, size, 0) + elf[at + up.CHECK_BLOCK.size:]
+    crc = up.image_checksum(flash_bytes(elf))[0]
+    return elf[:at] + up.CHECK_BLOCK.pack(up.CHECK_MAGIC, size, crc) + elf[at + up.CHECK_BLOCK.size:]
+
+
 def manifest(image: bytes, **more) -> dict:
     """Describes the image from its own identity block."""
     block = find_once(image, up.BLOCK_MAGIC, "identity block")
@@ -42,6 +70,8 @@ def manifest(image: bytes, **more) -> dict:
     over = up.proto.APP_LINK_ADDR + len(image) - up.proto.IMAGE_END
     if over > 0:
         raise SystemExit(f"a8_package: the image is {over} bytes too long, it would reach its saved settings")
+    if (crc := up.image_checksum(image))[0] != crc[1]:
+        raise SystemExit("a8_package: the checksum inside the image does not match it")
     return dict(schema=1, product="SIYI A8 mini", mcu="N32G4FR",
                 kind={v: k for k, v in up.KINDS.items()}[kind], motors_enabled=bool(motors),
                 version=up.version_text(word), build_id=build.hex(), link_address="0x08003800",
@@ -67,7 +97,7 @@ def main(arguments):
         make(data, arguments[2])
         return
     with open(arguments[2], "wb") as handle:
-        handle.write(stamp(data))
+        handle.write(stamp_checksum(stamp(data)))
     os.chmod(arguments[2], 0o755)
 
 
