@@ -1,5 +1,6 @@
 """What a debugger's fixed demand may do, and what wrong encoder counts may do. suite.py runs these cases."""
 import math
+import struct
 
 from trials import forked
 
@@ -19,6 +20,7 @@ def state(m):
 
 def ready(records=None, **options):
     m = S.machine("unlocked", records=records, **options)
+    m.encoders = [round(x) for x in S.whole_path.PLANT_NEUTRAL]  # where the plant's calibration has level
     need(m.boot(power_loss=True) == "application" and m.run(1.3) is None, "no start")
     m.put("motor_bench_permits", 15)
     return m
@@ -105,8 +107,8 @@ def fixed_limits():
             granted(m, 1.0)
             m.sense = sense
             need(m.run(0.3, until=lambda x: x.motors() != "driven") is None and m.motors() != "driven", "goes on in the fault")
-            for _ in range(60):
-                need(m.run(0.04) is None, "reset")
+            for _ in range(27):
+                need(m.run(0.055) is None, "reset")
                 ask(m, 1.0)
                 need(m.motors() != "driven", f"driven in the fault, state {state(m)}")
             m.sense = None
@@ -202,4 +204,131 @@ def encoder_jumps():
     return f"{len(found)} patterns"
 
 
-CASES = {"fixed-limits": fixed_limits, "encoder-jumps": encoder_jumps}
+def member(path):
+    """Where a part of the controller lies in RAM, from the debug information of the image."""
+    elf = S.BUILD / (S.PREFIX + "unlocked") / "app.elf"
+    text = S.subprocess.run([S.ARM + "objdump", "--dwarf=info", "-C", str(elf)], capture_output=True, text=True, check=True).stdout
+    entries, open_at = {}, {}  # offset: (tag, attributes, children)
+    for block in S.re.split(r"\n(?= <[0-9a-f]+><[0-9a-f]+>: Abbrev)", text)[1:]:
+        depth, at, tag = S.re.match(r" <([0-9a-f]+)><([0-9a-f]+)>: Abbrev Number: \d+(?: \((\w+)\))?", block).groups()
+        fields = {k: v.split("): ")[-1].strip() for k, v in S.re.findall(r"DW_AT_(\w+)\s*: (.*)", block)}
+        entries[int(at, 16)] = open_at[int(depth)] = tag, fields, []
+        if int(depth):
+            open_at[int(depth) - 1][2].append(int(at, 16))
+    kind = next(at for at, (tag, fields, children) in entries.items()
+                if tag == "DW_TAG_class_type" and fields.get("name") == "Pointing" and children)
+    address = S.symbols(elf)["pointing_memory"]
+    for name in path.split("."):
+        found = [entries[c][1] for c in entries[kind][2] if entries[c][0] == "DW_TAG_member" and entries[c][1].get("name") == name]
+        need(len(found) == 1, f"no {name} of {path} in the debug information")
+        address += int(found[0]["data_member_location"])
+        kind = int(found[0]["type"].strip("<>"), 16)
+        while entries[kind][0] in ("DW_TAG_typedef", "DW_TAG_const_type"):
+            kind = int(entries[kind][1]["type"].strip("<>"), 16)
+    return address
+
+
+def still(neutral=None, **moved):
+    """A machine whose joints do not move, so that the motors work as hard as they are asked to."""
+    neutral = neutral or S.whole_path.PLANT_NEUTRAL
+    m = S.whole_path.board(records=S.calibration(aims=neutral))
+    flight = S.whole_path.Flight(m)
+    m.sense, m.encoders = None, [round(x) + moved.get(k, 0) for k, x in zip(("yaw", "roll", "pitch"), neutral)]
+    return m, flight
+
+
+def load_kept():
+    """How long a motor worked hard is known after a new arm and a saved setting, and ends the drive in time."""
+    m, flight = still(yaw=100)
+    at = member("controller_.load_.state_.hot_us") + 2 * 4  # yaw
+
+    def hot():
+        return m.r32(at) / 1e6
+
+    def drive():
+        m.put("motor_bench_request", 2)
+        flight.until(lambda: m.motors() == "driven", 1.0, "drive")
+
+    def rest(seconds):
+        m.put("motor_bench_request", 0)
+        need(m.run(seconds) is None and m.motors() != "driven" and state(m) == S.whole_path.READY, f"state {state(m)}")
+    S.whole_path.start(m, flight)
+    m.run(0.3)
+    before = hot()
+    m.run(1.0)
+    need(0.99 < hot() - before < 1.01, f"{hot() - before} s of load counted in 1 s")
+    m.w32(at, 80000000)
+    rest(0.2)
+    need(79.7 < hot() < 79.9, f"{hot()} s left of 80 after a rest of 0.2")
+    drive()
+    need(hot() > 79.0, f"{hot()} s left of 80 after a new arm")
+    rest(0.1)
+    need(S.whole_path.write_parameter(flight, "yaw_rate_max", 60.0) == (0, 60.0), "not saved")
+    need(hot() > 78.0, f"{hot()} s left of 80 after a saved setting")
+    need(m.run(1.0) is None and state(m) == S.whole_path.READY, f"state {state(m)}")
+    drive()
+    m.run(0.6)
+    m.w32(at, 86900000)
+    began = m.time
+    m.run(0.5, until=lambda x: x.motors() != "driven")
+    need(m.motors() != "driven" and m.time - began < 200000, f"{m.motors()} with {hot()} s of load")
+    need(hot() > 86.9, f"{hot()} s")
+    return f"off at {hot():.2f} s"
+
+
+def acceleration_setting():
+    """A lowered acceleration slows the target of a pointing command in the same proportion."""
+    moved = {}
+    for setting in (75.0, 10.0):
+        m, flight = still()
+        flight.until(lambda: state(m) == S.whole_path.READY, 2.5, "READY")
+        if setting != 75.0:
+            reply = S.whole_path.write_parameter(flight, "pitch_accel_max", setting)
+            need(reply == (0, setting), f"not saved: {reply}")
+        S.whole_path.start(m, flight)
+        at = member("stabiliser_.target_pitch_")
+
+        def target():
+            return math.degrees(struct.unpack("<f", m.uc.mem_read(at, 4))[0])
+        m.run(1.0)
+        began = target()
+        flight.siyi(0x0E, struct.pack("<2h", 0, -200))
+        need(m.run(0.1) is None and m.motors() == "driven", m.motors())
+        moved[setting] = began - target()
+    for setting, angle in moved.items():
+        need(0.7 < angle / (setting * 0.1 ** 2 / 2) < 1.15, f"{setting} deg/s2 moved the target {angle:.3f} deg in 0.1 s")
+    return ", ".join(f"{k:.0f} deg/s2: {v:.3f} deg" for k, v in moved.items())
+
+
+def dead_encoder():
+    """A count of 0 or 4095 from power-up on is a dead line, also where the joint could be there. It must not
+    arm. The same joint with any other count does. A line that dies later stops the motors."""
+    for neutral, dead in ((40, 0), (4055, 4095)):
+        for count in (dead, neutral):
+            m, flight = still((3500, neutral, 2900))
+            m.encoders[1] = count
+            flight.until(lambda: m.next_tick is not None, 1.5, "start")
+            flight.answer()
+            m.put("motor_bench_permits", 15)
+            m.put("motor_bench_request", 2)
+            driven = []
+            for _ in range(25):
+                need(m.run(0.1) is None, "reset")
+                driven.append(m.motors() == "driven")
+                if driven[-1]:
+                    break
+            if count == dead:
+                status = flight.status(0.6)
+                need(not any(driven) and state(m) == S.whole_path.CHECKS, f"armed with a dead line at {dead}, state {state(m)}")
+                need(status["uncalibrated"] == 1, f"roll not named: {status}")
+            else:
+                need(driven[-1], f"{count}: state {state(m)}, faults {S.whole_path.faults(m):#x}")
+    m, flight = still()
+    S.whole_path.start(m, flight)
+    m.encoders[1] = 0
+    m.run(0.05, until=lambda x: x.motors() != "driven")
+    need(m.motors() != "driven", "drives on with a line that died")
+
+
+CASES = {"fixed-limits": fixed_limits, "encoder-jumps": encoder_jumps, "load-kept": load_kept,
+         "acceleration-setting": acceleration_setting, "dead-encoder": dead_encoder}

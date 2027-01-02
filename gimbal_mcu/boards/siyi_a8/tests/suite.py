@@ -73,7 +73,7 @@ def need(condition, message):
 def build(name, source=SOURCE, variant=None):
     return subprocess.run(
         ["make", "-s", "-f", str(source / "boards/siyi_a8/build.mk"), f"SRC={source}", f"OUT={BUILD / name}",
-         f"DEFINES={VARIANTS[variant or name]}", f"CORE={SOURCE}"], cwd=ROOT, capture_output=True, text=True)
+         f"DEFINES={VARIANTS[variant or name]}", f"CORE={source if (source / 'core').exists() else SOURCE}"], cwd=ROOT, capture_output=True, text=True)
 
 
 def files(variant):
@@ -1838,6 +1838,9 @@ MUTANTS = {
     "trim-scale-unchecked": ("user-trim", "unlocked", B + "storage.cpp", "user_accel && Gimbal::accel_scale_good(factory + trim)", "user_accel && Gimbal::accel_scale_good(factory + 0.0f * trim)"),
     "trim-refused-silently": ("user-trim", "unlocked", B + "health.cpp", " || calibration_trim_refused()", ""),
     "unfit-settings-win": ("path-settings-unfit", "unlocked", B + "settings_flash.cpp", "const bool fit = settings_fit(data);", "const bool fit = true;"),
+    "load-forgotten": ("load-kept", "unlocked", "core/pointing.cpp", "    controller_.set_load(load);", "    (void)load;"),
+    "acceleration-ignored": ("acceleration-setting", "unlocked", "core/pointing.cpp", "lesser(axis.accel_max_radss, config.accel_max_radss[i])", "config.accel_max_radss[i]"),
+    "dead-encoder-arms": ("dead-encoder", "unlocked", "core/sensor_guard.cpp", "alive_[i] || (!bad && raw != 0 && raw != ENCODER_COUNTS - 1U)", "true"),
     "first-tick-by-count": ("tick-wraps", "unlocked", B + "main.cpp", "|| !round_asked)", "|| tick_count() == 1)"),
     "imu-repair-skips-one": ("imu-reset", "path", B + "sensors.cpp", "setup_step = imu_ok && !good && setup_lost ? 0 :", "setup_step = imu_ok && !good && setup_lost ? 2 :"),
     "imu-power-alone-checked": ("imu-reset", "path", B + "sensors.cpp", "(setup_read & SETUP_MASK) == SETUP_VALUE", "(setup_read >> 16 & 15) == 15"),
@@ -1882,11 +1885,14 @@ MUTANTS = {
 
 
 def mutate(folder, path, old, new):
-    """A copy of the board sources with one deliberate defect."""
+    """A copy of the board sources, and of the core if it is there, with one deliberate defect."""
     shutil.rmtree(folder, ignore_errors=True)
     source = folder / "source"
-    for part in ("boards/siyi_a8", "drivers"):
+    for part in ("boards/siyi_a8", "drivers") + (("core", "protocols") if path.startswith("core/") else ()):
         shutil.copytree(SOURCE / part, source / part, ignore=shutil.ignore_patterns("tests"))
+    if path.startswith("core/"):
+        for file in SOURCE.glob("axis_pid.*"):
+            shutil.copy(file, source)
     text = (source / path).read_text()
     need(text.count(old) == 1 or old.startswith("#if"), f"defect no longer applies to {path}")
     (source / path).write_text(text.replace(old, new))
