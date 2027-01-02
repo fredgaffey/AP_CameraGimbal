@@ -82,10 +82,11 @@ public:
     Degraded degraded() const { return degraded_; }
     const Axis_Protection &limits() const { return limits_; }
 
+    float undegraded_limit() const;
+
 private:
     float joint_demand(const Axis_Output &demand) const;
     bool effort() const { return full_limit_ > 0.0f; }
-    float undegraded_limit() const;
     bool opposed(uint64_t now_us, float angle_rad, float rate_rads);
     bool probe(uint64_t now_us, float angle_rad, float speed_rads);
     void begin_probe(uint64_t now_us, float angle_rad);

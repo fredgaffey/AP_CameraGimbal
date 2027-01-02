@@ -112,6 +112,7 @@ MUTATIONS = (
     ("a good reading clears a bad line", "sensor_guard.cpp", "counter ? static_cast<uint16_t>(counter - 1U) : uint16_t{0}", "0", None, "audit_cases jump"),
     ("any joint at its limit hides a stopped encoder", "stabiliser.cpp", "|| speed[i] < SENT_RADS)", "|| true)", None, "control_cases frozen"),
     ("kinds of bad readings counted apart", "sensor_guard.cpp", "encoder_bad_[i], bad || jump,", "encoder_bad_[i], bad,", None, "control_cases mixed"),
+    ("load of one voltage in four", "pointing.cpp", "controller_.applied(input.time_us, applied_v_);", "if (tick_ % 4U == 0) { controller_.applied(input.time_us, applied_v_); }", None, "control_cases heat"),
     ("overload never stops", "controller.cpp", "load_.off() ? fault_bit(Fault::OVERLOAD) : 0U", "0U", None, "load_cases"),
     ("overload skips the neutral pose", "pointing.cpp", "if (output.recentre) {", "if (false) {", None, "load_cases"),
     ("still yaw is a stuck encoder", "sensor_guard.cpp", "if (follows && flight_ && stuck) {", "if (false) {", None, "review2/orbit"),

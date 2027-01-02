@@ -248,21 +248,26 @@ uint32_t Controller::check_sample(uint64_t now_us, const Sample &sample)
 // Runs in every state: a motor cools whether or not a fault is latched.
 void Controller::watch_load(uint64_t now_us)
 {
+    if (pointing_) {
+        return;  // it reports every voltage with applied()
+    }
     float voltage_v[AXIS_COUNT];
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         const bool driven = state_ == State::ACTIVE && profile_.axis[i].drive == Drive_Kind::VOLTAGE;
         voltage_v[i] = driven ? axis_[i].monitor.demand() : 0.0f;
     }
+    applied(now_us, voltage_v);
+}
+
+// The clocks of the load run on what the motors had since the last call.
+void Controller::applied(uint64_t now_us, const float (&voltage_v)[AXIS_COUNT])
+{
     // A clock that stood still or jumped cools nothing.
     constexpr uint64_t STEP_MAX_US = 2000000;
     const uint64_t elapsed_us = now_us > loaded_us_ ? now_us - loaded_us_ : 0;
     loaded_us_ = now_us;
     load_.step(voltage_v, elapsed_us < STEP_MAX_US ? static_cast<uint32_t>(elapsed_us) : 0U);
-    for (uint8_t i = 0; i < AXIS_COUNT && load_.recentre(); i++) {
-        if (present_axes_ & axis_bit(i)) {
-            axis_[i].trajectory.move_to(profile_.axis[i].centre_rad);
-        }
-    }
+    recentre_ = recentre_ || load_.recentre();
 }
 
 uint32_t Controller::check_motion(uint64_t now_us, const Sample &sample)
@@ -455,7 +460,7 @@ void Controller::publish(Output &output) const
     output.drive_fault_time_us = drive_fault_time_us_;
     output.uncalibrated_axes = uncalibrated_axes_;
     output.lease_source = lease_source_;
-    output.recentre = state_ == State::ACTIVE && load_.recentre();
+    output.recentre = state_ == State::ACTIVE && recentre_;
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         output.setpoint_rad[i] = pointing_ ? pointing_->setpoint_rad[i] : axis_[i].trajectory.setpoint_rad();
         output.setpoint_rads[i] = pointing_ ? 0.0f : axis_[i].trajectory.setpoint_rads();
@@ -490,6 +495,11 @@ void Controller::step(uint64_t now_us, const Sample &input, const Command *reque
     const uint32_t time_faults = state_ == State::BOOT || !configured_ ? 0U : check_time(now_us);
     last_us_ = now_us;
     watch_load(now_us);
+    for (uint8_t i = 0; i < AXIS_COUNT && recentre_; i++) {
+        if (present_axes_ & axis_bit(i)) {
+            axis_[i].trajectory.move_to(profile_.axis[i].centre_rad);
+        }
+    }
     uncalibrated_axes_ = static_cast<uint8_t>(present_axes_ & ~sample.calibrated_axes);
     if (sample.drive_fault_axes && configured_ && !(fault_bits_ & fault_bit(Fault::DRIVE))) {
         const bool known = sample.drive_fault_time_us && sample.drive_fault_time_us <= now_us;
@@ -557,6 +567,7 @@ void Controller::step(uint64_t now_us, const Sample &input, const Command *reque
         }
     }
     publish(output);
+    recentre_ = false;
     stop_unseen_ = false;
     pointing_ = nullptr;
 }
