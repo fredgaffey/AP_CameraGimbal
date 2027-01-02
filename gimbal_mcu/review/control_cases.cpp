@@ -71,17 +71,18 @@ bool heat()
         constexpr int signal[] = {1800, 0, -1800, 0}; // 1 kHz, 27.5 deg/s gyro vibration
         x.in.imu.gyro[2] += signal[x.tick % 4];
     };
-    int hot = 0, trip = 0;
+    int hot = 0, trip = 0, off = 0;
     for (int i = 1; i <= 8000; ++i) {
         replay.step(r.volts, 250);
         hot += fabs(r.volts[ROLL]) > 1.9f;
         if (!trip && replay.off()) trip = i;
         r.step();
+        if (!off && !r.out.enabled_axes) off = i;
     }
     const auto after = r.pointing.motor_load().hot_us[ROLL];
     printf("hot %d/8000, replay off at %.4f s, controller %.4f -> %.4f s, enabled %u\n",
            hot, trip / 4000., before.hot_us[ROLL] * 1e-6, after * 1e-6, r.out.enabled_axes);
-    return trip && hot > 4000 && live(r) && after < before.hot_us[ROLL];
+    return !trip || abs(off - trip) > 40;  // 10 ms
 }
 
 // An encoder stops while another joint waits at its limit, and its own joint is sent away.
@@ -201,7 +202,7 @@ bool turns()
     });
     printf("north requested, yaw %.2f -> %.2f deg, peak change %.2f deg\n",
            before, r.plant.heading() / D, moved);
-    return live(r) && r.pointing.status().heading_valid && before < -130 && moved < 1;
+    return !live(r) || !r.pointing.status().heading_valid || (fabs(before) > 3 || fabs(r.plant.heading() / D) > 1);
 }
 
 bool bank()
