@@ -1,7 +1,8 @@
 # First motor test
 
-One motor at a time, weak and brief, started over USB. It needs its own image, `motor-test`. No part of it has
-run on a gimbal. The camera stays limp except during a test, which ends by itself within 2.4 seconds.
+One motor at a time, weak and brief, started over USB. It needs its own image, `motor-test`. It has
+run on one real gimbal. The camera stays limp except during a test, which ends by itself within 2.4 seconds,
+and during [live control](#live-control).
 
 Supply 12 V, current limit 1 A. Hold the base. Leave the joint free and near the middle of its travel:
 roll within 9 degrees of centre. Wait 10 seconds after power-up.
