@@ -68,9 +68,9 @@ COMMANDS = {
 }
 STABILISER = "python3 -B -m gimbal_mcu.tests.run_stabiliser "    # its units are the cases "stabiliser/..."
 # Long cases, and into how many parts they go. See trials.py. The parts are cases of their own, "port/off-wins@2of8".
-PARTS = {"joined/stop-path-at-every-instruction": 6, "joined/request-before-a-stop": 6, "joined/disarm-lasts": 6,
+PARTS = {"joined/stop-path-at-every-instruction": 6, "joined/request-before-a-stop": 12, "joined/disarm-lasts": 6,
          "joined/disarm-outlives-resets": 6, "joined/not-no-latch": 6, "joined/not-request-outlives-stop": 6,
-         "joined/not-stop-not-counted-first": 6, "joined/not-forgotten-by-reset": 6, "joined/not-random-words-latch": 6}
+         "joined/not-stop-not-counted-first": 12, "joined/not-forgotten-by-reset": 6, "joined/not-random-words-latch": 6}
 # For each push: under two minutes with the builds, on four cores and without the stock image.
 QUICK = ("host/simulation", "host/profiles", "host/links-review", "host/review-findings", "updater/simulation",
          "port/stalls", "port/stack-margin", "port/injected-faults", "port/early-crash-startup", "port/early-hang-startup",

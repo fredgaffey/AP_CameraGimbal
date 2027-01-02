@@ -497,8 +497,9 @@ CASES = {f.__name__.replace("_", "-"): f for f in (usb_during_control, usb_durin
                                                    stop_path_at_every_instruction)}
 
 
-MUTANTS = {"no-latch": (("disarm-lasts", "disarm-at-any-time", "disarm-outlives-resets"), "motor.cpp",
-                        "    motor_bench_stops = motor_bench_stops + 1;\n    motors_record(MOTORS_LATCHED);\n", ""),
+NO_LATCH = ("motor.cpp", "    motor_bench_stops = motor_bench_stops + 1;\n    motors_record(MOTORS_LATCHED);\n", "")
+MUTANTS = {"no-latch": (("disarm-lasts",), *NO_LATCH),
+           "no-latch-before-ready": (("disarm-at-any-time",), *NO_LATCH),
            "request-outlives-stop": (("request-before-a-stop",), "motor.cpp", "motor_bench_after == motor_bench_stops ? motor_bench_request : STOP", "motor_bench_request"),
            "stop-not-counted-first": (("request-before-a-stop",), "motor.cpp", "    motor_bench_stops = motor_bench_stops + 1;\n    motors_record(MOTORS_LATCHED);\n    motor_stop();",
                                       "    motors_record(MOTORS_LATCHED);\n    motor_stop();\n    motor_bench_stops = motor_bench_stops + 1;"),
