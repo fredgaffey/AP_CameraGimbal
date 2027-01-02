@@ -152,7 +152,7 @@ struct Run {
             const bool now = joint > axis.max_rad + axis.travel_margin_rad || joint < axis.min_rad - axis.travel_margin_rad ||
                              fabs(r.pointing.status().rate_rads[i]) > .99 * axis.overspeed_rads;
             inside[i] = now ? 0 : inside[i] + 1;
-            beyond_s[i] = inside[i] >= 4 ? 0 : beyond_s[i] + .00025;  // the controller looks once per millisecond
+            beyond_s[i] = inside[i] >= 8 ? 0 : beyond_s[i] + .00025;  // the controller looks each millisecond, and is judged up to one later
         }
     }
 
