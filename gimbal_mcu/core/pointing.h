@@ -77,7 +77,8 @@ private:
     bool inverted() const { return stabilised_.mount == Mount::INVERTED; }
     Command_Result frame_result(const Command &command) const;
     void apply(const Command &command);
-    void end_rates();
+    void finish(uint8_t axes);
+    float ceiling(uint8_t axis) const;
     void queue(const Command &command);
     bool entitled(const Command &command) const;
     void supervise(uint64_t now_us, Output &output);
@@ -98,8 +99,8 @@ private:
     uint32_t tick_{}, ticks_per_ms_{1};
     uint64_t drive_fault_time_us_{};
     uint8_t drive_fault_axes_{}, uncalibrated_axes_{};  // seen since the controller last ran
-    uint8_t moving_axes_{};  // of the last command
-    bool has_pending_{}, has_stop_{}, moving_{};
+    uint8_t moving_axes_{};  // of the last command, until its motion is over
+    bool has_pending_{}, has_stop_{};
 };
 
 }  // namespace Gimbal

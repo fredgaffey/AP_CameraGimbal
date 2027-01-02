@@ -1,3 +1,5 @@
+#include <string.h>
+
 #include "settings_flash.h"
 
 #include "board.h"
@@ -199,11 +201,15 @@ bool settings_flash_load(uint32_t (&record)[SETTINGS_WORDS])
     if (worn) {
         page = noted_in;
     }
+    const bool refused = !found && (first_free(0) != 0 || first_free(1) != 0);
     next_slot = first_free(page);
     if (!worn && SLOTS - next_slot < SPARE_SLOTS) {  // nearly full, or not in use for settings yet
         find_room(found, record);
     }
-    return found;
+    if (refused) {
+        memset(record, 0, sizeof(record));  // no valid layout, so the owner reports it
+    }
+    return found || refused;
 }
 
 bool settings_flash_save(const uint32_t (&record)[SETTINGS_WORDS])

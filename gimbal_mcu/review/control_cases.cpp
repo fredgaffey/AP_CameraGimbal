@@ -205,6 +205,84 @@ bool turns()
     return !live(r) || !r.pointing.status().heading_valid || (fabs(before) > 3 || fabs(r.plant.heading() / D) > 1);
 }
 
+// Yaw follows its targets for long enough that its motor is known to be right.
+void follow(Rig &r, double to)
+{
+    start(r);
+    for (int i = 0; i < 6; i++) {
+        r.fly(2, order(Mode::ANGLE, Y, 0, 0, 0, (i % 2 ? to : 40) * D));
+    }
+    r.fly(1);
+    require(live(r) && fabs(r.pointing.status().angle_rad[YAW] - to * D) < D, "yaw has followed for a long time");
+}
+
+void move(Rig &r, double step_deg)
+{
+    r.plant.joint[YAW] += step_deg * D;
+    r.plant.rate[YAW] = step_deg * D * 4000;
+    r.in.encoder.count[YAW] = r.plant.count(YAW, Sim::neutral_count(YAW));
+}
+
+// A hand pulls a motor that is known to be right past its limit. To turn the drive around then, for a
+// trial, would throw the joint onto its stop.
+bool outward()
+{
+    Rig r;
+    follow(r, 131);
+    const double from = r.plant.joint[YAW];
+    bool tried = false;
+    r.tamper = [&](Rig &x) {
+        x.plant.joint[YAW] = fmax(x.plant.joint[YAW], from);
+        move(x, .01);
+        tried = tried || x.out.probing;
+    };
+    r.run(.15);
+    require(r.plant.joint[YAW] - from > 5 * D && r.volts[YAW] < -1, "pulled past the limit against the drive");
+    printf("pulled from %.1f to %.1f deg, tried %d\n", from / D, r.plant.joint[YAW] / D, tried);
+    return tried || !live(r);
+}
+
+// A hand pulls a joint, and lets it swing back in the moment when the drive is turned around for a trial.
+// That looks like a reversed motor once, which is no proof against a motor that has followed.
+bool jerk()
+{
+    Rig r;
+    follow(r, 80);
+    int trial = 0;
+    r.tamper = [&](Rig &x) {
+        trial += x.out.probing;
+        if (trial < 160) {  // 40 ms
+            move(x, trial ? -.02 : .01);
+        }
+    };
+    r.run(1.5);
+    printf("turned back for %d ticks of a trial, faults %#x\n", trial, r.out.fault_bits);
+    require(trial > 20, "a trial was running");
+    return !live(r);
+}
+
+// The vehicle turns on while yaw waits at its limit for a locked heading. The camera then turns with the
+// vehicle and no count changes, which is no stopped encoder.
+bool waiting()
+{
+    Rig r;
+    start(r, true);
+    send(r, order(Mode::HOLD, Y, Y, 0, 0, 0));
+    r.vehicle = [](double t) { return Own::Vehicle{{0, 0, 40 * D * fmin(fmax(t - 4, 0), 6)}, {}}; };
+    r.fly(5.5);
+    bool limited = false;
+    const double rest = r.plant.joint[YAW];  // by friction
+    r.tamper = [rest](Rig &x) {
+        x.plant.joint[YAW] = rest;
+        x.plant.rate[YAW] = 0;
+        x.in.encoder.count[YAW] = x.plant.count(YAW, Sim::neutral_count(YAW));
+    };
+    r.run(1.2, [&] { limited = limited || r.pointing.status().limited_axes == Y; });
+    printf("yaw waited %d, sensor bits %#x, enabled %d\n", limited, r.pointing.status().sensor_faults, r.out.enabled_axes);
+    require(limited, "yaw at its limit");
+    return !live(r) || r.pointing.status().sensor_faults;
+}
+
 bool bank()
 {
     // A level camera turning right at 20 m/s. Specific force is rightward
@@ -284,7 +362,7 @@ bool one_khz()
 struct Case { const char *name; bool (*run)(); };
 constexpr Case cases[] = {
     {"frozen", frozen}, {"mixed", mixed}, {"heat", heat}, {"probe", probe},
-    {"takeover", takeover}, {"one-khz", one_khz}, {"turns", turns}, {"bank", bank}
+    {"takeover", takeover}, {"one-khz", one_khz}, {"turns", turns}, {"bank", bank}, {"outward", outward}, {"jerk", jerk}, {"waiting", waiting}
 };
 } // namespace
 

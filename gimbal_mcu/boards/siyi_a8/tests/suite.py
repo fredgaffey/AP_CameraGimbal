@@ -7,6 +7,7 @@ Exit status: 0 all passed, 1 a case failed, 2 nothing failed but a case was bloc
 """
 import argparse
 import json
+import math
 import os
 import random
 import re
@@ -28,7 +29,7 @@ import drive_cases
 import trials
 import whole_path
 from machine import APP, ARM, COMPARES, FF, FLASH, MARKS, PHASES, READY, RETAINED, SETTINGS, STATE, Machine, PowerCut, \
-    flash_image, symbols
+    calibration, flash_image, symbols
 
 ROOT = Path(__file__).resolve().parents[4]
 SOURCE = ROOT / "gimbal_mcu"
@@ -56,7 +57,7 @@ VARIANTS = {
     "sleep": f"{TEST} -DSIYI_A8_MOTOR_UNLOCK=1 -DSIYI_A8_HEATER=1 -DSIYI_A8_OFF_DRIVES_PA9_LOW=1",
 }
 OUTPUT_STATE = 64         # offset of Output::state, which faults follow
-IMU_RECORD, IMU_VALID = 28, 852  # offsets in Calibration
+IMU_RECORD, IMU_VALID, HEATER_RECORD = 28, 852, 856  # offsets in Calibration
 PREFIX = ""  # a mutant's directory while its check runs
 CHECKED = SOURCE  # the sources that host-logic compiles
 
@@ -73,7 +74,7 @@ def need(condition, message):
 def build(name, source=SOURCE, variant=None):
     return subprocess.run(
         ["make", "-s", "-f", str(source / "boards/siyi_a8/build.mk"), f"SRC={source}", f"OUT={BUILD / name}",
-         f"DEFINES={VARIANTS[variant or name]}", f"CORE={SOURCE}"], cwd=ROOT, capture_output=True, text=True)
+         f"DEFINES={VARIANTS[variant or name]}", f"CORE={source if (source / 'core').exists() else SOURCE}"], cwd=ROOT, capture_output=True, text=True)
 
 
 def files(variant):
@@ -322,6 +323,7 @@ def same_flight(faults, seconds):
     def fly(x, duration):
         def turn(y):
             t = y.get("ticks") - first_tick
+            y.put("fixed_ticks", 0)  # the time limit of a debugger's demand has its own case
             y.encoders = [(1000 + 7 * t) % 4096, (1200 + 3 * t) % 4096, (1400 + 5 * t) % 4096]
         first_tick = x.get("ticks")
         x.at("tick_irq", turn)
@@ -995,7 +997,7 @@ def request(m):
     m.put("motor_bench_request", 0)
     m.run(0.01)
     m.put("motor_bench_after", m.get("motor_bench_stops"))
-    m.put("motor_bench_deadline", m.get("ticks") + 4000)
+    m.put("motor_bench_deadline", m.get("ticks") + 4000 & 0xFFFFFFFF)
     m.put("motor_bench_request", 1)
     m.run(0.01)
 
@@ -1190,6 +1192,32 @@ def heater_default_off():
         need(m.run(1.5) is None and len(m.feeds) > 20, "reset")
         need(m.heater_on() == on, f"{variant}: heater {m.heater_on()}")
         need(on or m.pin("B", 6) == (3, 0) and not m.r32(0x40000800) & 1, "pin or timer state")
+        clean(m)
+
+
+def heater_setting():
+    """The heater runs only for a stored setting in stock's range, -50 to 100."""
+    m = machine("heater")
+    m.boot(power_loss=True)
+    need(m.run(1.0) is None and m.heater_on() == 1200, f"heater {m.heater_on()} with a good setting")
+    target = m.names["calibration"]
+
+    def load(value, version=9):
+        page = bytearray(calibration(value))
+        page[0x1800] = version
+        m.uc.mem_write(0x0807D800, bytes(page))
+        m.call("calibration_load", target)
+        return struct.unpack("<f?", m.uc.mem_read(target + HEATER_RECORD, 5))
+    for value, degc in ((-50.0, 25), (0.0, 25), (0.1, 40), (15.0, 40), (25.0, 55), (25.1, 55), (100.0, 55)):
+        need(load(value) == (degc, True), f"{value}: {load(value)}")
+    for value in (-50.1, 100.1, 101.0, 1000.0, math.inf, -math.inf, math.nan):
+        need(load(value) == (25, False), f"{value}: {load(value)}")
+    need(not load(25.0, version=8)[1], "a record of another version used")
+    for value in (101.0, math.nan):
+        m = machine("heater", records=calibration(value))
+        m.boot(power_loss=True)
+        for _ in range(15):
+            need(m.run(0.1) is None and m.heater_on() == 0, f"{value}: heater {m.heater_on()}")
         clean(m)
 
 
@@ -1625,6 +1653,38 @@ def starts_ready():
         need(flight.status(0.6)["state"] == whole_path.READY, f"{variant}: READY is not reported")
 
 
+def tick_wraps():
+    """The tick counter starts again after 12.4 days. Nothing else happens there, and a lost sensor round
+    stops the motors at every count around it."""
+    def lose(at):
+        def run(m):
+            m.at("tick_irq", lambda x: setattr(x, "spi_hang", x.get("ticks") == at))
+            request(m)
+            need(m.motors() == "driven", "not driven before")
+            m.run(0.05, until=lambda x: x.spi_hang)
+            need(m.spi_hang and m.get("ticks") - at & 0xFFFFFFFF <= 1 and m.motors() == "driven", f"not driven at {m.get('ticks'):#x}")
+            m.run(0.002)
+            need(m.motors() == "off", "drives on after a lost round")
+        return run
+
+    def pass_it(m):
+        request(m)
+        m.run(0.2)
+        need(m.get("ticks") < 1000 and m.motors() == "driven" and m.get("timeouts") == 0, f"{m.motors()} after the wrap")
+        m.put("motor_bench_request", 0)
+        m.run(1.5)
+        need(whole_path.state(m) == whole_path.READY and len(m.feeds) > 20, f"state {whole_path.state(m)}")
+    m = machine("unlocked")
+    m.boot(power_loss=True)
+    need(m.run(2.5) is None and whole_path.state(m) == whole_path.READY, f"state {whole_path.state(m)}, not READY")
+    m.put("motor_bench_permits", 15)
+    m.run(0.002, until=lambda x: x.asleep and not x.events)
+    m.put("motor_bench_demand_v", 1.0)
+    m.put("ticks", 0xFFFFFF00)
+    need(m.run(0.01) is None and m.motors() != "driven", "reset")
+    return each_forked(m, [(hex(at), lose(at)) for at in (0xFFFFFFF6, 0xFFFFFFFF, 0, 1, 2)] + [("pass", pass_it)])
+
+
 def motor_sleep_option():
     """PA9 stays high when motors go off, unless the documented option is built."""
     for variant, level in (("unlocked", 1), ("sleep", 0)):
@@ -1664,8 +1724,8 @@ CASES = {f.__name__.replace("_", "-"): (f,) for f in (
     link_status,
     usb_build_healthy, usb_faults, service_faults, late_transfers, reset_in_flight, usb_capability, update_request, brownouts,
     bad_mark_words, erase_refused, bad_proof_word, refused_loader_entry, guard_details, guard_minimal, masked_sections,
-    heater_default_off, blocked_is_not_passed, page_wear, flash_refuses, injected_faults, stalls, watchdog_alone, heater_overrun, imu_faults, imu_reset, no_crystal,
-    serial_and_adc, image_contract, image_end, motor_config, motor_one_writer, motor_trips, stock_limits, starts_ready,
+    heater_default_off, blocked_is_not_passed, page_wear, flash_refuses, injected_faults, stalls, watchdog_alone, heater_overrun, heater_setting, imu_faults, imu_reset, no_crystal,
+    serial_and_adc, image_contract, image_end, motor_config, motor_one_writer, motor_trips, stock_limits, starts_ready, tick_wraps,
     motor_sleep_option, host_logic)}
 CASES.update({name: (function,) for part in (whole_path, bus_cases, drive_cases) for name, function in part.CASES.items()})
 whole_path.S = bus_cases.S = drive_cases.S = sys.modules[__name__]
@@ -1765,7 +1825,6 @@ MUTANTS = {
     "axis-order": ("path-levels-and-points", "unlocked", B + "control.cpp", "{ENCODER_ROLL, ENCODER_PITCH, ENCODER_YAW}", "{ENCODER_PITCH, ENCODER_ROLL, ENCODER_YAW}"),
     "voltage-sign": ("path-levels-and-points", "unlocked", B + "control.cpp", "Pointing::q_voltage(i, output.axis[i].voltage_v)", "-Pointing::q_voltage(i, output.axis[i].voltage_v)"),
     "small-stack": ("path-levels-and-points", "unlocked", B + "siyi_a8.ld", "_stack_size = 0x4000", "_stack_size = 0x2800"),
-    "disarm-after-step": ("path-disarm", "unlocked", B + "control.cpp", "    if (disarm_wanted) {\n        pointing.disarm();\n", "    if (disarm_wanted) {\n"),
     "disarm-not-at-once": ("path-disarm", "unlocked", B + "integration.cpp", "        control_disarm();\n", ""),
     "overrun-not-counted": ("path-overrun", "unlocked", B + "main.cpp", "        overruns = overruns + 1;\n", ""),
     "late-control-drives-on": ("path-overrun", "unlocked", B + "rules.h", "1000, 2000, true", "1000000, 2000, true"),
@@ -1780,6 +1839,14 @@ MUTANTS = {
     "bench-rides-through": ("path-rules", "unlocked", B + "rules.h", '{"bench", 0, 200000', '{"bench", 1, 200000'),
     "bench-without-readings": ("path-rules", "unlocked", B + "rules.h", '{"bench", 0, 200000', '{"bench", 0, UINT32_MAX'),
     "bench-rules-in-flight": ("path-rules", "flightrules", B + "rules.h", "TIMING == Gimbal::Timing_Rule::FLIGHT ? FLIGHT_RULES : BENCH_RULES", "false ? FLIGHT_RULES : BENCH_RULES"),
+    "heater-setting-unchecked": ("heater-setting", "heater", B + "storage.cpp", "setting <= 100.0f", "setting <= 1000.0f"),
+    "trim-scale-unchecked": ("user-trim", "unlocked", B + "storage.cpp", "user_accel && Gimbal::accel_scale_good(factory + trim)", "user_accel && Gimbal::accel_scale_good(factory + 0.0f * trim)"),
+    "trim-refused-silently": ("user-trim", "unlocked", B + "health.cpp", " || calibration_trim_refused()", ""),
+    "load-forgotten": ("load-kept", "unlocked", "core/pointing.cpp", "    controller_.set_load(load);", "    (void)load;"),
+    "acceleration-ignored": ("acceleration-setting", "unlocked", "core/pointing.cpp", "lesser(axis.accel_max_radss, config.accel_max_radss[i])", "config.accel_max_radss[i]"),
+    "dead-encoder-arms": ("dead-encoder", "unlocked", "core/sensor_guard.cpp", "alive_[i] || (!bad && raw != 0 && raw != ENCODER_COUNTS - 1U)", "true"),
+    "refused-settings-unsaid": ("path-settings-damaged", "unlocked", B + "settings_flash.cpp", "!found && (first_free(0)", "false && (first_free(0)"),
+    "first-tick-by-count": ("tick-wraps", "unlocked", B + "main.cpp", "|| !round_asked)", "|| tick_count() == 1)"),
     "imu-repair-skips-one": ("imu-reset", "path", B + "sensors.cpp", "setup_step = imu_ok && !good && setup_lost ? 0 :", "setup_step = imu_ok && !good && setup_lost ? 2 :"),
     "imu-power-alone-checked": ("imu-reset", "path", B + "sensors.cpp", "(setup_read & SETUP_MASK) == SETUP_VALUE", "(setup_read >> 16 & 15) == 15"),
     "imu-not-settled": ("imu-reset", "path", B + "sensors.cpp", "good && now >= imu_good_from_us", "good"),
@@ -1823,11 +1890,14 @@ MUTANTS = {
 
 
 def mutate(folder, path, old, new):
-    """A copy of the board sources with one deliberate defect."""
+    """A copy of the board sources, and of the core if it is there, with one deliberate defect."""
     shutil.rmtree(folder, ignore_errors=True)
     source = folder / "source"
-    for part in ("boards/siyi_a8", "drivers"):
+    for part in ("boards/siyi_a8", "drivers") + (("core", "protocols") if path.startswith("core/") else ()):
         shutil.copytree(SOURCE / part, source / part, ignore=shutil.ignore_patterns("tests"))
+    if path.startswith("core/"):
+        for file in SOURCE.glob("axis_pid.*"):
+            shutil.copy(file, source)
     text = (source / path).read_text()
     need(text.count(old) == 1 or old.startswith("#if"), f"defect no longer applies to {path}")
     (source / path).write_text(text.replace(old, new))

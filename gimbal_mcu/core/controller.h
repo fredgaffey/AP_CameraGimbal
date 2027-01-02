@@ -5,6 +5,7 @@
 #pragma once
 
 #include "algorithm.h"
+#include "lasting.h"
 #include "monitor.h"
 #include "profile.h"
 #include "motor_load.h"
@@ -70,11 +71,11 @@ private:
 
     uint32_t check_time(uint64_t now_us);
     uint32_t check_motion(uint64_t now_us, const Sample &sample);
-    static constexpr uint64_t DRIVEN_ON_US = 50000;
+    static constexpr uint32_t DRIVEN_ON_US = 50000;
     static constexpr float DRIVING = 0.25f;  // less of the demand limit does not make a joint run away
     void watch_load(uint64_t now_us);
-    bool tolerated(uint64_t now_us, uint8_t i, bool upward);
-    uint32_t check_sample(uint64_t now_us, const Sample &sample);
+    bool driven_on(uint8_t i, bool upward) const;
+    uint32_t check_sample(uint64_t now_us, uint64_t elapsed_us, const Sample &sample);
     void latch(uint32_t faults, uint64_t now_us);
     void stop(State next, Stop_Reason reason);
     void activate(uint64_t now_us, const Sample &sample);
@@ -102,7 +103,7 @@ private:
     uint64_t loaded_us_{};
     bool recentre_{};          // load_ asked for it since the last step
     Motor_Load load_{};         // voltage drives only
-    uint64_t driven_on_us_[AXIS_COUNT]{};
+    Lasting driven_on_[AXIS_COUNT]{};
     uint8_t inside_axes_{};  // have been within their travel since arming
     Source lease_source_{Source::NONE};
     Source arm_source_{Source::NONE};

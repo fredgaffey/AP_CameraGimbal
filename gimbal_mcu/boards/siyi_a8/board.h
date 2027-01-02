@@ -200,6 +200,7 @@ struct Calibration {
 };
 enum class Record : uint8_t { SETTINGS, MOTOR, IMU_FACTORY, IMU_USER };
 void calibration_load(Calibration &calibration);
+bool calibration_trim_refused();  // the user's trim of gyro or accelerometer does not fit and is not used
 bool record_read(Record record, size_t offset, void *data, size_t length);  // false if out of range
 bool record_version_ok(Record record);
 

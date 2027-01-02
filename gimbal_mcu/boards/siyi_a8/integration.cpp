@@ -187,7 +187,7 @@ void integration_init(const Calibration &calibration)
     Config config{};
     config.stabilised = true;
     config.accept_motion = SIYI_A8_MOTOR_UNLOCK != 0;  // nothing can follow it otherwise
-    config.camera_must_answer = true;  // a camera too old to show or stop motion never sees any
+    config.camera_must_answer = true;  // it must be there to show and stop motion
     config.boot_id = boot_id();
     config.firmware_version = FIRMWARE_VERSION;
     config.build_id = build_text;

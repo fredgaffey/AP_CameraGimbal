@@ -102,7 +102,7 @@ struct Stabiliser_Config {
 
 // A complete target. Roll and pitch are relative to the horizon.
 struct Pointing_Goal {
-    uint8_t axes;  // the others stay as they are
+    uint8_t axes;  // the others stop
     float roll_rad;
     float pitch_rad;
     float yaw_rad;  // joint angle, or the heading in heading_rad's sense
@@ -124,6 +124,7 @@ struct Stabiliser_Input {
 
 struct Stabiliser_Output {
     float q_v[AXIS_COUNT];  // positive lowers every encoder count
+    float ceiling_v;        // the most any axis may get in this state, whoever asks. Applied in Pointing::step
     Stabiliser_State state;
     Mount mount;
     Attitude_Status attitude_status;
@@ -158,11 +159,11 @@ public:
     // heading needs Yaw_Mode::LOCK and heading_valid. If the vehicle heading goes stale the
     // camera keeps the heading it has, and from then on drifts with the gyro bias.
     bool point(const Pointing_Goal &goal);
-    // Forget any target motion still to come, including the smoothing of a rate.
-    void stop();
+    // The one end of a motion on these axes: its goal and the smoothing of its speed. Targets stay where they are.
+    void stop(uint8_t axes = ALL_AXES);
     // stop(), and a target that waits beyond a joint limit becomes the pose reached there.
     void hold(uint8_t axes = ALL_AXES);  // only these give up a target that is out of reach
-    bool pointed() const { return pointed_; }
+    bool pointed() const { return pointed_axes_ != 0; }
     bool recentre() { return command_angle(0.0f, 0.0f); }
 
     // The sensors must then pass every check again and the joints are centred first.
@@ -186,6 +187,7 @@ private:
     void slew(float &target, float goal, float &speed, uint8_t axis);
     void slew_angles(Yaw_Mode mode);
     void slew_to_point(Yaw_Mode mode);
+    void slew_in_level(Yaw_Mode mode);
     float heading_goal() const;
     uint32_t pause_max_us() const { return config_.timing == Timing_Rule::FLIGHT ? FLIGHT_PAUSE_MAX_US : 10000U; }
     void find_heading();
@@ -247,13 +249,14 @@ private:
     float centre_lp_[AXIS_COUNT]{}, centre_aim_[AXIS_COUNT]{}, centre_rads_{};
 
     uint64_t last_us_{}, last_estimate_us_{};
-    uint32_t tick_{}, state_ticks_{}, stall_ticks_{}, centre_ticks_{}, stop_ticks_{}, overload_ticks_{};
+    uint32_t tick_{}, state_ticks_{}, stall_ticks_{}, centre_ticks_{}, stop_ticks_{}, tick_us_{};  // longer than a tick only for a pause
     uint32_t faults_{};
     uint16_t ticks_per_ms_{}, ticks_per_angle_{}, angle_tick_{};
     Yaw_Mode previous_mode_{Yaw_Mode::FOLLOW};
     bool configured_{}, centre_start_{true}, detect_mount_{true}, angle_active_{}, angle_started_{}, half_rate_{};
-    bool pointed_{}, heading_goal_{}, holding_{}, returning_{};
-    uint8_t limited_axes_{};
+    bool heading_goal_{}, holding_{}, returning_{};
+    uint8_t limited_axes_{}, pointed_axes_{};  // pointed: on the way to a goal of point(), or at it
+    Lasting overloaded_{};
     bool aided_{}, previous_aided_{}, overload_{}, roll_guarded_{};
 };
 

@@ -4,6 +4,7 @@
 // something else. Only changing the demand tells them apart, so a suspicion starts a probe.
 #pragma once
 
+#include "lasting.h"
 #include "profile.h"
 
 namespace Gimbal {
@@ -24,16 +25,12 @@ struct Axis_Monitor_State {
     float prove_from_rad_{};
     uint64_t checked_us_{};
     uint64_t probe_since_us_{};
-    uint64_t stall_since_us_{};
-    uint64_t tracking_since_us_{};
-    uint64_t recover_since_us_{};
     uint64_t limit_test_us_{};
-    uint64_t pressed_since_us_{};
     uint64_t wrong_us_{};     // when the last of them ended
     uint64_t mismatch_since_us_{};
     uint64_t previous_us_{};
     uint64_t gap_us_{};      // when a pause ended, 0 once its readings have settled
-    uint64_t hold_since_us_{};
+    Lasting still_{}, astray_{}, on_target_{}, pressed_long_{}, held_still_{};
     uint64_t held_us_{};
     uint64_t sustained_us_{};
     int8_t opposed_direction_{};
@@ -70,8 +67,6 @@ public:
     float demand() const { return demand_; }  // what the drive does now
     bool probing() const { return probing_; }
     bool testing() const { return probing_ || limit_test_us_; }
-    // Nobody watched for a while, so what was suspected before says nothing now.
-    void interrupt() { probing_ = false; opposed_direction_ = 0; }
     // Reduced demand for now, except to brake.
     void set_gentle(bool gentle) { gentle_ = gentle; }
     // Another axis starts a probe. Take part if this joint moves against its demand too, as
@@ -92,11 +87,12 @@ private:
     bool probe(uint64_t now_us, float angle_rad, float speed_rads);
     void begin_probe(uint64_t now_us, float angle_rad);
     void end_probe();
+    void interrupt();
     bool wrong_way_at_limit(uint64_t now_us, float angle_rad);
-    void watch_hold(uint64_t now_us, float angle_rad, float error_rad);
+    void watch_hold(uint64_t now_us, uint64_t elapsed_us, float angle_rad, float error_rad);
     uint32_t heat(uint64_t elapsed_us);
     bool mismatched(uint64_t sample_us, float angle_rad, float rate_rads);
-    void prove(uint64_t now_us, float angle_rad, float error_rad);
+    void prove(uint64_t elapsed_us, float angle_rad, float error_rad);
     float change(float to_rad, float from_rad) const;
 
     Axis_Protection limits_{};

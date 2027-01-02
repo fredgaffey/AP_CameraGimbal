@@ -82,12 +82,10 @@ Control (`gimbal-mcu-audit-fixes` has a case for each)
 * Centring can exceed its 2 V limit, up to 3.4 V for 20 ms.
 * A pitch rate goes on after the same sender has changed to a yaw-only command.
 
-A8 board (`gimbal-mcu-audit-storage`)
+A8 timing
 
-* An impossible heater setting gives full heat. The heater is off in the default build.
-* A newer settings record with values out of range replaces a valid older one.
-* Every 12.4 days, one lost sensor reading at the counter's rollover does not stop the motors.
-* A user trim that takes the accelerometer scale out of range prevents the start.
+* `path-timing` fails: with every fetch waiting for flash, control takes up to 140 us of its 138, and all interrupts of
+  one tick 208 us of 203. A tick is 250 us long.
 
 Links
 
@@ -188,7 +186,8 @@ lost to pauses. Lost time is forgiven at 1 % of real time.
 
 Stock's, with its values:
 
-* at most 5 V on a motor while it stabilises, and 2 V while it levels or centres;
+* at most 5 V on a motor while it stabilises, and 2 V while it levels or centres, also for a trial of the motor or to
+  brake. `Pointing::ceiling()` is applied last;
 * above 4.5 V on one axis, or 10 V in all, for 0.25 s: 2 V;
 * 60 s without settling, or 10 s at a joint's stop: neutral pose at 2 V. Not while we wait at a limit for the vehicle to turn back;
 * sustained load, by [motor_load.h](core/motor_load.h): neutral pose after 114 s above 1.9 V, motors off after 174 s.
@@ -204,6 +203,8 @@ Ours, for clear faults that stock misses. In `FLIGHT` nothing else switches the 
 * a joint without calibration;
 * a motor that runs the wrong way. Travel and speed limits only count here, until a motor has followed its demand;
 * a control loop or a sample that stops for more than 50 ms.
+
+Evidence for a fault has to last, and starts again when it ends or control pauses ([lasting.h](core/lasting.h)).
 
 In `FLIGHT` an uncertain horizon is only reported. `BENCH` also stops for travel, speed, a saturated
 or implausible IMU, gravity that disagrees with the vehicle, and any late tick.

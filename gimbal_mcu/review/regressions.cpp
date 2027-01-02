@@ -87,7 +87,7 @@ int main(int n, char **v)
             const uint16_t count = r.in.encoder.count[PITCH]; r.tamper = [&](Rig &q) { q.in.encoder.count[PITCH] = count; };
             r.fly(4, c, [&] { most = std::fmax(most, fabs(r.plant.joint[PITCH] - at)); });
             check("a dead encoder on a held joint is a fault", held && r.pointing.status().sensor_faults == 1U << unsigned(Sensor_Fault::ENCODER_STUCK), r.pointing.status().sensor_faults);
-            check("before the joint has gone far, deg", most < 25 * D, most / D);
+            check("before the joint has gone far, deg", most < 15 * D, most / D);
         }
     }
     if (want("turning-vehicle")) for (double rate : {20., 60., 120.}) {  // the joint rests while the camera turns along

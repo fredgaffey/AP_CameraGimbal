@@ -12,7 +12,8 @@ namespace Siyi_A8 {
 
 constexpr uint32_t SETTINGS_WORDS = 7;
 
-// Once, before the tick starts. May erase one page. False if nothing valid is stored.
+// Once, before the tick starts. May erase one page. False if nothing was ever stored, and a
+// record of zeros if all that is there is damaged.
 bool settings_flash_load(uint32_t (&record)[SETTINGS_WORDS]);
 
 // Main loop. True once the record is in flash and verified. Refused while motors are active

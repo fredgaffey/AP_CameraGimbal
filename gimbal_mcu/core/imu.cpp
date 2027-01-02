@@ -56,10 +56,8 @@ bool Imu_Filter::configure(const Imu_Calibration &calibration, float sample_hz)
                  finite(calibration.gyro_offset) &&
                  (calibration.gyro_offset_entries == 0) == (calibration.gyro_offset_table == nullptr) &&
                  sample_hz >= 1000.0f && sample_hz <= 8000.0f;
-    // A part within its data sheet needs only a few percent of scale and a near-identity alignment.
     const Vector3 &scale = calibration.accel_scale;
-    valid = valid && scale.x > 0.8f && scale.x < 1.2f && scale.y > 0.8f && scale.y < 1.2f &&
-            scale.z > 0.8f && scale.z < 1.2f;
+    valid = valid && accel_scale_good(scale.x) && accel_scale_good(scale.y) && accel_scale_good(scale.z);
     for (uint8_t i = 0; i < 3; i++) {
         valid = valid && calibration.gyro_alignment.m[i][i] > 0.9f && calibration.gyro_alignment.m[i][i] < 1.1f;
     }
