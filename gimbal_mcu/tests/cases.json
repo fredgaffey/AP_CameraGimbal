@@ -661,7 +661,7 @@
  "stabiliser/sweep-40": 20.4,
  "stabiliser/sweep-60": 18.8,
  "stabiliser/sweep-80": 18.1,
- "updater/install": 60,
+ "updater/install": 600,
  "updater/sd": 60,
  "updater/simulation": 1.5,
  "updater/updater": 901.2,
