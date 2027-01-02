@@ -1747,7 +1747,7 @@ OFF = "    motor_off();\n    heater_output_kill();"
 PHASE_BC = "+ 4) = compares.axis[i].{};\n        reg16(FIRST[i] + 8) = compares.axis[i].{};"
 # name: (check that must fail, its variant, file, original text, defect)
 MUTANTS = {
-    "flight-timing-not-passed-on": ("path-pause", "flightrules", B + "board_profile.cpp", "    TIMING,\n", ""),
+    "flight-timing-not-passed-on": ("path-pause", "flightrules", B + "board_profile.cpp", "    TIMING,\n", "    Gimbal::Timing_Rule::BENCH,\n"),
     "flight-drives-blind": ("path-pause", "flightrules", B + "rules.h", "Gimbal::FLIGHT_LATE_MAX_US,", "1000000,"),
     "flight-resets-early": ("path-pause", "flightrules", B + "rules.h", "Gimbal::FLIGHT_PAUSE_MAX_US + 20000", "2000"),
     "slower-control": ("path-timing", "unlocked", B + "control.cpp", "    const uint32_t tick = tick_count();\n",

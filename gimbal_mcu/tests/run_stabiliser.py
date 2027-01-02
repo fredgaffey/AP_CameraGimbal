@@ -142,7 +142,7 @@ MUTATIONS = (
     ("known motor tried once", "monitor.cpp", "WRONG_MAX = 4", "WRONG_MAX = 1", None, "control_cases jerk"),
     ("a joint at its limit is a stuck encoder", "stabiliser.cpp", "if (limited_axes_ && ((limited_axes_ & axis_bit(i)) || speed[i] < SENT_RADS)) {", "if (false) {", None, "control_cases waiting"),
     ("speed of a carried joint is a runaway", "controller.cpp", "faults |= !carried ? beyond : runaway ? driven : 0U;", "faults |= beyond;", None, "regressions violent-knock"),
-    ("lost attitude recentres", "stabiliser.cpp", "resume_ = !config_.stock_heading;", "resume_ = false;", None, "attitude-loss"),
+    ("lost attitude recentres", "stabiliser.cpp", "resume_ = !config_.stock_heading;", "resume_ = false;", None, "regressions attitude-loss"),
     ("yaw during a pause lost", "stabiliser.cpp", "yaw_turned_ + yaw_step;", "yaw_step;", None, "review2/pause"),
     ("refused command wins the queue", "pointing.cpp", "return command.source == held_.lease_source ||", "return true ||", None, "review2/queue"),
     ("reversed motor called known at once", "monitor.cpp", "moved_rad_ >= KNOWN_TRAVEL_RAD && now_us - started_us_ >= KNOWN_US", "true", None, "review2/opposed 1 300"),

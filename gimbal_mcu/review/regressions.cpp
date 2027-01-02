@@ -53,6 +53,12 @@ int main(int n, char **v)
         check("the camera centres", r.state() == Stabiliser_State::CENTRE, int(r.state()));
         check("and reports that it has no attitude", !r.pointing.status().aligned, r.pointing.status().aligned);
     }
+    if (want("attitude-loss")) {  // the same in the middle of a move
+        Rig r; r.fly(4); r.fly(.3, order(Mode::ANGLE, 2, 2, 0, -40 * D, 0)); const double at = r.plant.elevation();
+        check("the move has not ended yet, deg", fabs(at + 40 * D) > 10 * D, at / D);
+        r.tamper = [&](Rig &q) { q.in.imu.gyro[1] = int16_t(32760 + (q.tick & 3)); }; r.run(.02); r.tamper = nullptr; r.fly(6, keep_alive());
+        check("the camera goes on to where it was sent, error deg", fabs(r.plant.elevation() + 40 * D) < 1 * D && !r.out.fault_bits, r.plant.elevation() / D + 40);
+    }
     if (want("stuck-encoder")) for (int axis : {1, 2}) for (bool lock : {false, true}) {
         if (axis == 1 && lock) continue;
         Rig r; r.fly(4); const uint16_t count = r.in.encoder.count[axis]; const double from = r.plant.joint[axis]; double most = 0;

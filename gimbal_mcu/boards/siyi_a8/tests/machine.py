@@ -174,6 +174,7 @@ class Machine:
         self.ram = self.random.randbytes(0x24000)
         self.violations = []
         self.flash_ops = 0
+        self.program_us = 0      # how long a word takes. Interrupts that came meanwhile follow it
         self.flash_log = []      # "program" or "erase", one per operation
         self.cut = None          # (operation index, "before" | "torn" | "after")
         self.flash_refuses = self.erase_refuses = False
@@ -341,6 +342,7 @@ class Machine:
             self.violations.append(("flash store outside the image's own pages", hex(a)))
         if old != FF and value != 0:
             self.violations.append(("programmed twice", hex(a), hex(old), hex(value)))
+        self.time += self.program_us
         mode = self._operation("program")
         new = old & value & FF
         if mode == "before" or self.flash_refuses or a - MARKS in [4 * i for i in self.bad_words]:
