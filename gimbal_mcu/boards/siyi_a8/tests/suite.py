@@ -25,6 +25,7 @@ from unicorn.arm_const import UC_ARM_REG_BASEPRI, UC_ARM_REG_PC, UC_ARM_REG_PRIM
 
 import bus_cases
 import drive_cases
+import trials
 import whole_path
 from machine import APP, ARM, COMPARES, FF, FLASH, MARKS, PHASES, READY, RETAINED, SETTINGS, STATE, Machine, PowerCut, \
     flash_image, symbols
@@ -983,6 +984,7 @@ def request(m):
 
 def each_forked(m, actions):
     """Run each action on a private copy of a warmed-up machine."""
+    actions = trials.share(actions)
     for label, action in actions:
         sys.stderr.flush()
         pid = os.fork()

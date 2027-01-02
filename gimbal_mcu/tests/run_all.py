@@ -3,7 +3,7 @@
 
     run_all.py --list                          the cases and their expected seconds, as JSON
     run_all.py --shard 2/8 --results two.json  one of eight shards
-    run_all.py --case port/stalls              one case, can be repeated
+    run_all.py --case port/stalls              one case with all its parts, can be repeated
     run_all.py --merge *.json                  one verdict for all shards
     run_all.py --build                         only build the images, for --case and --shard later
     run_all.py --update-cases [RESULTS ...]    rewrite cases.json after a case was added or timed
@@ -65,6 +65,8 @@ COMMANDS = {
     "web/camera-link": ("make -C camera_app gimbal-mcu-link-test", ()),
     "web/page": (MAKE + "gimbal-mcu-web-test", ("web",)),
 }
+# Long cases, and into how many parts they go. See trials.py. The parts are cases of their own, "port/off-wins@2of8".
+PARTS = {}
 
 
 def stock_image():
@@ -78,7 +80,8 @@ def missing(need):
     if need == "stock":
         return None if stock_image().is_file() else "no stock image (A8_MCU_IMAGE)"
     if need == "renode":
-        return None if shutil.which("renode") or os.environ.get("RENODE") else "no Renode"
+        cached = Path.home() / ".cache/ardupilot/renode/selected.json"    # run.py looks there as well
+        return None if shutil.which("renode") or os.environ.get("RENODE") or cached.is_file() else "no Renode"
     module = {"unicorn": "unicorn", "web": "playwright"}[need]
     python = PYTHON if need == "unicorn" else "python3"
     found = subprocess.run([python, "-c", f"import {module}"], capture_output=True)
@@ -153,9 +156,15 @@ def child_case(name, folder):
     except BaseException as error:
         status = "skipped" if type(error).__name__ == "Blocked" else "failed"
         detail = str(error) if status == "skipped" else traceback.format_exc(limit=-3)
+    trials = importlib.import_module("trials")
+    checks = dict(made=trials.MADE, joint=trials.JOINT) if trials.PARTS > 1 else None
+    if checks and case.startswith("not-"):    # one part that notices the defect is enough, joint_problems() wants it
+        checks = dict(noticed=status == "passed")
+        if status == "failed" and "did not notice" in detail:
+            status, detail = "passed", "this part alone does not meet the defect"
     if (folder / "image-wanted").exists():
         status, detail = "skipped", "no stock image (A8_MCU_IMAGE, A8_VENDOR_0412)"
-    (folder / "result.json").write_text(json.dumps([status, str(detail)[-3000:]]))
+    (folder / "result.json").write_text(json.dumps([status, str(detail)[-3000:], checks]))
 
 
 # In the process that was called
@@ -243,12 +252,13 @@ def own_tree(folder):
 
 
 def run_case(name, seconds, builds):
-    began, status, detail = time.time(), "failed", ""
+    began, status, detail, checks = time.time(), "failed", "", None
+    whole, _, part = name.partition("@")
     limit = max(SHORTEST_LIMIT, 5 * seconds)
     folder = Path(tempfile.mkdtemp(prefix="gimbal-test-"))
     try:
         log = folder / "log"
-        env = environment(TMPDIR=str(folder))
+        env = environment(TMPDIR=str(folder), A8_PART=part or "1of1")
         if name in COMMANDS:
             code = limited(["bash", "-c", COMMANDS[name][0]], limit, log, cwd=own_tree(folder), env=env)
             text = log.read_text(errors="replace")
@@ -261,10 +271,10 @@ def run_case(name, seconds, builds):
             (folder / "build").mkdir()
             for path in (builds / SUITES[name.split("/")[0]][1]).iterdir():
                 (folder / "build" / path.name).symlink_to(path)
-            code = limited([PYTHON, "-B", __file__, "--child-case", name, str(folder)], limit, log, env=env, cwd=ROOT)
+            code = limited([PYTHON, "-B", __file__, "--child-case", whole, str(folder)], limit, log, env=env, cwd=ROOT)
             detail = f"exit {code}: {log.read_text(errors='replace')[-3000:]}"
             if code == 0 and (folder / "result.json").is_file():
-                status, text = json.loads((folder / "result.json").read_text())
+                status, text, checks = json.loads((folder / "result.json").read_text())
                 detail = text if status != "failed" else text + log.read_text(errors="replace")[-2000:]
         if code is None:
             status, detail = "failed", f"stopped after {limit:.0f} s. {detail}"
@@ -272,7 +282,8 @@ def run_case(name, seconds, builds):
         detail = traceback.format_exc(limit=-3)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
-    return dict(case=name, status=status, seconds=round(time.time() - began, 1), detail=detail)
+    result = dict(case=name, status=status, seconds=round(time.time() - began, 1), detail=detail)
+    return {**result, "checks": checks} if checks else result
 
 
 def run_all(chosen, builds, jobs, results_file, sources):
@@ -324,6 +335,41 @@ def shard(cases, text):
     return shares[number - 1][2]
 
 
+def joint_problems(results):
+    """What the parts of a case show only together: every trial was made exactly once, and the limits are met."""
+    cases, problems = {}, []
+    for result in results:
+        whole, _, part = result["case"].partition("@")
+        if part:
+            cases.setdefault((whole, int(part.split("of")[1])), {})[part] = result
+    for (whole, count), parts in cases.items():
+        if len(parts) < count or any(r["status"] != "passed" for r in parts.values()):
+            continue    # a shard, or reported already
+        checks = [r.get("checks") or {} for r in parts.values()]
+        if "/not-" in whole:
+            if not any(c.get("noticed") for c in checks):
+                problems.append(f"{whole}: no part noticed the defect")
+            continue
+        made, joint = [c.get("made") for c in checks], [c.get("joint") for c in checks]
+        sizes = [[size for size, _ in m or ()] for m in made]
+        if not sizes[0] or any(s != sizes[0] for s in sizes):
+            problems.append(f"{whole}: the parts do not share the same trials: {sizes}")
+        elif any(sorted(i for m in made for i in m[call][1]) != list(range(size)) for call, size in enumerate(sizes[0])):
+            problems.append(f"{whole}: not every trial was made exactly once")
+        elif any([j[:2] + j[3:] for j in one] != [j[:2] + j[3:] for j in joint[0]] for one in joint):
+            problems.append(f"{whole}: the parts have different limits")
+        else:
+            reached = []
+            for same in zip(*joint):
+                name, kind, _, limit = same[0]
+                found = sum(j[2] for j in same) if kind == "sum" else len({v for j in same for v in j[2]})
+                reached.append(f"{found} {name}")
+                if found < limit or kind == "sum" and found == limit:
+                    problems.append(f"{whole}: only {found} {name}")
+            print(f"{whole}: {count} parts made {sum(sizes[0])} trials" + "".join(", " + r for r in reached))
+    return problems
+
+
 def merge(files, cases):
     found, problems, sources = {}, [], set()
     for file in files:
@@ -346,7 +392,7 @@ def merge(files, cases):
 
 def verdict(results, problems=()):
     by = {s: [r for r in results if r["status"] == s] for s in ("passed", "skipped", "failed")}
-    problems = [*problems, *(f"{r['case']} has no valid status" for r in results if r["status"] not in by)]
+    problems = [*problems, *joint_problems(results), *(f"{r['case']} has no valid status" for r in results if r["status"] not in by)]
     for result in by["skipped"]:
         print(f"skipped {result['case']}: {(result['detail'].strip().splitlines() or ['no reason'])[-1]}")
     for result in by["failed"]:
@@ -365,8 +411,7 @@ def update_cases(files, old):
         for result in json.loads(Path(file).read_text())["results"]:
             if result["status"] == "passed":
                 timed[result["case"]] = max(result["seconds"], timed.get(result["case"], 0))
-    names = [*COMMANDS, *real_names()]
-    return {n: round(timed.get(n, old.get(n, DEFAULT_SECONDS)), 1) for n in sorted(names)}
+    return {n: round(timed.get(n, old.get(n, DEFAULT_SECONDS)), 1) for n in sorted([*COMMANDS, *real_names()])}
 
 
 def real_names():
@@ -376,7 +421,7 @@ def real_names():
     for suite_name in SUITES:
         names += subprocess.run([PYTHON, "-B", "-c", code, str(Path(__file__).parent), suite_name], check=True,
                                 stdout=subprocess.PIPE, text=True, env=environment()).stdout.split()
-    return names
+    return [f"{n}@{i + 1}of{PARTS[n]}" if n in PARTS else n for n in names for i in range(PARTS.get(n, 1))]
 
 
 def main():
@@ -403,10 +448,10 @@ def main():
         if set(cases) != {*COMMANDS, *real_names()}:    # a new case must not be left out in silence
             sys.exit("cases.json does not match the suites. Run run_all.py --update-cases")
     if options.case:
-        unknown = [n for n in options.case if n not in cases]
+        unknown = [w for w in options.case if not any(w in (n, n.split("@")[0]) for n in cases)]
         if unknown:
             sys.exit(f"no such case: {' '.join(unknown)}")
-        cases = {n: cases[n] for n in options.case}
+        cases = {n: s for n, s in cases.items() if n in options.case or n.split("@")[0] in options.case}
     if options.shard:
         cases = shard(cases, options.shard)
     if options.list:
