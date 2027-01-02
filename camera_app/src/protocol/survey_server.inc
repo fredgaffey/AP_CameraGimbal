@@ -520,7 +520,9 @@ static void update_survey(ca_mavlink_server *s,uint64_t now)
         !ca_targeting_global_rates(pose.lat,pose.lon,pose.alt,v.request.target_lat,v.request.target_lon,v.request.target_alt,
             pose.vn,pose.ve,s->vehicle_vd_m_s,&pr,&yr)) { v.steady_ms=0; return; }
     const float rad=PI_F/180;
-    if(pitch<APCAM_GIMBAL_PITCH_MIN*rad || pitch>APCAM_GIMBAL_PITCH_MAX*rad ||
+    float pitch_min,pitch_max;
+    ca_backend_gimbal_pitch_range(s->backend,&pitch_min,&pitch_max);
+    if(pitch<pitch_min || pitch>pitch_max ||
         fabs(yr-yaw_rate)>APCAM_GIMBAL_RATE_MAX*rad) { v.steady_ms=0; return; }
     float dot=sinf(pitch)*sinf(a.pitch_rad)+cosf(pitch)*cosf(a.pitch_rad)*cosf(wrap_pi_f(target_yaw-yaw-a.yaw_rad));
     float error=acosf(fmaxf(-1,fminf(1,dot)))/rad;

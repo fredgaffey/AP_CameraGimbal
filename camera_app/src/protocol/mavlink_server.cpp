@@ -231,6 +231,7 @@ struct ca_mavlink_server {
     float tracking_rate[2];
     ca_tracking_rate_pulse tracking_pulse[2];
     uint64_t config_check_ms;
+    float announced_pitch_min;
     struct stat config_stat;
     bool config_seen, config_pending;
     char config_status_path[4096];
@@ -1432,8 +1433,10 @@ static void send_gimbal_information(struct ca_mavlink_server *server,
     info.hardware_version = 1U;
     info.roll_min = NAN;
     info.roll_max = NAN;
-    info.pitch_min = APCAM_GIMBAL_PITCH_MIN * PI_F / 180.0f;
-    info.pitch_max = APCAM_GIMBAL_PITCH_MAX * PI_F / 180.0f;
+    float pitch_min, pitch_max;
+    ca_backend_gimbal_pitch_range(server->backend, &pitch_min, &pitch_max);
+    info.pitch_min = pitch_min;
+    info.pitch_max = pitch_max;
     info.yaw_min = APCAM_GIMBAL_YAW_MIN * PI_F / 180.0f;
     info.yaw_max = APCAM_GIMBAL_YAW_MAX * PI_F / 180.0f;
     info.cap_flags = (uint16_t)flags;
@@ -1693,8 +1696,9 @@ static void update_target_location(struct ca_mavlink_server *server, uint64_t no
     float feedback[2] = {attitude.pitch_rad, attitude.yaw_rad};
     // LOS motion is earth-frame. The yaw motor must also cancel vehicle yaw.
     float feed_forward[2] = {pitch_rate, yaw_rate - vehicle_yaw_rate};
-    const float minimum[2] = {APCAM_GIMBAL_PITCH_MIN * radians, APCAM_GIMBAL_YAW_MIN * radians};
-    const float maximum[2] = {APCAM_GIMBAL_PITCH_MAX * radians, APCAM_GIMBAL_YAW_MAX * radians};
+    float minimum[2] = {0, APCAM_GIMBAL_YAW_MIN * radians};
+    float maximum[2] = {0, APCAM_GIMBAL_YAW_MAX * radians};
+    ca_backend_gimbal_pitch_range(server->backend, &minimum[0], &maximum[0]);
     float output[2], command[2];
     const float minimum_rate[2] = {APCAM_TRACKING_MIN_PITCH_RATE * radians,
                                   APCAM_TRACKING_MIN_YAW_RATE * radians};
@@ -3494,7 +3498,10 @@ static void process_message(struct ca_mavlink_server *server,
         /* ArduPilot may retain a MAVLink mount backend while camera-app is
          * restarted from the web UI.  Refresh the capability flags once so a
          * position-targeting change takes effect without restarting it too. */
-        if (!server->gimbal_information_announced) {
+        // Its travel turns over when the gimbal is found to hang upside down.
+        float pitch_min, pitch_max;
+        ca_backend_gimbal_pitch_range(server->backend, &pitch_min, &pitch_max);
+        if (!server->gimbal_information_announced || server->announced_pitch_min != pitch_min) {
             send_gimbal_information(server, route);
             server->gimbal_information_announced = true;
         }
@@ -3557,6 +3564,7 @@ static void close_client(struct ca_mavlink_server *server, unsigned slot)
 #if APCAM_HAVE_SIYI
     for (auto &item : server->attitude_intervals) {
         if (item.restores && item.route.kind == ROUTE_TCP && item.route.client == slot) {
+            server->announced_pitch_min = pitch_min;
             item.restores = 0;
             server->last_telemetry_request_ms = 0;
         }
