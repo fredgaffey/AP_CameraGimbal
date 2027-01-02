@@ -1,6 +1,7 @@
 // Parameter queue, retries, freshness and web lease rules against a small MCU model.
 #include "../src/protocol/manual_control.cpp"
 #include <assert.h>
+#include <initializer_list>
 #include <stdio.h>
 
 static ca_gimbal_mcu_link link_state;
@@ -199,6 +200,37 @@ static void test_parameters()
     assert(link.status().state == APCAM_GMCU_ACTIVE);
 }
 
+// A browser repeats a save that it got no answer to. That must never undo a newer one.
+static void test_retries()
+{
+    for (const unsigned lost : {1, 2, 3}) {  // the first read, the write's answer, or the read after it
+        ca_gimbal_mcu_link link;
+        mcu m; m.link = &link;
+        status(m);
+        assert(link.submit(write_request(1, 30), {}, m.now) == 0);
+        for (unsigned answers = 0; !m.replies; m.now += 10) {
+            status(m);
+            link.update(m.now, true, mcu_send, &m, done, &m);
+            if (m.pending_length && ++answers < lost) link.receive(m.pending_command, m.pending, m.pending_length, m.now);
+            m.pending_length = 0;
+        }
+        assert(m.reply.result == -ETIMEDOUT && m.writes == (lost > 1));
+        // Alone, a repeat ends what was begun, and writes at most once more.
+        if (lost == 2) {
+            assert(exchange(m, write_request(1, 30)) == 0 && m.stored == 30);
+            assert(exchange(m, write_request(2, 10)) == 0 && m.stored == 10);
+            assert(exchange(m, write_request(1, 30)) == 0 && m.stored == 10);
+            continue;
+        }
+        assert(exchange(m, write_request(2, 10)) == 0 && m.stored == 10);
+        const unsigned writes = m.writes;
+        // The MCU had confirmed the third one, so its answer is repeated.
+        assert(exchange(m, write_request(1, 30)) == (lost == 3 ? 0 : -EEXIST));
+        assert(m.stored == 10 && m.writes == writes);
+        assert(exchange(m, write_request(3, 30)) == 0 && m.stored == 30);  // a new request may
+    }
+}
+
 // One answer for each 64, with the MCU's boot_id. Nothing to an MCU that never sends it.
 static void test_health()
 {
@@ -357,6 +389,7 @@ static void test_lease()
 int main()
 {
     test_parameters();
+    test_retries();
     test_flags();
     test_health();
     test_lease();

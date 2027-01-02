@@ -99,7 +99,13 @@ public:
                    apcam_gmcu_get_u32(payload) == write_number_) {
             static const int errors[] = {0, -ENOENT, -ERANGE, -EBUSY, -EIO, -EROFS};
             const uint8_t result = payload[20];
-            if (result == APCAM_GMCU_STORED) enter(READ_BACK, now);
+            if (result == APCAM_GMCU_STORED) {
+                // From here on, also if the value cannot be read back.
+                write_->state = STORED;
+                write_->param = op.ipc.param;
+                write_->param.value = op.ipc.value;
+                enter(READ_BACK, now);
+            }
             else finish(result < sizeof(errors) / sizeof(errors[0]) ? errors[result] : -EIO);
         }
     }
@@ -161,8 +167,10 @@ private:
         uint64_t next_ms;
         bool confirmed = false;
     };
-    struct stored_write {
+    enum progress : uint8_t { ASKED, SENT, STORED };
+    struct past_write {
         uint32_t request;
+        progress state;
         float value;
         apcam_gmcu_param param;
     };
@@ -208,17 +216,34 @@ private:
     {
         operation &op = queue_[head_];
         if (op.ipc.action == APCAM_GMCU_IPC_WRITE) {
-            for (const stored_write &old : history_) {
-                if (old.request != op.ipc.request) continue;
-                // A retry of a confirmed write only repeats its answer.
-                if (strcmp(old.param.name, op.ipc.param.name) || old.value != op.ipc.value) {
+            write_ = nullptr;
+            bool newer = false;  // another value was sent after this request
+            for (unsigned i = 1; i <= HISTORY; i++) {
+                past_write &old = history_[(next_history_ + HISTORY - i) % HISTORY];
+                if (old.request != op.ipc.request) {
+                    newer |= old.request && old.state != ASKED && !strcmp(old.param.name, op.ipc.param.name);
+                    continue;
+                }
+                const bool same = !strcmp(old.param.name, op.ipc.param.name) && old.value == op.ipc.value;
+                if (!same && old.state == ASKED) break;
+                if (!same) {
                     finish(-EEXIST);
-                } else {
+                } else if (old.state == STORED) {
+                    // A retry of a write that the MCU confirmed only repeats its answer.
                     op.ipc.param = old.param;
                     op.ipc.unchanged = 1;
                     finish(0);
+                } else if (newer) {
+                    finish(-EEXIST);  // it would bring the older value back
+                } else {
+                    write_ = &old;
+                    break;
                 }
                 return;
+            }
+            if (!write_) {
+                write_ = &history_[next_history_++ % HISTORY];
+                *write_ = {op.ipc.request, ASKED, op.ipc.value, op.ipc.param};
             }
         }
         // The client has nearly given up, so do not begin.
@@ -236,7 +261,11 @@ private:
             finish(0);
         } else if (stage_ == READ_BACK) {
             op.ipc.param = param;
-            if (param.value != wanted) { finish(-EIO); return; }
+            if (param.value != wanted) {
+                write_->state = SENT;
+                finish(-EIO);
+                return;
+            }
             remember(op);
             finish(0);
         } else {
@@ -253,13 +282,15 @@ private:
     }
     void remember(const operation &op)
     {
-        history_[next_history_++ % HISTORY] = {op.ipc.request, op.ipc.value, op.ipc.param};
+        write_->state = STORED;
+        write_->param = op.ipc.param;
     }
     void transmit(send_fn send, void *opaque)
     {
         const apcam_gmcu_ipc &ipc = queue_[head_].ipc;
         uint8_t payload[APCAM_GMCU_WRITE_SIZE] = {};
         if (stage_ == WRITE) {
+            write_->state = SENT;
             apcam_gmcu_put_u32(payload, write_number_);
             memcpy(payload + 4, ipc.param.name, strnlen(ipc.param.name, APCAM_GMCU_NAME));
             apcam_gmcu_put_float(payload + 20, ipc.value);
@@ -285,5 +316,6 @@ private:
     stage stage_ = IDLE;
     unsigned attempts_ = 0, head_ = 0, count_ = 0, next_history_ = 0;
     operation queue_[QUEUE] {};
-    stored_write history_[HISTORY] {};
+    past_write history_[HISTORY] {};  // of writes, the newest at next_history_ - 1
+    past_write *write_ = nullptr;      // the one in progress
 };
