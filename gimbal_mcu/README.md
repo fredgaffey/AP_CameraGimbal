@@ -55,6 +55,14 @@ Run from the repository root, with `make -f tools/dev.mk TARGET`. Tests and imag
 
 Independent reviews found these. All are reproduced, and fixes are being written.
 
+Control (`gimbal-mcu-audit-fixes` has a case for each)
+
+* When the motors get hot in level mode, the camera is told to go to neutral but keeps pushing at 2 V.
+* A 20 ms pause during the start test can switch all motors off.
+* Two short trips beyond the travel limit, 0.3 s apart, count as one long one and switch the motors off.
+* Centring can exceed its 2 V limit, up to 3.4 V for 20 ms.
+* A pitch rate goes on after the same sender has changed to a yaw-only command.
+
 A8 board (`gimbal-mcu-audit-storage`)
 
 * An impossible heater setting gives full heat. The heater is off in the default build.
@@ -64,6 +72,9 @@ A8 board (`gimbal-mcu-audit-storage`)
 
 Links
 
+* Camera side (`gimbal-mcu-audit-camera`): with SIYI's own gimbal firmware mounted upside down, pitch is limited to the
+  wrong range. A busy serial line can delay a stop by 0.8 s. After a restart of the MCU, motion can be accepted while
+  disarm is refused. Repeating a save can bring an older value back. A fault seems to clear when the link goes silent.
 * Mounted upside down and controlled over SIYI's protocol, ArduPilot points the camera wrongly. Use MAVLink there.
 
 Simulation (`gimbal-mcu-audit-sim`)
