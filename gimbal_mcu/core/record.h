@@ -5,8 +5,6 @@
 
 #include <stdint.h>
 
-#include <type_traits>
-
 // Or the compiler turns the loop back into a library call.
 #if defined(__GNUC__) && !defined(__clang__)
 #define GIMBAL_KEEP_LOOP __attribute__((optimize("no-tree-loop-distribute-patterns")))
@@ -19,7 +17,7 @@ namespace Gimbal {
 template <typename Record>
 GIMBAL_KEEP_LOOP void copy_record(Record &to, const Record &from)
 {
-    static_assert(std::is_trivially_copyable<Record>::value && sizeof(Record) % 4 == 0 && alignof(Record) >= 4, "whole words");
+    static_assert(__is_trivially_copyable(Record) && sizeof(Record) % 4 == 0 && alignof(Record) >= 4, "whole words");
     auto *out = reinterpret_cast<unsigned char *>(&to);
     const auto *in = reinterpret_cast<const unsigned char *>(&from);
     for (uint32_t i = 0; i < sizeof(Record); i += 4) {
@@ -31,7 +29,7 @@ GIMBAL_KEEP_LOOP void copy_record(Record &to, const Record &from)
 template <typename Record>
 GIMBAL_KEEP_LOOP void clear_record(Record &to)
 {
-    static_assert(std::is_trivially_copyable<Record>::value && sizeof(Record) % 4 == 0 && alignof(Record) >= 4, "whole words");
+    static_assert(__is_trivially_copyable(Record) && sizeof(Record) % 4 == 0 && alignof(Record) >= 4, "whole words");
     auto *out = reinterpret_cast<unsigned char *>(&to);
     constexpr uint32_t ZERO = 0;
     for (uint32_t i = 0; i < sizeof(Record); i += 4) {
