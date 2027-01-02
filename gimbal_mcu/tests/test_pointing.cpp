@@ -48,7 +48,11 @@ void result(const char *name, Command_Result observed, Command_Result expected)
 
 using V3 = std::array<double, 3>;
 double dot(const V3 &a, const V3 &b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
-double angle_deg(const V3 &a, const V3 &b) { return std::acos(std::clamp(dot(a, b), -1.0, 1.0)) / DEG; }
+// Not acos(dot): near 1 a single rounding to float reads as 0.03 deg, which is 28 deg/s from one ms to the next.
+double angle_deg(const V3 &a, const V3 &b)
+{
+    return std::atan2(std::hypot(a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]), dot(a, b)) / DEG;
+}
 
 struct View {
     V3 forward, right;  // north, east, down
@@ -128,8 +132,8 @@ struct Flight {
     View camera() const
     {
         const Euler e = plant.camera();  // east-north-up from right-forward-up: yaw, roll about Y, pitch about X
-        const double cr = cos(e.roll_rad), sr = sin(e.roll_rad), cp = cos(e.pitch_rad), sp = sin(e.pitch_rad);
-        const double cy = cos(e.yaw_rad), sy = sin(e.yaw_rad);
+        const double roll = e.roll_rad, pitch = e.pitch_rad, yaw = e.yaw_rad;
+        const double cr = cos(roll), sr = sin(roll), cp = cos(pitch), sp = sin(pitch), cy = cos(yaw), sy = sin(yaw);
         const V3 forward = {cy * sr * sp - sy * cp, sy * sr * sp + cy * cp, cr * sp};  // east, north, up
         const double side = inverted ? -1 : 1;  // the camera hangs the other way up
         const V3 right = {side * cy * cr, side * sy * cr, -side * sr};
