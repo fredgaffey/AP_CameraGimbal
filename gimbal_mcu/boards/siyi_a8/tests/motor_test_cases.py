@@ -143,7 +143,7 @@ def runs():
         return run
 
     def refusals(x):
-        for payload, answer in ((struct.pack("<BBHH", tool.NUDGE, 0, 2001, 128), 3), (struct.pack("<BBHH", tool.NUDGE, 3, 300, 128), 2),
+        for payload, answer in ((struct.pack("<BBHH", tool.NUDGE, 0, 4001, 128), 3), (struct.pack("<BBHH", tool.NUDGE, 3, 300, 128), 2),
                                 (struct.pack("<BBHH", tool.NUDGE, 0, 300, 129), 2), (struct.pack("<BBHH", tool.WAKE, 0, 300, 0), 2)):
             need(send(x, payload)["answer"] == answer, f"{payload.hex()} not refused")
         x.run(0.5)
@@ -302,5 +302,36 @@ def package():
     need(app[0x200:0x202] == proto.MARKER, "the loader would refuse it")
 
 
-CASES = dict(runs=runs, stops=stops, each_current=each_current, boot_and_crash=boot_and_crash,
+def jogs():
+    """Live control: one joint turns far, the others get nothing, and silence or a stop ends it."""
+    import a8_jog
+    m, rotor = ready()
+
+    def far(x):
+        rotor.seen.clear()
+        bus, lines, samples = Bus(x), [], []
+        updater = a8_jog.open_gimbal(bus, up.Console(out=lines.append))
+        at = a8_jog.turn(updater.link, bus, 0, 60, 2.0, 4.0, 90, samples, lines.append)
+        need(60 <= at < 66, f"reached {at}, {lines}")
+        need(a8_jog.turn(updater.link, bus, 0, -30, 2.0, 4.0, 90, samples, lines.append) <= -30, "did not turn back")
+        need(all(s[2][1] == s[2][2] == 0 for s in rotor.seen), "another axis got a voltage")
+        need(1.9 < max(s[2][0] for s in rotor.seen) < 2.03, "voltage")
+        need(x.motors() == "driven", "not driven")
+        x.run(0.35)
+        need(x.motors() != "driven" and not rotor.seen[-1][1] and max(rotor.seen[-1][2]) == 0, "on without the computer")
+
+    def halt(x):
+        bus = Bus(x)
+        updater = a8_jog.open_gimbal(bus, up.Console(out=lambda *_: None))
+        for _ in range(40):
+            a8_jog.jog(updater.link, [1.0] * 3, [30.0] * 3)
+            bus.sleep(0.02)
+        need(min(rotor.seen[-1][2]) > 0.95, f"all three are driven: {rotor.seen[-1]}")
+        send(x, bytes([tool.STOP]))
+        x.run(0.005)
+        need(not rotor.seen[-1][1] and max(rotor.seen[-1][2]) == 0, "on after the stop")
+    return us.forked(m, [("far", far), ("halt", halt)])
+
+
+CASES = dict(jogs=jogs, runs=runs, stops=stops, each_current=each_current, boot_and_crash=boot_and_crash,
              default_image=not_in_the_default_image, package=package)

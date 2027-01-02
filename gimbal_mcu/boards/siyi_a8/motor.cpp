@@ -309,13 +309,13 @@ uint32_t check(const Sensor_Frame &frame, bool healthy, const float (&demand_v)[
     // FIXED is for finding out which way a motor turns, before anything is calibrated. So it gets little
     // voltage, for a short time, and only while everything that could notice a mistake works.
     if (request() == FIXED) {
-        const float most = control_calibrated() || SIYI_A8_MOTOR_TEST ? FIXED_MAX_V : FIXED_UNCALIBRATED_V;
+        const float most = SIYI_A8_MOTOR_TEST ? Stock::OUTPUT_MAX_V : control_calibrated() ? FIXED_MAX_V : FIXED_UNCALIBRATED_V;
         for (float demand : demand_v) {
             if (!(demand >= -most && demand <= most)) {
                 trips |= TRIP_DEMAND;
             }
         }
-        if (static_cast<int32_t>(motor_bench_deadline - tick_count()) <= 0 || fixed_ticks >= FIXED_MAX_TICKS) {
+        if (static_cast<int32_t>(motor_bench_deadline - tick_count()) <= 0 || (!SIYI_A8_MOTOR_TEST && fixed_ticks >= FIXED_MAX_TICKS)) {
             trips |= TRIP_EXPIRED;
         }
         if (!frame.imu_valid || control_unsafe()) {
@@ -508,17 +508,17 @@ void motor_tick(const Sensor_Frame &frame, bool healthy)
     const uint32_t trips_before = stage != Stage::TRIPPED ? 0U : motor_trip_reasons != 0 ? motor_trip_reasons : TRIP_UNHEALTHY;
     const bool was_on = test_drive.on;
     test_drive = Motor_Test::step(frame, count, trips_before, stage == Stage::ACTIVE);
-    if (test_drive.on && !was_on) {
+    if (test_drive.on && (!was_on || test_drive.lasting)) {
         motor_bench_deadline = tick_count() + (Motor_Test::EQUAL_MS + Motor_Test::AWAKE_MAX_MS) * 1000 / clock_state.tick_us;
         motor_bench_after = motor_bench_stops;
     }
     for (uint8_t i = 0; i < ENCODER_COUNT; i++) {
-        motor_bench_demand_v[i] = i == test_drive.axis ? test_drive.demand_v : 0.0f;
+        motor_bench_demand_v[i] = test_drive.demand_v[i];
     }
     motor_bench_permits = PERMIT_ALL;
     motor_bench_request = test_drive.on ? FIXED : STOP;
-    if (test_drive.on) {
-        count[test_drive.axis] = test_drive.field;  // open loop
+    for (uint8_t i = 0; i < ENCODER_COUNT; i++) {
+        count[i] = test_drive.demand_v[i] > 0.0f ? test_drive.field[i] : count[i];  // open loop
     }
 #endif
     const uint32_t off_before = off_calls;

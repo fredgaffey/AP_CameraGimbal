@@ -12,7 +12,10 @@
 namespace Siyi_A8 {
 namespace Motor_Test {
 
-constexpr uint32_t CEILING_MV = 2000;        // amplitude of one phase against the star point
+constexpr uint32_t CEILING_MV = 4000;        // amplitude of one phase against the star point
+constexpr uint32_t RAMP_MV_MS = 5;           // jog: how fast the voltage may change
+constexpr float RATE_MAX = 120.0f, RATE_CHANGE = 200.0f;  // jog: degrees per second, and per second squared
+constexpr int32_t LEAD_MAX = 170;            // jog: counts, 15 degrees. The field waits for a joint that is held
 constexpr uint32_t MEASURE_MS = 300;         // everything off: what the readings are at rest
 constexpr uint32_t EQUAL_MS = 50;            // nine equal phases, PA9 still low
 constexpr uint32_t WAKE_MS = 1500;           // PA9 high, nine equal phases
@@ -25,7 +28,7 @@ constexpr uint16_t SWEEP_MAX = 128;          // encoder counts: 1/8 electrical t
 // the current, and the field only swings through a small fixed angle.
 
 enum class Stage : uint8_t { IDLE, MEASURE, EQUAL, AWAKE, ENDED };
-enum Operation : uint8_t { STOP = 0, WAKE = 1, NUDGE = 2, KEEP_ALIVE = 3 };
+enum Operation : uint8_t { STOP = 0, WAKE = 1, NUDGE = 2, KEEP_ALIVE = 3, JOG = 4 };
 enum Answer : uint8_t { DONE, BUSY, BAD_REQUEST, TOO_MUCH_VOLTAGE, NOT_READY };
 // Why a test ended
 constexpr uint32_t COMPLETE = 1;
@@ -43,10 +46,9 @@ constexpr uint32_t REST_CURRENT = 2048;  // an input was not near 1.65 V before 
 constexpr uint32_t NOT_CALIBRATED = 4096;
 
 struct Drive {  // what motor.cpp may do in this update
-    bool on, awake;
-    uint8_t axis;
-    uint16_t field;  // takes the place of the encoder count
-    float demand_v;  // on the 9 V scale of commutate()
+    bool on, awake, lasting;  // lasting: a jog, which ends when the computer stops asking
+    uint16_t field[ENCODER_COUNT];  // takes the place of the encoder count where there is a demand
+    float demand_v[ENCODER_COUNT];  // on the 9 V scale of commutate()
 };
 
 void init(const Calibration &calibration);

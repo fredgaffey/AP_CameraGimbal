@@ -823,6 +823,7 @@
  "usbdev/motor-test-boot-and-crash": 60,
  "usbdev/motor-test-default-image": 60,
  "usbdev/motor-test-each-current": 60,
+ "usbdev/motor-test-jogs": 60,
  "usbdev/motor-test-package": 60,
  "usbdev/motor-test-runs": 60,
  "usbdev/motor-test-stops": 60,

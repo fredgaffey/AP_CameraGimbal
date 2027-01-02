@@ -25,7 +25,7 @@ STOP, WAKE, NUDGE, KEEP_ALIVE = range(4)
 AXES = ("yaw", "roll", "pitch")
 STAGES = ("idle", "measure", "equal", "awake", "ended")
 ANSWERS = ("done", "a test is already running", "the gimbal did not understand the request",
-           "more than 2.0 V is never allowed", "the gimbal is not ready. Wait ten seconds after power-up")
+           "more than 4.0 V is never allowed", "the gimbal is not ready. Wait ten seconds after power-up")
 REASONS = ("complete", "stopped by request", "the computer went silent for 0.3 s", "time limit",
            "an axis moved that should stay still", "the motor moved further than expected",
            "the joint is near its travel limit", "a current input left its rest value by about 300 mA",
@@ -165,8 +165,8 @@ def run(args, bus, ui):
 
 def volts(text):
     value = float(text)
-    if not 0.05 <= value <= 2.0:
-        raise argparse.ArgumentTypeError("0.05 to 2.0")
+    if not 0.05 <= value <= 4.0:
+        raise argparse.ArgumentTypeError("0.05 to 4.0")
     return value
 
 
@@ -176,7 +176,7 @@ def parser():
     wake, nudge = commands.add_parser("wake"), commands.add_parser("nudge")
     commands.add_parser("stop")
     nudge.add_argument("axis", choices=AXES)
-    nudge.add_argument("--volts", type=volts, default=0.3, help="amplitude of a phase, 0.05 to 2.0")
+    nudge.add_argument("--volts", type=volts, default=0.3, help="amplitude of a phase, 0.05 to 4.0")
     for command in (wake, nudge):
         command.add_argument("--out", required=True, help="new private file for all readings")
     return top
