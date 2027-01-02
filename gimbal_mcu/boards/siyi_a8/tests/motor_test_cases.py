@@ -227,7 +227,7 @@ def each_current():
             # the rest values were learned with this input at its first value
             need(report["reasons"] in (0, 1), report)
             changed = [i for i, peak in enumerate(report["current_peak"]) if peak > 100]
-            need(len(changed) == 1, report)
+            need(len(changed) <= 1, report)  # none for a channel that is no current input
             os.write(write, bytes(changed))
         return run
     for _ in range(10):
