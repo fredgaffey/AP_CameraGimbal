@@ -27,7 +27,9 @@ bool start_144mhz()
     if (!wait_for(RCC_CTRL, HSE_READY, HSE_READY)) {
         return false;
     }
+#if !SIYI_A8_RAM_PROBE  // that program never touches the flash, its controller included
     reg32(FLASH_AC) = FLASH_AC_144MHZ;
+#endif
     reg32(RCC_CFG2) = CFG2_ADC;
     reg32(RCC_CFG) = CFG_144MHZ;
     reg32(RCC_CTRL) = reg32(RCC_CTRL) | PLL_ON;
