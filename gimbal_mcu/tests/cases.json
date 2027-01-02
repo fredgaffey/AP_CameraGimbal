@@ -31,6 +31,7 @@
  "host/review-findings": 13.6,
  "host/review-fuzz": 64.5,
  "host/simulation": 4.7,
+ "host/usb-page": 60,
  "joined/dead-zone": 60,
  "joined/disarm-at-any-time": 233.2,
  "joined/disarm-lasts@1of6": 175.3,
@@ -860,5 +861,6 @@
  "usbdev/updater-from-replacement": 273.3,
  "usbdev/updater-from-stock": 343.4,
  "web/camera-link": 0.8,
- "web/page": 252.2
+ "web/page": 252.2,
+ "web/usb-page": 60
 }

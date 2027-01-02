@@ -953,7 +953,7 @@ class NoRealTransport(Case):
                     [node.module or ""] if isinstance(node, ast.ImportFrom) else []
                 if "a8_usb_serial" in names:
                     users.setdefault(path.name, []).append(node.col_offset)
-        self.assertEqual(users, {"a8_update.py": [8], "a8_status.py": [4], "serial_pty.py": [0]})
+        self.assertEqual(users, {"a8_update.py": [8], "a8_status.py": [4], "a8_ui_link.py": [4], "serial_pty.py": [0]})
         source = (TOOLS / "a8_update.py").read_text()
         for word in ("termios", "fcntl", "/dev/"):
             self.assertNotIn(f"import {word}", source)
