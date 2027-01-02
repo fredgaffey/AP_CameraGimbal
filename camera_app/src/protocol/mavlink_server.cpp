@@ -2653,6 +2653,22 @@ static void send_parameter(struct ca_mavlink_server *server, size_t index)
     broadcast_message(server, &message);
 }
 
+#if APCAM_HAVE_GIMBAL_MCU
+// Keeps the gimbal's log coming, and passes its words to the pilot.
+static void gimbal_mcu_log(struct ca_mavlink_server *server)
+{
+    ca_gimbal_mcu_link *mcu = ca_backend_gimbal_mcu(server->backend);
+    mcu->log.update(ca_binlog_time_us(), mcu->fresh(monotonic_ms()), ca_binlog_active(),
+                    server->have_flight_controller_route, ca_backend_send_gimbal_mcu, server->backend);
+    uint8_t severity;
+    char text[50];
+    while (mcu->log.take_text(severity, text)) {
+        ca_log("%s", text);
+        send_status_text(server, severity, text);
+    }
+}
+#endif
+
 static void parameter_status(struct ca_mavlink_server *server, const char *text)
 {
     ca_binlog_message(text);
@@ -4100,6 +4116,9 @@ static void update_optical_flow(struct ca_mavlink_server *server, uint64_t now)
 
 void ca_mavlink_server_periodic(struct ca_mavlink_server *server)
 {
+#if APCAM_HAVE_GIMBAL_MCU
+    gimbal_mcu_log(server);
+#endif
     if (server == NULL) return;
     mavlink_message_t incoming;
     for (unsigned i = 0; i < 128U && ca_support_mavlink_receive(server->support, &incoming); i++) {

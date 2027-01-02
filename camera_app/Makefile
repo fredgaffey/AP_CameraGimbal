@@ -1084,6 +1084,14 @@ gimbal-mcu-link-test: build/a8/test_gimbal_mcu_link
 	./build/a8/test_gimbal_mcu_link
 manual-control-test: gimbal-mcu-link-test
 
+.PHONY: gimbal-mcu-log-test
+gimbal-mcu-log-test: build/a8/test_gimbal_mcu_log
+	$(PYTHON) tests/test_gimbal_mcu_log.py build/a8/test_gimbal_mcu_log
+
+build/a8/test_gimbal_mcu_log: tests/test_gimbal_mcu_log.cpp src/recording/binlog.cpp src/recording/system_stats.cpp src/config.cpp build/binlog_version.h include/camera_app/gimbal_mcu_log.h include/camera_app/binlog.h $(APCAM_HEADERS)
+	mkdir -p $(@D)
+	$(HOST_CXX) -g -fsanitize=address,undefined -Wall -Wextra -Werror -std=gnu++17 -Wno-missing-field-initializers -DAPCAM_TARGET=APCAM_TARGET_A8 -I../include -Iinclude -Ibuild -DCAMERA_APP_HOST -o $@ $(filter %.cpp,$^) -lpthread -lm
+
 build/a8/test_gimbal_mcu_link: tests/test_gimbal_mcu_link.cpp src/protocol/manual_control.cpp include/camera_app/manual_control.h include/camera_app/gimbal_mcu_link.h include/camera_app/backend.h ../include/apcam/manual_control.h ../include/apcam/gimbal_mcu_link.h
 	mkdir -p $(@D)
 	$(HOST_CXX) -g -fsanitize=address,undefined -Wall -Wextra -Werror -std=gnu++17 -Wno-missing-field-initializers -DAPCAM_TARGET=APCAM_TARGET_A8 -I../include -Iinclude -o $@ $< -lm

@@ -18,7 +18,9 @@ enum ca_binlog_id { CA_LOG_PARM=129, CA_LOG_MSG, CA_LOG_POS, CA_LOG_ATT,
     CA_LOG_SIIN, CA_LOG_SIOU, CA_LOG_XFIN, CA_LOG_XFOU,
     CA_LOG_TRKF, CA_LOG_TFRA,
     CA_LOG_TDET, CA_LOG_TDOT, CA_LOG_TDOB, CA_LOG_TDCF, CA_LOG_TDST,
-    CA_LOG_LIDR, CA_LOG_FLOW, CA_LOG_GENC };
+    CA_LOG_LIDR, CA_LOG_FLOW, CA_LOG_GENC,
+    CA_LOG_GMF, CA_LOG_GMT, CA_LOG_GML, CA_LOG_GMS, CA_LOG_GMX, CA_LOG_GME,
+    CA_LOG_UNIT, CA_LOG_MULT, CA_LOG_FMTU };
 enum ca_packet_protocol { CA_PACKET_SIYI=1, CA_PACKET_MT11, CA_PACKET_SIYI_MCU,
                           CA_PACKET_XFROBOT, CA_PACKET_XFROBOT_MCU, CA_PACKET_SIYI_LONG,
                           CA_PACKET_CADDX };
@@ -43,6 +45,13 @@ struct __attribute__((packed)) ca_log_att { uint64_t time_us; uint32_t boot_ms; 
 struct __attribute__((packed)) ca_log_gimb { uint64_t time_us, sample_us; float roll,pitch,yaw,rollrate,pitchrate,yawrate; };
 struct __attribute__((packed)) ca_log_lidr { uint64_t time_us; float range; uint8_t enabled; };
 struct __attribute__((packed)) ca_log_genc { uint64_t time_us; float yaw,pitch,roll; };
+// The gimbal MCU's own log, gimbal_mcu/docs/logging.md
+struct __attribute__((packed)) ca_log_gmf { uint64_t time_us; uint32_t mcu_us; uint8_t flags; float gyro[3], accel[3]; };
+struct __attribute__((packed)) ca_log_gmt { uint64_t time_us; uint32_t mcu_us; uint8_t flags; float encoder[3], target[3], demand[3], added; };
+struct __attribute__((packed)) ca_log_gml { uint64_t time_us; uint8_t axis; float angle_error, angle_i, rate_target, rate_error, rate_i, demand; };
+struct __attribute__((packed)) ca_log_gms { uint64_t time_us; uint8_t state, owner, stop, stabiliser, degraded, health; uint32_t faults, sensor_faults; float supply, temperature; uint16_t current[3]; };
+struct __attribute__((packed)) ca_log_gmx { uint64_t time_us; uint32_t overruns, timeouts, rejected; uint16_t control_us, tick_cycles, main_gap_us; uint32_t camera_frames, external_frames, camera_errors, external_errors, lost; };
+struct __attribute__((packed)) ca_log_gme { uint64_t time_us; uint32_t mcu_us; uint8_t start, code, detail, axis; uint32_t bits; float value[4]; uint32_t lost; };
 struct __attribute__((packed)) ca_log_trkf {
     uint64_t time_us, frame_ms;
     uint8_t state;

@@ -730,6 +730,12 @@ static void handle_frame(struct ca_backend *backend, const uint8_t *frame,
             backend->gimbal_mcu.receive(sub, payload, payload_length, monotonic_ms());
         break;
 #endif
+#if APCAM_HAVE_GIMBAL_MCU
+    case APCAM_GMCU_LOG:
+        if (frame[8] == A8_LINK_CAMERA)
+            backend->gimbal_mcu.log.receive(payload, payload_length, ca_binlog_time_us(), ca_binlog_emit);
+        break;
+#endif
     case A8_SUB_MOTION_MODE:
         if (payload_length == 1U && payload[0] <= 2U) {
             backend->gimbal_mode = payload[0];

@@ -2,6 +2,7 @@
 // Linux half of the additions in apcam/gimbal_mcu_link.h: the MCU's last status
 // and a queue which handles one parameter request at a time.
 #include "apcam/gimbal_mcu_link.h"
+#include "camera_app/gimbal_mcu_log.h"
 #include <errno.h>
 #include <math.h>
 #include <netinet/in.h>
@@ -12,6 +13,8 @@ public:
     typedef void (*done_fn)(void *opaque, const sockaddr_in &peer, const apcam_gmcu_ipc &reply);
 
     static constexpr uint32_t ATTEMPT_MS = 250, ATTEMPTS = 3, START_MS = 2000, FORGET_MS = 10000;
+
+    ca_gimbal_mcu_log log;
 
     bool known() const { return known_; }
     bool fresh(uint64_t now) const { return known_ && now - status_ms_ <= APCAM_GMCU_FRESH_MS; }
@@ -71,7 +74,9 @@ public:
     void receive(uint8_t command, const uint8_t *payload, size_t length, uint64_t now)
     {
         if (command == APCAM_GMCU_STATUS) {
+            const uint32_t boot = status_.boot_id;
             if (apcam_gmcu_parse_status(payload, length, &status_)) {
+                if (!known_ || boot != status_.boot_id) log.restarted();
                 known_ = true;
                 status_ms_ = now;
             }

@@ -56,6 +56,9 @@ static constexpr fmt_record make_format(uint8_t id, uint8_t length,
     for (size_t i=0; i<L-1; i++) r.labels[i]=labels[i];
     return r;
 }
+struct __attribute__((packed)) log_unit { uint64_t time_us; int8_t id; char label[64]; };
+struct __attribute__((packed)) log_mult { uint64_t time_us; int8_t id; double mult; };
+struct __attribute__((packed)) log_fmtu { uint64_t time_us; uint8_t type; char units[16], mults[16]; };
 #define FMT(id, type, name, format, labels) make_format(id, 3+sizeof(struct type), name, format, labels)
 static const struct fmt_record formats[] = {
     {0xa3,0x95,128,128,89,"FMT","BBnNZ","Type,Length,Name,Format,Columns"},
@@ -95,9 +98,49 @@ static const struct fmt_record formats[] = {
     FMT(CA_LOG_STAT,ca_log_stat,"STAT","QIII","TimeUS,Dropped,Queued,Errors"),
     FMT(CA_LOG_TIME,ca_log_time,"TIME","QQ","TimeUS,UTC"),
     FMT(CA_LOG_ROI,ca_log_roi,"ROI","QLLfB","TimeUS,Lat,Lng,Alt,Active"),
+    FMT(CA_LOG_GMF,ca_log_gmf,"GMF","QIBffffff","TimeUS,MUS,Flg,GX,GY,GZ,AX,AY,AZ"),
+    FMT(CA_LOG_GMT,ca_log_gmt,"GMT","QIBffffffffff","TimeUS,MUS,Flg,ER,EP,EY,TR,TP,TY,VR,VP,VY,VA"),
+    FMT(CA_LOG_GML,ca_log_gml,"GML","QBffffff","TimeUS,Ax,AE,AI,RT,RE,RI,Out"),
+    FMT(CA_LOG_GMS,ca_log_gms,"GMS","QBBBBBBIIffHHH","TimeUS,St,Own,Stop,Stab,Deg,Hlth,Flt,SFlt,Volt,Temp,C1,C2,C3"),
+    FMT(CA_LOG_GMX,ca_log_gmx,"GMX","QIIIHHHIIIII","TimeUS,OvR,STO,SRej,CtlUS,TickC,MainUS,CF,XF,CE,XE,Lost"),
+    FMT(CA_LOG_GME,ca_log_gme,"GME","QIBBBBIffffI","TimeUS,MUS,Run,Code,Det,Ax,Bits,V1,V2,V3,V4,Lost"),
+    FMT(CA_LOG_UNIT,log_unit,"UNIT","QbZ","TimeUS,Id,Label"),
+    FMT(CA_LOG_MULT,log_mult,"MULT","Qbd","TimeUS,Id,Mult"),
+    FMT(CA_LOG_FMTU,log_fmtu,"FMTU","QBNN","TimeUS,FmtType,UnitIds,MultIds"),
     FMT(CA_LOG_PRMA,ca_log_parm,"PRMA","QNd","TimeUS,Name,Value"),
 };
 APC_STATIC_ASSERT(sizeof(struct fmt_record)==89, "DataFlash FMT layout");
+// Units of the gimbal MCU's records, with the letters that ArduPilot uses. '-' is none.
+static const struct { char id; const char *label; } units[] = {
+    {'-',""},{'#',"instance"},{'s',"s"},{'d',"deg"},{'k',"deg/s"},{'o',"m/s/s"},{'v',"V"},{'O',"degC"},{'z',"cycles"}};
+static const struct { char id; double mult; } multipliers[] = { {'-',0},{'F',1e-6},{'0',1} };
+static const struct { uint8_t type; const char *units, *mults; } record_units[] = {
+    {CA_LOG_GMF,"ss-kkkooo","FF-000000"},
+    {CA_LOG_GMT,"ss-ddddddvvvv","FF-0000000000"},
+    {CA_LOG_GML,"s#dkkkvv","F-000000"},
+    {CA_LOG_GMS,"s--------vO---","F--------00---"},
+    {CA_LOG_GMX,"s---szs-----","F---F0F-----"},
+    {CA_LOG_GME,"ss----------","FF----------"}};
+template <typename Record> static void put_record(uint8_t *&at, uint8_t id, const Record &record)
+{
+    *at++=0xa3; *at++=0x95; *at++=id;
+    memcpy(at,&record,sizeof(record));
+    at+=sizeof(record);
+}
+static int write_all(int fd,const void *data,size_t size);
+static int write_units(int fd)
+{
+    uint8_t buffer[2048],*at=buffer;
+    const uint64_t now=ca_binlog_time_us();
+    for (const auto &u : units) { log_unit r={now,u.id,{}}; strcpy(r.label,u.label); put_record(at,CA_LOG_UNIT,r); }
+    for (const auto &m : multipliers) put_record(at,CA_LOG_MULT,log_mult{now,m.id,m.mult});
+    for (const auto &f : record_units) {
+        log_fmtu r={now,f.type,{},{}};
+        memcpy(r.units,f.units,strlen(f.units)); memcpy(r.mults,f.mults,strlen(f.mults));
+        put_record(at,CA_LOG_FMTU,r);
+    }
+    return write_all(fd,buffer,(size_t)(at-buffer));
+}
 uint64_t ca_binlog_time_us(void)
 {
     struct timespec ts;
@@ -278,7 +321,7 @@ static int open_log(void)
         if (fd>=0 || errno!=EEXIST) break;
     }
     if (fd<0) return -1;
-    if (write_all(fd,formats,sizeof(formats))<0) { close(fd); return -1; }
+    if (write_all(fd,formats,sizeof(formats))<0 || write_units(fd)<0) { close(fd); return -1; }
     ca_log("BIN logging started: %s",path);
     char last[4096],number[24];
     if (snprintf(last,sizeof(last),"%s/LASTLOG.TXT",logger.root)<(int)sizeof(last)) {
