@@ -80,7 +80,8 @@ Stock also reads, controls and drives at 4 kHz. Neither firmware has a 10 kHz mo
   its next step. Nothing received later overtakes it.
 * **Timing budget.** In the worst case, when every fetch waits for flash, control may take 138 us and all
   interrupts of one 250 us tick together 203. `path-timing` fails if the estimate grows past either. It
-  counts instructions, so measure it on the part. It now gives 126 and 185. If control does miss a tick,
+  counts instructions, so measure it on the part. It now
+  gives 169 and 236, so the case fails: the stabiliser has to become faster. If control does miss a tick,
   the overrun is counted, and a core that stays too slow turns the motors off.
 * **The camera must answer first.** No link can move a motor until the camera has answered message `6B/64`
   since the last reset. An older camera build never does, so with it the motors stay off.
@@ -99,14 +100,14 @@ Stock also reads, controls and drives at 4 kHz. Neither firmware has a 10 kHz mo
 | Joint neutrals, motor zeros, gyro and accelerometer corrections, heater set point | read at start | The real unit's own calibration pages |
 | Highest speed 45 rad/s | `limits.h` | Stock's highest rate demand. Stock has no overspeed stop |
 | First motion 2 V, held joint 2 V, for at most 60 s | `limits.h` | Stock's output in its start and stall states |
-| Time at 2 V or more: 174 s with flight rules | `limits.h` | Stock, 173.97 s from rest |
-| The same on a bench: 87 s | `limits.h`, `SUSTAINED_SHARE` | **Ours**: half of stock's time, for the first tests |
+| Time above 1.9 V: to neutral after 114 s and off after 174 s with flight rules | `hardware/motor_load.h` | Stock. Unlike stock, a rest turns the clock back no faster than it ran |
+| The same on a bench: 57 s and 87 s, and 2 V at most after 10 s above 3 V | `hardware/motor_load.h` | **Ours**: half of stock's times, for the first tests |
 | Above 4.5 V on an axis or 10 V in all for 0.25 s: 2 V | Core's stabiliser, and `motor.cpp` 5 ms later for any demand | Stock's overload step |
 | A debugger's fixed demand: 2 V, 1 V without calibration, 10 s | `limits.h` | **Ours** |
 | Current reading of 2823 raw in a third of 30 s: every axis down to 2 V, motors stay on | `motor.cpp` | Stock `[current_monitor]`. Its value in amperes is unknown |
 | No action at a low supply | `motor.cpp` | Stock, which only flags 10 V or less |
 | Motors off when a joint moves against its motor or its two sensors contradict each other, and the trial of a suspicious motor | `board_profile` | **Ours**: wrong wiring or a damaged sensor, which stock does not notice |
-| Motors off for a joint held away from its target for 60 s | `board_profile` | Stock's time, but stock centres at 2 V where we stop |
+| A joint held away from its target for 60 s: neutral pose at 2 V | Core's stabiliser | Stock |
 | Motors off 3 deg beyond travel | `board_profile` | **Ours** |
 | Motors off without calibration, without control for some ticks, or after a firmware fault | `motor.cpp`, `control.cpp` | **Ours** |
 | Motors off without supply and current readings for 0.2 s, bench only | `rules.h` | **Ours** |
@@ -115,7 +116,7 @@ Stock also reads, controls and drives at 4 kHz. Neither firmware has a 10 kHz mo
 
 Stock has two more limits, for its FPV mode, which this firmware does not have.
 
-The case `stock-limits` compares `limits.h` and both profiles with the evidence file
+The case `stock-limits` compares `limits.h`, `hardware/motor_load.h` and both profiles with the evidence file
 `motor-hardware/limits.json` and allows one difference, the bench time. No value was tried on a real motor.
 
 ## Settings

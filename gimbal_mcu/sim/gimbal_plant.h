@@ -66,7 +66,6 @@ public:
     void disturb(const Vec &torque_nm) { outside_ = torque_nm; }
     void set_joint(const Vec &angle_rad) { joint_ = angle_rad; }
     Plant_Config &config() { return config_; }
-    static constexpr int NEUTRAL[3] = {1330, 1611, 1080};
 
 private:
     Vec dynamics(const Vec &acceleration, const Vec &base_w, const Vec &base_dw) const;

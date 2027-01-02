@@ -972,6 +972,23 @@ def drive(m, *volts):
         m.run(0.01)
 
 
+def drive_by_hand(m):
+    """Stops time. From here on commutate_once() makes each motor update, with any voltage and count."""
+    drive(m, 1.0, 1.0, 1.0)
+    need(m.motors() == "driven", "controller demand")
+    m.at("motor_tick", lambda x: x.put("peak_ticks", 0))  # that limit has its own case, motor-trips
+    m.next_tick = None
+
+
+def commutate_once(m, counts, volts):
+    frame = 0x2000E000
+    for axis, v in enumerate(volts):
+        m.w32(m.names["latest"] + 4 * axis, struct.unpack("<I", struct.pack("<f", v))[0])
+    m.uc.mem_write(m.names["encoder_guard"], bytes(3 * 20))  # a count may be anywhere
+    m.uc.mem_write(frame + 8, struct.pack("<3H", *counts) + b"\1\1\1")
+    m.call("motor_tick", frame, 1)
+
+
 def request(m):
     m.put("motor_bench_request", 0)
     m.run(0.01)
@@ -1373,25 +1390,18 @@ def motor_equal(part):
     """Original 0x0800E0F8 against this driver: every count, all axes, exact compares."""
     stock = stock_machine()
     m = active("bench")
-    drive(m, 1.0, 1.0, 1.0)
-    m.at("motor_tick", lambda x: x.put("peak_ticks", 0))  # its own case, in motor-trips
-    need(m.motors() == "driven", "controller demand")
-    m.next_tick = None
-    frame = 0x2000E000
+    drive_by_hand(m)
     compared = 0
     for demand in DEMANDS[part::SPLIT]:
         for axis, word in enumerate((0x20001C14, 0x20001C10, 0x20001C0C)):
             stock.uc.mem_write(word, struct.pack("<f", demand))
-            m.w32(m.names["latest"] + 4 * axis, struct.unpack("<I", struct.pack("<f", demand))[0])
-        m.uc.mem_write(m.names["encoder_guard"], bytes(3 * 20))  # the counts start somewhere else
         for count in range(4096):
-            raw = struct.pack("<3H", count, count + 1365 & 4095, count + 2730 & 4095)
-            stock.uc.mem_write(0x20002770, raw)
+            counts = count, count + 1365 & 4095, count + 2730 & 4095
+            stock.uc.mem_write(0x20002770, struct.pack("<3H", *counts))
             stock.compare_log.clear()
             stock.call(0x0800E0F8)
-            m.uc.mem_write(frame + 8, raw + b"\1\1\1")
             m.compare_log.clear()
-            m.call("motor_tick", frame, 1)
+            commutate_once(m, counts, [demand] * 3)
             a, b = [x[1:] for x in stock.compare_log], [x[1:] for x in m.compare_log]
             need(len(b) == 9, f"{len(b)} writes, trips {m.get('motor_trip_reasons'):#x}")
             need(a == b, f"demand {demand} count {count}: stock {a}, port {b}")
@@ -1530,7 +1540,7 @@ LIMITS = Path(os.environ.get("A8_LIMITS", Path.home() / "gimble-re-control/firmw
 
 
 def stock_limits():
-    """Our motor limits are stock's, as its evidence has them. Only a bench differs, by half the time under load."""
+    """Our motor limits are stock's, as its evidence has them. Only the times under load differ on a bench: half."""
     if not LIMITS.is_file():
         raise Blocked(f"no {LIMITS}")
     stock = json.loads(LIMITS.read_text())["limits"]
@@ -1552,10 +1562,12 @@ def stock_limits():
 int main()
 {
     for (const auto &a : Siyi_A8::board_profile.axis) {
-        printf("%.9g %.9g %.9g %.9g %.9g %u %u\\n", a.voltage_max_v, a.overspeed_rads, a.protection.degraded_demand * a.voltage_max_v,
-               a.protection.startup_demand * a.voltage_max_v, a.protection.sustained_demand * a.voltage_max_v,
-               unsigned(a.protection.held_max_us), unsigned(a.protection.sustained_us));
+        printf("%.9g %.9g %.9g %.9g %u\\n", a.voltage_max_v, a.overspeed_rads, a.protection.degraded_demand * a.voltage_max_v,
+               a.protection.startup_demand * a.voltage_max_v, unsigned(a.protection.held_max_us));
     }
+    const auto &rules = *Siyi_A8::board_profile.motor_load;
+    const auto &time = Siyi_A8::board_profile.timing == Gimbal::Timing_Rule::FLIGHT ? rules.flight : rules.bench;
+    printf("%.9g %.9g %.9g %.9g\\n", rules.hot_v, rules.reduced_v, time.recentre_us / 1e6, time.off_us / 1e6);
 }
 """)
     value = lambda key: stock[key]["value"]
@@ -1564,12 +1576,27 @@ int main()
                         "-I", board, "-o", folder / "print", folder / "print.cpp", board / "board_profile.cpp"], check=True)
         rows = subprocess.run([folder / "print"], capture_output=True, text=True, check=True).stdout.splitlines()
         want = (value("state0_output_max"), value("state0_rate_demand_max"), value("state1_output_max"), value("state2_output_max"),
-                value("sustained_leak"), value("state1_stall_time") * 250, value("sustained_off_at_2V") * 1000 / share)
-        for row in rows:
-            need(all(abs(float(a) - b) <= 1e-6 * b for a, b in zip(row.split(), want)), f"flight {flight}: {row}, stock {want}")
-        need(len(rows) == 3, rows)
+                value("state1_stall_time") * 250)
+        load = (value("sustained_leak"), value("state1_output_max"), value("sustained_recentre_at_2V") / 1000 / share,
+                value("sustained_off_at_2V") / 1000 / share)
+        need(len(rows) == 4, rows)
+        for row, limits in zip(rows, [want] * 3 + [load]):
+            near = 1e-6 if flight or limits is want else 1e-3  # a bench has whole seconds
+            need(all(abs(float(a) - b) <= near * b for a, b in zip(row.split(), limits)), f"flight {flight}: {row}, stock {limits}")
     shutil.rmtree(folder)
     return f"{len(lines)} constants and both profiles"
+
+
+def starts_ready():
+    """The core takes this board's profile, and a healthy unit becomes READY, in every build that is handed out."""
+    for variant in ("locked", "unlocked", "flightrules"):
+        m = whole_path.board(variant)
+        flight = whole_path.Flight(m)
+        m.run(2.5, until=lambda x: x.next_tick is not None and whole_path.state(x) == whole_path.READY)
+        refused = m.uc.mem_read(m.names["profile_accepted"], 1)[0] == 0
+        need(not refused, f"{variant}: the core refuses the profile")
+        need(whole_path.state(m) == whole_path.READY, f"{variant}: state {whole_path.state(m)}, faults {whole_path.faults(m):#x}")
+        need(flight.status(0.6)["state"] == whole_path.READY, f"{variant}: READY is not reported")
 
 
 def motor_sleep_option():
@@ -1612,7 +1639,7 @@ CASES = {f.__name__.replace("_", "-"): (f,) for f in (
     usb_build_healthy, usb_faults, service_faults, late_transfers, reset_in_flight, usb_capability, update_request, brownouts,
     bad_mark_words, erase_refused, bad_proof_word, refused_loader_entry, guard_details, guard_minimal, masked_sections,
     heater_default_off, blocked_is_not_passed, page_wear, flash_refuses, injected_faults, stalls, watchdog_alone, heater_overrun, imu_faults, no_crystal,
-    serial_and_adc, image_contract, image_end, motor_config, motor_one_writer, motor_trips, stock_limits,
+    serial_and_adc, image_contract, image_end, motor_config, motor_one_writer, motor_trips, stock_limits, starts_ready,
     motor_sleep_option, host_logic)}
 CASES.update({name: (function,) for part in (whole_path, bus_cases, drive_cases) for name, function in part.CASES.items()})
 whole_path.S = bus_cases.S = drive_cases.S = sys.modules[__name__]
@@ -1692,7 +1719,8 @@ MUTANTS = {
     "heater-ignores-frozen": ("host-logic", "path", D + "heater_control.cpp",
                               "now_us - changed_us_ <= limits_.unchanged_us", "true"),
     "limit-raised": ("stock-limits", "locked", B + "limits.h", "OUTPUT_MAX_V = 5.0f", "OUTPUT_MAX_V = 5.04f"),
-    "flight-times-halved": ("stock-limits", "locked", B + "limits.h", "Timing_Rule::BENCH ? 2 : 1", "Timing_Rule::BENCH ? 2 : 2"),
+    "flight-times-halved": ("stock-limits", "locked", B + "hardware/motor_load.h", "{113971000, 173971000, 0}", "{57000000, 87000000, 0}"),
+    "profile-refused": ("starts-ready", "locked", B + "board_profile.cpp", "    &MOTOR_LOAD,\n", ""),
     "start-demand-raised": ("stock-limits", "locked", B + "board_profile.cpp", "startup_demand = START_V / OUTPUT_MAX_V", "startup_demand = 0.5f"),
     "encoder-not-judged": ("encoder-jumps", "unlocked", B + "motor.cpp", "Gimbal::commutate(count[i], demand_v[i])", "Gimbal::commutate(frame.encoder_raw[i], demand_v[i])"),
     "encoder-jumps-for-ever": ("encoder-jumps", "unlocked", B + "motor.cpp", " || !encoder_guard[i].good()", ""),

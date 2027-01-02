@@ -24,7 +24,8 @@ DEG = math.pi / 180
 EXTERNAL, CAMERA = 3, 5  # serial ports
 BOOT, CHECKS, ACTIVE, FAULT, READY = 0, 1, 3, 4, 2
 STATUS, PARAM_READ, PARAM_WRITE, DISARM, HEALTH = 0x60, 0x61, 0x62, 0x63, 0x64
-PLANT_NEUTRAL = (1080.0, 1330.0, 1611.0)  # yaw, roll, pitch as in sim/gimbal_plant.h
+_roll, _pitch, _yaw = map(float, re.search(r"NEUTRAL\[3\] = \{(\d+), (\d+), (\d+)\}", (Path(__file__).parents[3] / "sim/neutral.h").read_text()).groups())
+PLANT_NEUTRAL = (_yaw, _roll, _pitch)
 # Accepted worst cases of one 250 us tick when every fetch waits for flash. A rise needs a decision.
 CONTROL_BUDGET_US, TICK_BUDGET_US = 138.5, 203.5
 CONTROLLER = 2                            # motor_bench_request
@@ -1060,16 +1061,16 @@ def timing():
         return f"{sum(low) / len(low):.0f} mean {max(low):.0f} worst (slow {sum(high) / len(high):.0f} and {max(high):.0f})"
     slots = slots[1:-1]
     need(len(slots) > 3990, f"{len(slots)} ticks")
-    need(max(x[0] for x in slots) < 0.8 * 36000, "a tick does not fit")
-    need(sum(x[1] for x in slots) / len(slots) < 0.8 * 36000, "ticks do not fit on average without a cache")
+    spent = (", ".join(f"{n} {figures(runs)}" for n, runs in done.items()) + f", one tick {figures(slots)}. Control by step: "
+             + ", ".join(f"{k} {figures([x for p, x in phases if p == k])}" for k in range(4)))
+    need(max(x[0] for x in slots) < 0.8 * 36000, f"a tick does not fit: {spent}")
+    need(sum(x[1] for x in slots) / len(slots) < 0.8 * 36000, f"ticks do not fit on average without a cache: {spent}")
     long = sum(x[1] > 36000 for x in slots)
     need(long == 0, f"{long} ticks do not fit without a cache")
 
     worst_control, worst_tick = (max(x[1] for x in runs) / 144 for runs in (done[PENDSV], slots))
     need(worst_control <= CONTROL_BUDGET_US and worst_tick <= TICK_BUDGET_US,
-         f"over the budget without a cache: control {worst_control:.1f} us, one tick {worst_tick:.1f} us, "
-         + ", ".join(f"{n} {figures(runs)}" for n, runs in done.items()) +
-         ". Control by step: " + ", ".join(f"{k} {figures([x for p, x in phases if p == k])}" for k in range(4)))
+         f"over the budget without a cache: {spent}")
 
     text = (f"us of 250: control {figures(done[PENDSV])}, all interrupts {figures(slots)}, {long} of {len(slots)} slow "
             "ticks too long")

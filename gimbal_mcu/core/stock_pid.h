@@ -31,7 +31,8 @@ public:
     // A lower external limit also bounds the integral, so nothing is stored up behind it.
     float step(float setpoint, float feedback, float external_limit = 1.0e9f)
     {
-        const float previous = error_;
+        const float previous = resumed_ ? setpoint - feedback : error_;
+        resumed_ = false;
         const float integral_limit = external_limit < gains_.integral_limit ? external_limit : gains_.integral_limit;
         const float output_limit = external_limit < gains_.output_limit ? external_limit : gains_.output_limit;
         error_ = setpoint - feedback;
@@ -39,6 +40,9 @@ public:
         output_ = clamp(integral_ + gains_.kp * error_ + gains_.kd * (error_ - previous), output_limit);
         return output_;
     }
+
+    // After a gap: the change of the error did not happen within one step.
+    void resume() { resumed_ = true; }
 
     void bound_integral(float limit) { integral_ = clamp(integral_, limit); }
 
@@ -49,6 +53,7 @@ public:
 private:
     Loop_Gains gains_{};
     float error_{}, integral_{}, output_{};
+    bool resumed_{};
 };
 
 }  // namespace Gimbal

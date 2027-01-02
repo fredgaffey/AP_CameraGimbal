@@ -55,6 +55,7 @@ struct Axis_Protection {
     uint32_t recover_us;
     // Motor heat. Time at the degraded limit, and time above sustained_demand. Cooler time
     // counts back down.
+    // For a voltage drive core/motor_load.h does that, and both sustained values must be zero.
     uint32_t held_max_us;
     float sustained_demand;
     uint32_t sustained_us;
@@ -80,7 +81,7 @@ struct Axis_Profile {
 // What a late tick means. The board's own watchdogs follow the same setting.
 enum class Timing_Rule : uint8_t {
     BENCH,   // any tick outside period_min_us to period_max_us is a fault
-    FLIGHT,  // up to FLIGHT_LATE_MAX_US is only counted. A longer pause turns the drives off until
+    FLIGHT,  // up to FLIGHT_LATE_MAX_US is only counted. A longer pause reduces the drives until
              // ticks were good for FLIGHT_GOOD_US. A pause beyond FLIGHT_PAUSE_MAX_US, or more lost
              // time than FLIGHT_LOST_MAX_US, which drains at a hundredth of real time, is a fault.
 };
@@ -88,6 +89,20 @@ constexpr uint32_t FLIGHT_LATE_MAX_US = 5000;
 constexpr uint32_t FLIGHT_PAUSE_MAX_US = 50000;
 constexpr uint32_t FLIGHT_GOOD_US = 20000;
 constexpr uint32_t FLIGHT_LOST_MAX_US = 100000;
+
+// Numbers for core/motor_load.h, from the board's measurements or its stock firmware.
+struct Motor_Load_Limits {
+    uint32_t recentre_us, off_us;  // time above hot_v
+    uint32_t strong_us;            // time above strong_v, 0 for no such step
+};
+struct Motor_Load_Rules {
+    float hot_v, strong_v, reduced_v;
+    Motor_Load_Limits bench, flight;
+};
+struct Motor_Load_State {
+    uint32_t hot_us[AXIS_COUNT], strong_us[AXIS_COUNT];
+    bool reduced[AXIS_COUNT];
+};
 
 struct Profile {
     const char *name;
@@ -101,6 +116,7 @@ struct Profile {
     uint32_t lease_us;         // counted from arm or the last accepted command's receipt
     Axis_Profile axis[AXIS_COUNT];
     Timing_Rule timing = Timing_Rule::BENCH;
+    const Motor_Load_Rules *motor_load = nullptr;  // required for a voltage drive
 };
 
 struct Axis_Gains {
