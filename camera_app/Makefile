@@ -1126,6 +1126,13 @@ test: gimbal-mavlink-test
 gimbal-mavlink-test: build/a8/test_gimbal_mavlink
 	./build/a8/test_gimbal_mavlink
 
+# Stock gimbal firmware must see no difference from upstream's camera application.
+.PHONY: stock-commands-test
+test: stock-commands-test
+stock-commands-test: $(MAVLINK_DEPS) build/binlog_version.h
+	HOST_CXX="$(HOST_CXX)" $(PYTHON) tests/test_stock_commands.py $(if $(UPSTREAM),--upstream $(UPSTREAM)) -- \
+		-I$(abspath build) -I$(OPTICALFLOW_ROOT)/include $(MAVLINK_CPPFLAGS) $(APP_CXXFLAGS)
+
 build/a8/test_gimbal_mavlink: tests/test_gimbal_mavlink.cpp src/protocol/mavlink_server.cpp src/protocol/survey_server.inc ../gimbal_mcu/protocols/mavlink_fields.h \
 		src/protocol/targeting.cpp src/protocol/mavlink.cpp include/camera_app/gimbal_mcu_link.h include/camera_app/backend.h $(MAVLINK_DEPS)
 	mkdir -p $(@D)

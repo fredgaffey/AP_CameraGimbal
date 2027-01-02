@@ -1463,6 +1463,11 @@ bool ca_backend_gimbal_inverted(const struct ca_backend *backend)
     return backend->mounting_direction == 2U;
 }
 
+bool ca_backend_replacement_gimbal(const struct ca_backend *backend)
+{
+    return backend->gimbal_mcu.known();
+}
+
 ca_gimbal_mcu_link *ca_backend_gimbal_mcu(struct ca_backend *backend)
 {
     return &backend->gimbal_mcu;
@@ -1551,13 +1556,9 @@ int ca_backend_set_gimbal_angles(struct ca_backend *backend, float pitch_rad,
     if (backend->rate_stop_ms && dev_rates(backend,0,0)<0) return -1;
 #endif
     float angles[3] = {0, pitch_rad * (180.0f / PI_F), yaw_rad * (180.0f / PI_F)};
-    float pitch_min, pitch_max;
-    ca_backend_gimbal_pitch_range(backend, &pitch_min, &pitch_max);
-#if APCAM_HAVE_GIMBAL_MCU
     // Replacement firmware applies its own travel, and tells the pilot of a target beyond it.
-    if (backend->gimbal_mcu.fresh(monotonic_ms())) pitch_min = -(pitch_max = PI_F / 2);
-#endif
-    angles[1] = fminf(pitch_max, fmaxf(pitch_min, pitch_rad)) * (180.0f / PI_F);
+    if (ca_backend_replacement_gimbal(backend)) angles[1] = fminf(90.0f, fmaxf(-90.0f, angles[1]));
+    else angles[1] = fminf(APCAM_GIMBAL_PITCH_MAX, fmaxf(APCAM_GIMBAL_PITCH_MIN, angles[1]));
     angles[2] = fminf(APCAM_GIMBAL_YAW_MAX, fmaxf(APCAM_GIMBAL_YAW_MIN, angles[2]));
     float target_pitch = angles[1], target_yaw = angles[2];
     apcam_transform(&apcam_angle_command[backend->mounting_direction == 2U], angles, angles, false);

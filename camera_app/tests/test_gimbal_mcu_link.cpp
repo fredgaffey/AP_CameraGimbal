@@ -6,6 +6,7 @@
 static ca_gimbal_mcu_link link_state;
 static unsigned rate_commands, neutral_commands;
 ca_gimbal_mcu_link *ca_backend_gimbal_mcu(ca_backend *) { return &link_state; }
+bool ca_backend_replacement_gimbal(const ca_backend *) { return link_state.known(); }
 int ca_backend_send_gimbal_mcu(void *, uint8_t, const uint8_t *, size_t) { return 0; }
 bool ca_mavlink_server_survey_owns_gimbal(const ca_mavlink_server *) { return false; }
 void ca_mavlink_server_suspend_gimbal(ca_mavlink_server *) {}
