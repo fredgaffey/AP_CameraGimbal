@@ -49,7 +49,7 @@ const uint8_t POWER_REPAIR[2] = {IMU_POWER, IMU_POWER_ON};
 volatile uint8_t active = IDLE;  // written by the sensor interrupt only
 volatile bool round_wanted;
 bool intact;  // no byte too many or too few in this round
-uint8_t receive[DEVICE_COUNT][16];
+uint8_t spi_receive[DEVICE_COUNT][16];
 Sensor_Frame frames[2];
 volatile uint8_t newest;
 volatile uint32_t completed;  // rounds, with or without a frame
@@ -82,7 +82,7 @@ void transfer(uint8_t index)
     active = index;
     reg32(RX + DMA_CTRL) = DMA_PRIORITY_HIGH | DMA_MEMORY_STEP | DMA_DONE_IRQ;
     reg32(TX + DMA_CTRL) = DMA_PRIORITY_HIGH | DMA_MEMORY_STEP | DMA_TO_PERIPHERAL;
-    reg32(RX + DMA_MEMORY) = reinterpret_cast<uint32_t>(receive[index]);
+    reg32(RX + DMA_MEMORY) = reinterpret_cast<uint32_t>(spi_receive[index]);
     const uint8_t *command = index == IDENTITY        ? IDENTITY_CHECK
                              : index >= FIRST_ENCODER ? ENCODER_COMMAND
                              : index == SAMPLE        ? IMU_COMMAND
@@ -117,7 +117,7 @@ void begin_round()
     reg32(SPI2_CTRL1) = SPI_RUN & ~0x40U;
     reg32(SPI2_CTRL1) = SPI_RUN;
     reg_touch(SPI2_DAT);
-    receive[IDENTITY][1] = 0;
+    spi_receive[IDENTITY][1] = 0;
     intact = !byte_waiting();
     transfer(0);
 }
@@ -131,7 +131,7 @@ int16_t big_endian(const uint8_t *p)
 bool finish()
 {
     completed = completed + 1;
-    if (!intact || receive[IDENTITY][1] != IMU_ID) {
+    if (!intact || spi_receive[IDENTITY][1] != IMU_ID) {
         rejected = rejected + 1;
         return false;
     }
@@ -140,10 +140,10 @@ bool finish()
     frame.time_us = now;
 
     // A sensor that lost its setup is switched on again, and its data waits for a good check.
-    const bool powered = !repairing && (receive[0][1] & IMU_POWER_ON) == IMU_POWER_ON;
+    const bool powered = !repairing && (spi_receive[0][1] & IMU_POWER_ON) == IMU_POWER_ON;
     repairing = imu_ok && !repairing && !powered;
 
-    const uint8_t *imu = &receive[SAMPLE][1];
+    const uint8_t *imu = &spi_receive[SAMPLE][1];
     if (memcmp(imu, last_imu, sizeof(last_imu)) != 0) {
         memcpy(last_imu, imu, sizeof(last_imu));
         imu_changed_us = now;
@@ -157,8 +157,8 @@ bool finish()
 
     uint16_t word[ENCODER_COUNT];
     for (uint8_t i = 0; i < ENCODER_COUNT; i++) {
-        word[i] = static_cast<uint16_t>(receive[FIRST_ENCODER + i][0] << 8 |
-                                        receive[FIRST_ENCODER + i][1]);
+        word[i] = static_cast<uint16_t>(spi_receive[FIRST_ENCODER + i][0] << 8 |
+                                        spi_receive[FIRST_ENCODER + i][1]);
     }
     // One encoder may rest at zero. All three at once means the data line is held low.
     const bool line_low = (word[0] | word[1] | word[2]) == 0;

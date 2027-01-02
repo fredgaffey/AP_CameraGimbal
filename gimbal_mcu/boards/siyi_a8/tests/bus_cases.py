@@ -114,7 +114,7 @@ def damaged_frames():
             def strike(y):
                 chip = (None, 0, 1, 2, 3, 0)[device] if device else 0
                 if left[0]:
-                    y.hang_step = chip, y.names["receive"] + 16 * device
+                    y.hang_step = chip, y.names["spi_receive"] + 16 * device
                 if y.get("timeouts") > before:
                     left[0], y.hang_step = 0, None
             before = x.get("timeouts")
