@@ -29,7 +29,7 @@ void Vehicle_Sync::judge(uint8_t age, const Difference &d)
     }
 }
 
-void Vehicle_Sync::step(Vehicle_Aid &vehicle, const Euler &camera, const float joint_rad[AXIS_COUNT], bool inverted)
+void Vehicle_Sync::step(Vehicle_Aid &vehicle, const Euler &camera, const float joint_rad[AXIS_COUNT])
 {
     const float cr = cosf(camera.roll_rad);
     const Vector3 gravity = {-sinf(camera.roll_rad), sinf(camera.pitch_rad) * cr, cosf(camera.pitch_rad) * cr};
@@ -39,24 +39,35 @@ void Vehicle_Sync::step(Vehicle_Aid &vehicle, const Euler &camera, const float j
         past_[newest_] = {{joint_rad[0], joint_rad[1], joint_rad[2]}, gravity, camera.yaw_rad};
         filled_ = filled_ < PAST ? static_cast<uint8_t>(filled_ + 1U) : filled_;
     }
-    if (filled_ == PAST && vehicle.messages() != message_) {
-        message_ = vehicle.messages();
-        target_ = compare(vehicle, best_, inverted);
-        next_age_ = 0;
-    } else if (next_age_ < AGES) {  // one age per millisecond keeps the tick short
-        judge(next_age_, compare(vehicle, next_age_, inverted));
-        next_age_++;
-    }
     // Blended in, since each message brings its own small error and a step would show in the picture.
     constexpr float BLEND = 0.01f;
     now_.gravity.x += BLEND * (target_.gravity.x - now_.gravity.x);
     now_.gravity.y += BLEND * (target_.gravity.y - now_.gravity.y);
     now_.gravity.z += BLEND * (target_.gravity.z - now_.gravity.z);
     now_.yaw_rad = wrap_pi(now_.yaw_rad + (compared_ ? BLEND : 1.0f) * wrap_pi(target_.yaw_rad - now_.yaw_rad));
-    compared_ = compared_ || next_age_ == 0;
+    compared_ = compared_ || message_ != 0;
     const Vector3 sum = {gravity.x + now_.gravity.x, gravity.y + now_.gravity.y, gravity.z + now_.gravity.z};
     const float scale = 1.0f / fmaxf(norm(sum), 0.5f);
     vehicle.place({sum.x * scale, sum.y * scale, sum.z * scale}, wrap_pi(camera.yaw_rad + now_.yaw_rad));
+}
+
+void Vehicle_Sync::compare_next(Vehicle_Aid &vehicle, bool inverted)
+{
+    const bool arrived = filled_ == PAST && vehicle.messages() != message_;
+    if (!arrived && next_age_ >= AGES) {
+        return;
+    }
+    const Vector3 gravity = vehicle.gravity();
+    const float yaw_rad = vehicle.vehicle_yaw_rad();
+    if (arrived) {
+        message_ = vehicle.messages();
+        target_ = compare(vehicle, best_, inverted);
+        next_age_ = 0;
+    } else {
+        judge(next_age_, compare(vehicle, next_age_, inverted));
+        next_age_++;
+    }
+    vehicle.place(gravity, yaw_rad);
 }
 
 }  // namespace Gimbal

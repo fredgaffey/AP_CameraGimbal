@@ -273,9 +273,18 @@ void Stabiliser::step(const Stabiliser_Input &input, Stabiliser_Output &output)
         if (tick_ % ticks_from_ms(1000) == 0) {
             vehicle_.end_second();
         }
-    } else if (tick_ % ticks_per_ms_ == ticks_per_ms_ - 1U) {
+    }
+    if (tick_ % ticks_per_ms_ == ticks_per_ms_ - 1U) {  // at 1 kHz both are due
         // Away from the estimator and the controller. The attitude is this millisecond's.
         faults_ |= supervise(input);
+        if (has(SYNC_VEHICLE)) {
+            sync_.compare_next(vehicle_, mount_ == Mount::INVERTED);
+        }
+        if (has(LOOK_AHEAD)) {
+            float measured[AXIS_COUNT];
+            joint_rates(trig_, imu_.gyro_rads(), measured);
+            foresight_.step(last_us_, intent_, measured[YAW] - joint_rads_[YAW], 0.001f);
+        }
     }
 
     if (faults_) {
@@ -622,12 +631,7 @@ void Stabiliser::yaw_reference(Yaw_Mode mode, float &feedback)
     const float follow = gain * follow_lp_ * fabsf(follow_lp_);
     const float pull = config_.stock_heading ? follow : clamp(follow, FOLLOW_MAX_RADS);
     follow_rads_ = -pull;
-    if (has(LOOK_AHEAD)) {
-        float measured[AXIS_COUNT];
-        joint_rates(trig_, imu_.gyro_rads(), measured);
-        const float ahead = foresight_.step(last_us_, intent_, measured[YAW] - joint_rads_[YAW], SHAPE_S);
-        follow_rads_ += mode == Yaw_Mode::FOLLOW ? ahead : 0.0f;
-    }
+    follow_rads_ += has(LOOK_AHEAD) && mode == Yaw_Mode::FOLLOW ? foresight_.rads() : 0.0f;
     yaw_reference_ += yaw_turned_ + ((guard_.probe_yaw() ? PROBE_RADS : 0.0f) - follow_rads_) * SHAPE_S;
     yaw_turned_ = 0.0f;
     feedback = yaw_reference_;
@@ -925,7 +929,7 @@ void Stabiliser::estimate(const Stabiliser_Input &input)
     estimator_.update(imu_.accel_g(), imu_.gyro_rads(), dt_s, aided_ && current ? &vehicle_.gravity() : nullptr);
     level_accel_g_ = imu_.accel_g();
     if (has(SYNC_VEHICLE)) {
-        sync_.step(vehicle_, estimator_.attitude(), joint_rad_, mount_ == Mount::INVERTED);
+        sync_.step(vehicle_, estimator_.attitude(), joint_rad_);
     } else {
         vehicle_.project(trig_, mount_ == Mount::INVERTED);
     }

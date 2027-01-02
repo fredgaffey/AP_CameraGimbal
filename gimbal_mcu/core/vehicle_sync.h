@@ -13,7 +13,9 @@ class Vehicle_Sync {
 public:
     void reset() { *this = Vehicle_Sync{}; }
     // Once per millisecond, before the estimator uses vehicle.gravity() and the yaw filter.
-    void step(Vehicle_Aid &vehicle, const Euler &camera, const float joint_rad[AXIS_COUNT], bool inverted);
+    void step(Vehicle_Aid &vehicle, const Euler &camera, const float joint_rad[AXIS_COUNT]);
+    // Once per millisecond in another tick: a new message, or one more possible age of the last one.
+    void compare_next(Vehicle_Aid &vehicle, bool inverted);
     float late_s() const { return static_cast<float>(best_) * 0.01f * static_cast<float>(STRIDE); }
 
 private:
