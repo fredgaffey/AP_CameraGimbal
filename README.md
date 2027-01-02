@@ -43,7 +43,8 @@ Key features of the firmware:
   backend interface, tests and detailed configuration documentation.
 - `camera_app/src/backends/` contains the camera-specific MT11, A8, ZR10, Z1-Mini and Raspberry Pi backends.
 - [`gimbal_mcu/`](gimbal_mcu/README.md) contains experimental replacement firmware for the gimbal's motor controller,
-  first for the SIYI A8 mini. It has only run in simulation. See its [specification](docs/gimbal-mcu.md).
+  first for the SIYI A8 mini. It has turned the motors of one real gimbal, and stabilised only in
+  simulation. See its [specification](docs/gimbal-mcu.md).
 - `web/` contains the shared administration and live-view service.
 - `packaging/` and `tools/` contain camera-specific installation and package
   builders.
