@@ -42,6 +42,19 @@ Run from the repository root, with `make -f tools/dev.mk TARGET`. Tests and imag
 | `gimbal-mcu-updater-test`, `gimbal-mcu-install-test` | The installer, with cable pulls and power cuts | Unicorn, stock image |
 | `gimbal-mcu-renode-test`, `gimbal-mcu-renode-plant-test` | The controller on an emulated Cortex-M | Renode |
 
+`gimbal_mcu/tests/run_all.py` runs all of these, in parallel or as independent shards:
+
+```sh
+python3 gimbal_mcu/tests/run_all.py --list
+python3 gimbal_mcu/tests/run_all.py --shard 1/8 --jobs 4 --results shard1.json
+python3 gimbal_mcu/tests/run_all.py --merge shard*.json
+```
+
+`--quick` runs a few fast cases in under a minute. GitHub runs them for each push, and all shards for pull requests.
+A long case has parts, such as `port/off-wins@2of8`. `--merge` fails unless the parts made every trial once.
+A case that this machine cannot run is reported as skipped, with the reason. After adding a case, run it with
+`--update-cases`.
+
 * Unicorn: `pip install unicorn==2.1.4`, and set `GIMBAL_MCU_PYTHON` to that Python.
 * Stock image: `firmware/share/SIYI-A8-mini-V3-N32G4FR-full-512KiB.bin` of
   [gimble-rev](https://github.com/fredgaffey/gimble-rev). Set `A8_MCU_IMAGE` to its path.
