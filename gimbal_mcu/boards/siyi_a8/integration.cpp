@@ -153,7 +153,7 @@ Status status_now(uint64_t now_us)
     return status;
 }
 
-void receive(uint64_t now_us)
+void read_ports(uint64_t now_us)
 {
     uint8_t data[64];
     for (size_t n = uart_read(PORT_CAMERA, data, sizeof(data)), i = 0; i < n; i++) {
@@ -201,13 +201,13 @@ void integration_init(const Calibration &calibration)
 
 void integration_poll(uint64_t now_us)
 {
-    receive(now_us);
+    read_ports(now_us);
     if (link.take_disarm()) {
-        motors_record(MOTORS_LATCHED);
-        motor_stop();  // at once. Control follows before its next step
+        motor_disarm();  // at once. Control follows before its next step
         control_disarm();
         has_waiting = false;
     }
+    motor_permit();
     // The reply to a disarm must describe a state after it. Nothing newer overtakes it.
     if (control_disarmed()) {
         if (now_us - updated_us >= 1000) {

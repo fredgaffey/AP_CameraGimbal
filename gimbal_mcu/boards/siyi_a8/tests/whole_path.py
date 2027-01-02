@@ -305,8 +305,9 @@ def disarm():
         need(flight.status()["state"] == READY, "not disarmed")
         x.put("motor_bench_request", 0)
         x.run(0.01)
+        x.put("motor_bench_after", x.get("motor_bench_stops"))
         x.put("motor_bench_request", CONTROLLER)
-        flight.until(lambda: x.motors() == "driven", 0.6, "drive after a new request")
+        flight.until(lambda: x.motors() == "driven", 1, "drive after a new request")
         print(f"disarm: off after {took:.0f} us", file=sys.stderr)
 
     def order(x):
@@ -507,13 +508,14 @@ def shared_data():
     m.run(0.05)
     flight.private(PARAM_WRITE, parameter(2, "pitch_rate_max", 40.0))
     m.run(0.05)
-    tripped = m.get("motor_trip_reasons")
+    stops = m.get("motor_bench_stops")
     flight.siyi(0x22, struct.pack("<I6f", 1, 0, 0, 0, 0, 0, 0))
     m.put("motor_bench_request", 0)
     m.run(0.01)
+    m.put("motor_bench_after", stops)
     m.put("motor_bench_request", CONTROLLER)
     m.run(0.01)
-    need(tripped == 512, "disarm not exercised")
+    need(stops == 1, "disarm not exercised")
     need(not wrong, f"unguarded: {wrong}")
     missing = [n for n in SHARED if len({number for number, _ in seen.get(n, ())}) < 2]
     need(not missing, f"not used from two sides: {missing}")

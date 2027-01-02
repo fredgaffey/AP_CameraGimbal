@@ -393,13 +393,104 @@ def disarm_at_any_time():
     stream(m, by_siyi, 3)
 
 
+def request_before_a_stop():
+    """A DISARM wins over every request made before it. A bench request counts only if it names the count of stops
+    that the DISARM left. Both are tried with the request, and with a motor update, at every instruction between."""
+    places = bus_cases.code_of(("motor_disarm", "motor_permit", "motor_stop"), "unlocked")
+    places += bus_cases.code_of(("motor_tick", "motor_commit", "integration_poll"), "unlocked")[::5]
+    m = us.board("unlocked", records=path.records())
+    m.boot(power_loss=True)
+    flight = m.flight = Flight(m)
+    flight.until(lambda: state(m) == READY, 2.5, "READY")
+    flight.answer()
+    m.put("motor_bench_permits", 15)
+    need(m.run(0.35) is None, "reset")
+    for axis in range(3):
+        m.put("motor_bench_demand_v", 1.0, axis)
+    drives = {1: 0.02, path.CONTROLLER: 1.1}  # s from a good request to the drives
+
+    def ask(x, mode, count):
+        x.put("motor_bench_deadline", x.get("ticks") + 8000)
+        x.put("motor_bench_after", count)
+        x.put("motor_bench_request", mode)
+
+    def trial(place, mode, fresh):
+        """fresh: the request names the count of the moment, or else the one from before the DISARM."""
+        def run(x):
+            before, hit, named = x.get("motor_bench_stops"), [], []
+            if not fresh:
+                ask(x, mode, before)
+            disarm_ = struct.pack("<2I", 7, x.flight.boot_id)
+            x.flight.private(DISARM, disarm_)
+
+            def now(y):
+                if hit or y.get("motor_bench_stops") == before and y.time < began + 300 and place not in EARLY:
+                    return
+                hit.append(1)
+                if fresh:
+                    named.append(y.get("motor_bench_stops"))
+                    ask(y, mode, named[0])
+                y.next_tick = y.time
+            began = x.time
+            x.at(place, now)
+            x.run(0.01)
+            need(x.get("motor_bench_stops") == before + 1, "no DISARM")
+            counts = bool(named) and named[0] == before + 1
+            x.run(drives[mode], until=lambda y: counts and y.motors() == "driven")
+            need((x.motors() == "driven") == counts, f"{x.motors()}, request names {named} after stop {before + 1}")
+            latched = x.r32(x.names["retained"] + 4 * LATCH_WORD) == LATCH_KEY
+            need(latched != counts, f"latch {latched}")
+            return f"{int(bool(hit))}{int(counts)}"
+        return run
+    EARLY = set(bus_cases.code_of(("motor_disarm", "integration_poll"), "unlocked"))
+    found = {}
+    for mode in (1, path.CONTROLLER):
+        some = places if mode == 1 else places[::6]
+        found.update(forked(m, [((hex(p), mode, f), trial(p, mode, f)) for p in some for f in (False, True)]))
+    bad = {k: v for k, v in found.items() if len(v) != 2}
+    need(not bad, f"{len(bad)} of {len(found)}: {next(iter(bad.items()), None)}")
+    old, new = (sum(v[0] == "1" and v[1] == n for v in found.values()) for n in "01")
+    need(old > 100 and new > 30, f"{old} before, {new} after the stop")
+
+    # Flight rules: no request ends it, also one that the DISARM overtakes or that is still in the buffer.
+    m = flying()
+
+    def motion(place):
+        def run(x):
+            hit = []
+
+            def now(y):
+                if not hit:
+                    hit.append(1)
+                    y.flight.siyi(0x0E, struct.pack("<2h", 0, -200))
+                    y.next_tick = y.time
+            command(x)
+            x.flight.private(DISARM, struct.pack("<2I", 7, x.flight.boot_id))
+            command(x)
+            x.at(place, now)
+            x.run(0.01)
+            for _ in range(12):
+                command(x)
+                need(x.run(0.05) is None and x.motors() == "off", f"{x.motors()} after the DISARM")
+            return f"{int(bool(hit))}0"
+        return run
+    places = bus_cases.code_of(("motor_disarm", "motor_permit", "motor_stop", "integration_poll"), "flightrules")
+    found = forked(m, [(hex(p), motion(p)) for p in places[::3]])
+    bad = {k: v for k, v in found.items() if len(v) != 2}
+    need(not bad, f"flight, {len(bad)} of {len(found)}: {next(iter(bad.items()), None)}")
+    return f"bench: {old} requests before the stop void, {new} after it good. Flight: {len(found)} void"
+
+
 CASES = {f.__name__.replace("_", "-"): f for f in (usb_during_control, usb_during_saves, stops_from_real_drive, disarm_lasts,
-                                                   disarm_outlives_resets, disarm_at_any_time,
+                                                   disarm_outlives_resets, disarm_at_any_time, request_before_a_stop,
                                                    stop_path_at_every_instruction)}
 
 
-MUTANTS = {"no-latch": (("disarm-lasts", "disarm-at-any-time", "disarm-outlives-resets"), "integration.cpp",
-                        "        motors_record(MOTORS_LATCHED);\n", ""),
+MUTANTS = {"no-latch": (("disarm-lasts", "disarm-at-any-time", "disarm-outlives-resets"), "motor.cpp",
+                        "    motor_bench_stops = motor_bench_stops + 1;\n    motors_record(MOTORS_LATCHED);\n", ""),
+           "request-outlives-stop": (("request-before-a-stop",), "motor.cpp", "motor_bench_after == motor_bench_stops ? motor_bench_request : STOP", "motor_bench_request"),
+           "stop-not-counted-first": (("request-before-a-stop",), "motor.cpp", "    motor_bench_stops = motor_bench_stops + 1;\n    motors_record(MOTORS_LATCHED);\n    motor_stop();",
+                                      "    motors_record(MOTORS_LATCHED);\n    motor_stop();\n    motor_bench_stops = motor_bench_stops + 1;"),
            "forgotten-by-reset": (("disarm-outlives-resets",), "startup.cpp", "    motors_latch_start();\n",
                                   "    motors_record(MOTORS_ALLOWED);\n"),
            "random-words-latch": (("disarm-outlives-resets",), "retained.h", "retained.warm_boot != 0 && motors_latched()", "motors_latched()")}
@@ -408,8 +499,9 @@ MUTANTS = {"no-latch": (("disarm-lasts", "disarm-at-any-time", "disarm-outlives-
 def mutant(name):
     cases, file, old, new = MUTANTS[name]
     source = suite.mutate(suite.BUILD / f"mutant-{name}", f"boards/siyi_a8/{file}", old, new)
-    result = suite.build(f"mutant-{name}/flightrules", source, "flightrules")
-    need(result.returncode == 0, result.stderr)
+    for variant in ("flightrules", "unlocked"):
+        result = suite.build(f"mutant-{name}/{variant}", source, variant)
+        need(result.returncode == 0, result.stderr)
     suite.PREFIX = f"mutant-{name}/"
     try:
         for case in cases:
@@ -432,9 +524,11 @@ def main():
     if unknown:
         print("unknown case", unknown)
         return 2
+    suite.VARIANTS.setdefault("unlocked", "-DSIYI_A8_MOTOR_UNLOCK=1")
     suite.BUILD.mkdir(parents=True, exist_ok=True)
-    result = suite.build("flightrules")
-    need(result.returncode == 0, result.stderr)
+    for variant in ("flightrules", "unlocked"):
+        result = suite.build(variant)
+        need(result.returncode == 0, result.stderr)
     path.plant_library()
     failed = 0
     for name in chosen:

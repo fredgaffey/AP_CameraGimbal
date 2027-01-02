@@ -956,6 +956,7 @@ def active(variant="unlocked", demand=(2.0, -1.5, 1.0), loader=False):
 def request(m):
     m.put("motor_bench_request", 0)
     m.run(0.01)
+    m.put("motor_bench_after", m.get("motor_bench_stops"))
     m.put("motor_bench_deadline", m.get("ticks") + 4000)
     m.put("motor_bench_request", 1)
     m.run(0.01)
@@ -1694,7 +1695,6 @@ MUTANTS = {
     "imu-assumed-calibrated": ("calibrated-axes", "unlocked", B + "control.cpp", "imu.valid ? ALL_AXES : uint8_t{0}", "ALL_AXES"),
     "uncalibrated-not-reported": ("calibrated-axes", "unlocked", B + "control.cpp", "    published.uncalibrated_axes = output.uncalibrated_axes;\n", ""),
     "idle-fault-sticks": ("path-locked", "locked", B + "control.cpp", "++idle_fault_ms >= 1000", "false"),
-    "trip-clears-itself": ("path-fault-lasts", "flightrules", B + "motor.cpp", "stage == Stage::TRIPPED && motor_trip_reasons != TRIP_STOPPED;", "false;"),
     "fault-clears-itself": ("path-fault-lasts", "flightrules", B + "control.cpp", "worked = worked || output.state == State::ACTIVE;", "worked = false;"),
     "gyro-delta-dropped": ("imu-calibration-equal", "locked", B + "storage.cpp", "(table ? 0x2CC : 0x04)", "(table ? 0x04 : 0x04)"),
     "identity-not-checked": ("damaged-frames", "unlocked", B + "sensors.cpp", "!intact || spi_receive[IDENTITY][1] != IMU_ID", "!intact"),

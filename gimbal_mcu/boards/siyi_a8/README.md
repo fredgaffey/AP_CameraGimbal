@@ -282,9 +282,19 @@ sends, also if it came before READY or in a fault. Settings, saves and USB loade
 record is two words of RAM that no start clears (`retained.h`), so it outlives the watchdog, a fault reset and
 the loader. If those words are damaged the motors stay off. After a power loss they are random and count as
 no DISARM, unless they still hold the whole record: after a very short break in the supply the motors can stay
-off, so leave it off for some seconds. On a bench a new request from the debugger clears it. Linux sees it in
+off, so leave it off for some seconds. On a bench a debugger's request can end it, if it names the DISARM: see "Driving a motor from a debugger". Linux sees it in
 `6B/64`, MAVLink as a motor error in GIMBAL_DEVICE_ATTITUDE_STATUS, because requests to the device have no
 acknowledgement, and SIYI rate and centre requests are answered with 0.
+
+**Driving a motor from a debugger.** Only the bench build, and only after the facts in the last section are measured:
+
+1. Write 15 to `motor_bench_permits`, and 0 to `motor_bench_request`.
+2. Read `motor_bench_stops` and write the same number to `motor_bench_after`. Every DISARM changes the number, so a
+   request from before it is void. Then write the demand, if it is fixed: `motor_bench_demand_v` for yaw, roll and
+   pitch, and as `motor_bench_deadline` the `tick_count()` at which it ends.
+3. Write 1 to `motor_bench_request` for the fixed demand, or 2 for the controller. 0 stops.
+
+`motor_trip_reasons` tells why it stopped, with the bits of `enum Trip` in `motor.cpp`.
 
 **From a stop to the drives.** DISARM takes at most 314 us from its last byte to the off compares. When a test
 holds it up at each instruction until another motor update has run, at most 848 us. A stop by

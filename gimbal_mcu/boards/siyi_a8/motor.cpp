@@ -63,6 +63,15 @@ void motor_release()
 {
 }
 
+void motor_disarm()
+{
+    motors_record(MOTORS_LATCHED);
+}
+
+void motor_permit()
+{
+}
+
 void motor_tick(const Sensor_Frame &, bool)
 {
 }
@@ -95,6 +104,8 @@ enum Permit : uint32_t {
 extern "C" {
 volatile uint32_t motor_bench_permits;
 volatile uint32_t motor_bench_request;    // from 0 to a Request starts, 0 stops and clears a trip
+volatile uint32_t motor_bench_stops;      // read only: changes with every DISARM
+volatile uint32_t motor_bench_after;      // the motor_bench_stops that the request has seen. Another value is no request
 volatile uint32_t motor_bench_deadline;   // FIXED only: tick_count() at which it expires
 volatile float motor_bench_demand_v[ENCODER_COUNT];  // FIXED only
 volatile uint32_t motor_trip_reasons;
@@ -120,7 +131,6 @@ namespace {
 enum class Stage : uint8_t { RELEASED, ACTIVE, TRIPPED };
 volatile Stage stage;
 volatile uint32_t off_calls;
-bool new_request = true;  // motor_tick() only
 volatile bool held;  // for a flash write, see motor_hold()
 uint32_t off_seen;  // off_calls as the last update found it. motor_tick() only
 uint32_t current_calls, current_checks, current_hits;
@@ -144,7 +154,7 @@ bool demand_enabled()
 
 uint32_t request()
 {
-    return RULES.needs_request ? motor_bench_request : CONTROLLER;
+    return !RULES.needs_request ? CONTROLLER : motor_bench_after == motor_bench_stops ? motor_bench_request : STOP;
 }
 
 struct Compares {
@@ -333,6 +343,7 @@ void motor_init()
     timer_setup(TIM3, 0, 0x7878, 0x1111);
     timer_setup(TIM4, 0x26, 0x7878, 0x1111);
     motor_write_compares(ALL_OFF);
+    motor_bench_stops = motors_latched() ? 1 : 0;  // requests start at 0, and must ask for a latched unit
     reg32(TIM4 + TIM_CC1) = HEATER_OFF;
     reg32(TIM3 + TIM_CC4) = 9;
     reg32(TIM3 + TIM_CTRL1) = 0xA1;  // starts TIM2 and TIM4 as well
@@ -370,6 +381,23 @@ bool motor_hold(bool pause)
 void motor_release()
 {
     held = false;
+}
+
+// Main loop only, like motor_permit(), so neither can cut into the other. First the count: from then on
+// every request made so far is void, and the sensor interrupt sees it at any point in between.
+void motor_disarm()
+{
+    motor_bench_stops = motor_bench_stops + 1;
+    motors_record(MOTORS_LATCHED);
+    motor_stop();
+}
+
+// A bench request that names the last DISARM was made by somebody who knew of it, and ends it.
+void motor_permit()
+{
+    if (RULES.needs_request && motors_latched() && request() != STOP) {
+        motors_record(MOTORS_ALLOWED);
+    }
 }
 
 void motor_stop()
@@ -425,12 +453,7 @@ void motor_tick(const Sensor_Frame &frame, bool healthy)
             stage = Stage::RELEASED;
         }
         motor_trip_reasons = 0;
-        new_request = true;
         return;
-    }
-    if (RULES.needs_request && new_request) {  // a debugger asked again after a DISARM
-        motors_record(MOTORS_ALLOWED);
-        new_request = false;
     }
     if (motors_latched()) {
         if (stage == Stage::ACTIVE) {

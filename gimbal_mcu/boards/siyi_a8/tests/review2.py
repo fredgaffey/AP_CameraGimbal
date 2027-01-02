@@ -232,11 +232,11 @@ def keep_alive_arms():
     flight.until(lambda: state(m) == READY, 2.5, "READY")
     flight.answer()
     m.put("motor_bench_permits", 15)
-    flight.read()
     flight.siyi(0x08, b"\x01")
     need(m.run(0.02) is None, "reset")
-    replies = [p for port, c, p in flight.read() if port == path.EXTERNAL and c == 0x08]
-    need(replies == [b"\0"], f"answered {replies}")
+    sent = m.transmitted[path.EXTERNAL]
+    _, _, opcode, answer = path.parse_siyi(sent[sent.rindex(b"\x55\x66"):])[:4]
+    need((opcode, answer) == (0x08, b"\0"), f"answered {opcode:#x} {answer}")
     status = flight.status()
     need(status["flags"] >> 4 == 2, f"refusal not reported: {status}")
     need(m.run(1.5) is None and m.motors() == "released", "the early command was kept")
