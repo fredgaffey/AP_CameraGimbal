@@ -1,5 +1,7 @@
 """Build and test the stabiliser, compare it with stock, and record evidence.
 
+--list prints its independent units, --only UNIT runs one of them, and without options all run.
+
 GIMBAL_JOBS sets how many processes run at once (default 4, to leave a shared machine usable).
 The stock comparison and the instruction count need GIMBAL_A8_EVIDENCE (private evidence folder) and
 GIMBAL_REPLAY_PYTHON (a Python with Unicorn). Without them the result is "blocked", never "pass".
@@ -12,6 +14,7 @@ import random
 import re
 import shutil
 import sys
+import threading
 
 from gimbal_mcu.tests import build, stabiliser_margins
 from gimbal_mcu.tests.compare_stock import EVIDENCE, SCENARIOS
@@ -139,31 +142,50 @@ MUTATIONS = (
 )
 
 
-def stabiliser(evidence):
-    evidence.report.update(profile="synthetic plants, sim/gimbal_plant.h", algorithm="stabiliser, stock 0.4.9 gains")
-    gxx = evidence.tool("g++")
-    out = evidence.directory
-    workers = ThreadPoolExecutor(int(os.environ.get("GIMBAL_JOBS", "4")))
+class Builds:
+    """Programs that several units use. The first unit that needs one builds it, the others wait."""
 
-    def link(name, flags, sources, mcu=MCU):
+    def __init__(self):
+        self.locks, self.made, self.guard = {}, {}, threading.Lock()
+
+    def get(self, name, make):
+        with self.guard:
+            lock = self.locks.setdefault(name, threading.Lock())
+        with lock:
+            if name not in self.made:
+                self.made[name] = make()
+            return self.made[name]
+
+
+def units(evidence=None):
+    """{name: function} of all independent pieces of this test. Nothing runs here, so evidence may be missing
+    when only the names are wanted. Each piece builds what it needs."""
+    out = evidence and evidence.directory
+    builds, found = Builds(), {}
+    replay_ready = REPLAY_PYTHON.is_file() and (EVIDENCE / "claude-control/replay.py").is_file()
+    shared = ["-O2", "-fPIC", "-shared"]
+
+    def need_replay():
+        if not replay_ready:
+            raise Blocked(f"stock comparison not run: needs {EVIDENCE} and {REPLAY_PYTHON}")
+
+    def link(name, flags, sources):
         target = out / name
-        core = [mcu / "core" / f"{unit}.cpp" for unit in CORE]
-        strict = [*build.CXX_FLAGS, *build.WARNINGS]
         objects = []
-        for source in core:
+        for source in [MCU / "core" / f"{unit}.cpp" for unit in CORE]:
             objects.append(out / f"{name}-{source.stem}.o")
-            evidence.run([gxx, *strict, *flags, "-c", source, "-o", objects[-1]])
-        tail = [mcu / path for path in ("sim/gimbal_plant.cpp", *sources)]
-        evidence.run([gxx, "-std=gnu++17", "-Wall", "-Wextra", "-Werror", *flags, *objects, *tail, "-lm", "-o", target])
+            evidence.run([evidence.tool("g++"), *build.CXX_FLAGS, *build.WARNINGS, *flags, "-c", source, "-o", objects[-1]])
+        tail = [MCU / path for path in ("sim/gimbal_plant.cpp", *sources)]
+        evidence.run([evidence.tool("g++"), "-std=gnu++17", "-Wall", "-Wextra", "-Werror", *flags, *objects, *tail, "-lm", "-o", target])
         return target
 
     def link_chain(name, flags, mcu, strict=True):
         """Links, controller, stabiliser and plant in one program."""
+        gxx = evidence.tool("g++")
         place = out / f"{name}.d"
         place.mkdir()
-        gcc = evidence.tool("gcc")
         objects = [place / "axis_pid.o"]
-        evidence.run([gcc, "-std=c11", *flags, "-c", mcu / "axis_pid.c", "-o", objects[0]])
+        evidence.run([evidence.tool("gcc"), "-std=c11", *flags, "-c", mcu / "axis_pid.c", "-o", objects[0]])
         checked = [mcu / "core" / f"{unit}.cpp" for unit in (*CORE, *CHAIN)] + [mcu / "boards/sim_a8_voltage/profile.cpp"]
         others = [*sorted((mcu / "protocols").glob("*.cpp")), mcu / "sim/gimbal_plant.cpp", mcu / "tests/test_pointing.cpp"]
         for source in [*checked, *others]:
@@ -177,143 +199,186 @@ def stabiliser(evidence):
         evidence.run(["env", f"MCU={mcu}", "sh", MCU / "review/build.sh", mcu / f"{folder}/{name}.cpp", target])
         return target
 
-    def review(program, folder="review"):
-        name, *options = program.split()
-        target = out / "-".join([folder, *program.split()])  # one each, since a program may run twice
-        return evidence.run([link_review(name, MCU, target, folder), *options], check=False)
+    def program(mode):
+        return builds.get(f"test-{mode}", lambda: link(f"test-{mode}", build.HOST_MODES[mode], ["tests/test_stabiliser.cpp"]))
 
-    found = {path.name for path in (MCU / "review").iterdir() if path.is_file()}
-    left_out = sorted(found - REVIEW_OTHERS - {f"{name}.cpp" for name in REVIEW_PROGRAMS})
-    left_out += sorted({path.stem for path in (MCU / "review2").glob("*.cpp")} - {program.split()[0] for program in REVIEW2})
-    evidence.check("STAB-REVIEW", "every review program is run", not left_out, [], left_out)
+    def chain(mode):
+        return builds.get(f"pointing-{mode}", lambda: link_chain(f"pointing-{mode}", build.HOST_MODES[mode], MCU))
 
-    shared = ["-O2", "-fPIC", "-shared"]
-    reviews = {program: workers.submit(review, program) for program in REVIEW}
-    reviews |= {f"second review, {program}": workers.submit(review, program, "review2") for program in REVIEW2}
-    jobs = {mode: workers.submit(link, f"test-{mode}", flags, ["tests/test_stabiliser.cpp"])
-            for mode, flags in build.HOST_MODES.items()}
-    chain_jobs = {mode: workers.submit(link_chain, f"pointing-{mode}", flags, MCU) for mode, flags in build.HOST_MODES.items()}
-    sweep_job = workers.submit(link, "sweep", ["-O2"], ["tests/sweep_stabiliser.cpp"])
-    library_job = workers.submit(link, "stabiliser.so", shared, ["tests/stabiliser_abi.cpp"])
+    def library():
+        return builds.get("library", lambda: link("stabiliser.so", shared, ["tests/stabiliser_abi.cpp"]))
 
-    def mutate(index, mutation):
-        _, name, old, new, scenario, case = mutation
-        copy = out / f"mutation-{index}"
-        shutil.copytree(MCU, copy, ignore=shutil.ignore_patterns("__pycache__"))
-        path = copy / "core" / name
-        text = path.read_text()
-        if text.count(old) != 1:
-            raise RuntimeError(f"mutation text not found once: {mutation[0]}")
-        path.write_text(text.replace(old, new))
-        # Warnings are not the subject here, so the edited copy is built without them.
-        everything = [copy / "core" / f"{unit}.cpp" for unit in CORE] + [copy / "sim/gimbal_plant.cpp"]
-        built = {}
-        if case and case.split()[0] in REVIEW_PROGRAMS:
-            return {"test": link_review(case.split()[0], copy, copy / "test")}
-        if case and case.startswith("review2/"):
-            return {"test": link_review(case.split()[0][8:], copy, copy / "test", "review2")}
-        if case in POINTING_CASES:
-            return {"test": link_chain(f"mutant-{index}", ["-O2"], copy, strict=False)}
-        for kind, flags, source in (("library", shared, "stabiliser_abi.cpp"), ("test", ["-O2"], "test_stabiliser.cpp")):
-            if (scenario if kind == "library" else case) is None:
-                continue
-            built[kind] = copy / kind
-            evidence.run([gxx, "-std=gnu++17", *flags, *everything, copy / "tests" / source, "-lm", "-o", built[kind]])
-        return built
-
-    mutants = [workers.submit(mutate, i, m) for i, m in enumerate(MUTATIONS)]
-
-    # Unit and closed-loop cases in both builds.
-    runs = {(mode, case): workers.submit(lambda m, c: evidence.run([jobs[m].result(), c], check=False, **SANITIZER), mode, case)
-            for mode in jobs for case in CASES}
-    runs.update({(mode, case): workers.submit(lambda m, c: evidence.run([chain_jobs[m].result(), c], check=False, **SANITIZER), mode, case)
-                 for mode in chain_jobs for case in POINTING_CASES})
-    for counts in NEUTRALS:
-        other = {"env": {**SANITIZER["env"], "GIMBAL_NEUTRAL": counts}}
-        for group, cases in ((jobs, CASES), (chain_jobs, POINTING_CASES)):
-            runs.update({(f"neutral {counts}", case): workers.submit(lambda j, c, o: evidence.run([j.result(), c], check=False, **o), group["optimized"], case, other)
-                         for case in cases})
-    replay_ready = REPLAY_PYTHON.is_file() and (EVIDENCE / "claude-control/replay.py").is_file()
-
-    def compare(library, scenario, *options):
-        done = evidence.run([REPLAY_PYTHON, "-B", MCU / "tests/compare_stock.py", library, scenario, *options], check=False)
+    def compare(tested, scenario, *options):
+        done = evidence.run([REPLAY_PYTHON, "-B", MCU / "tests/compare_stock.py", tested, scenario, *options], check=False)
         lines = done.stdout.strip().splitlines()
         if done.returncode or not lines:
             raise RuntimeError(f"comparison {scenario} did not finish: {done.stderr[-400:]}")
         return json.loads(lines[-1])
 
-    compared, mutant_runs = {}, {}
-    arm_job = workers.submit(arm, evidence, replay_ready)
-    if replay_ready:
-        compared = {(s, o): workers.submit(compare, library_job.result(), s, *o) for s in SCENARIOS for o in ((), ("--inverted",))}
-    for (mode, case), job in runs.items():
-        done = job.result()
-        found = evidence.collect(done.stdout, mode)
-        evidence.check("STAB-BUILD", f"{mode}/{case} exit status with checks", done.returncode == 0 and found > 0, 0, done.returncode)
+    # Every program in the review folders is in a list
+    def review_lists():
+        names = {path.name for path in (MCU / "review").iterdir() if path.is_file()}
+        left_out = sorted(names - REVIEW_OTHERS - {f"{name}.cpp" for name in REVIEW_PROGRAMS})
+        left_out += sorted({path.stem for path in (MCU / "review2").glob("*.cpp")} - {program.split()[0] for program in REVIEW2})
+        evidence.check("STAB-REVIEW", "every review program is run", not left_out, [], left_out)
+    found["review-lists"] = review_lists
 
-    for program, job in reviews.items():
-        done = job.result()
+    def review(text, folder):
+        name, *options = text.split()
+        target = out / "-".join([folder, *text.split()])  # one each, since a program may run twice
+        done = evidence.run([link_review(name, MCU, target, folder), *options], check=False)
         failed = [line for line in done.stdout.splitlines() if line.startswith("FAIL")]
-        evidence.check("STAB-REVIEW", f"{program}: {done.stdout.count('pass ')} checks", done.returncode == 0 and "pass " in done.stdout and not failed,
-                       [], failed or done.returncode)
+        evidence.check("STAB-REVIEW", f"{folder}/{text}: {done.stdout.count('pass ')} checks",
+                       done.returncode == 0 and "pass " in done.stdout and not failed, [], failed or done.returncode)
+    for folder, programs in (("review", REVIEW), ("review2", REVIEW2)):
+        for text in programs:
+            found[f"{folder} {text}"] = lambda t=text, f=folder: review(t, f)
 
-    # Random plants in the declared range.
-    sweep = sweep_job.result()
-    parts = [workers.submit(evidence.run, [sweep, first, 10], check=False) for first in range(0, 120, 10)]
-    plants = [json.loads(line) for part in parts for line in part.result().stdout.splitlines()]
-    evidence.check("STAB-SWEEP", "synthetic plants in the declared range", len(plants) == 120 and all(p["pass"] for p in plants),
-                   120, sum(p["pass"] for p in plants))
-    chain = chain_jobs["optimized"].result()
-    parts = [workers.submit(evidence.run, [chain, "sweep", first, 8], check=False) for first in range(0, 40, 8)]
-    plants = [json.loads(line) for part in parts for line in part.result().stdout.splitlines()]
-    evidence.check("STAB-SWEEP", "the whole chain on synthetic plants in the declared range",
-                   len(plants) == 40 and all(p["pass"] for p in plants), 40, sum(p["pass"] for p in plants))
-    for axis, (low, high) in DECLARED.items():
-        for delay in (0, 1, 2):
-            bottom, top = stabiliser_margins.window(axis, delay)
-            evidence.check("STAB-MARGIN", f"{axis} linear loop, {delay} extra ticks of delay, 1.9 dB inside the stable window",
-                           bottom * 1.244 < low and high * 1.244 < top, f"{low} to {high}", f"{bottom:.1f} to {top:.0f}")
+    # Unit and closed-loop cases in both builds, the optimized one also with other encoder neutrals
+    def run_case(target, mode, case):
+        runs = [(mode, {})]
+        if mode == "optimized":
+            runs += [(f"neutral {counts}", {"GIMBAL_NEUTRAL": counts}) for counts in NEUTRALS]
+        for variant, extra in runs:
+            done = evidence.run([target(mode), case], check=False, env={**SANITIZER["env"], **extra})
+            count = evidence.collect(done.stdout, variant)
+            evidence.check("STAB-BUILD", f"{variant}/{case} exit status with checks", done.returncode == 0 and count > 0, 0, done.returncode)
+    for mode in build.HOST_MODES:
+        for target, cases in ((program, CASES), (chain, POINTING_CASES)):
+            for case in cases:
+                found[f"{mode} {case}"] = lambda t=target, m=mode, c=case: run_case(t, m, c)
 
-    arm_job.result()
+    # Random plants in the declared range
+    def sweep(target, what, first, count):
+        done = evidence.run([*target(), first, count], check=False)
+        plants = [json.loads(line) for line in done.stdout.splitlines()]
+        evidence.check("STAB-SWEEP", f"{what} {first} to {first + count - 1}", len(plants) == count and all(p["pass"] for p in plants),
+                       count, sum(p["pass"] for p in plants))
+    for first in range(0, 120, 20):
+        found[f"sweep {first}"] = lambda f=first: sweep(
+            lambda: [builds.get("sweep", lambda: link("sweep", ["-O2"], ["tests/sweep_stabiliser.cpp"]))], "synthetic plants", f, 20)
+    for first in range(0, 40, 8):
+        found[f"chain-sweep {first}"] = lambda f=first: sweep(
+            lambda: [chain("optimized"), "sweep"], "the whole chain on synthetic plants", f, 8)
 
-    for (name, *_, scenario, case), job in zip(MUTATIONS, mutants):
-        if scenario and replay_ready:
-            mutant_runs[name] = workers.submit(compare, job.result()["library"], scenario)
-    for (name, *_, scenario, case), job in zip(MUTATIONS, mutants):
-        built = job.result()
+    def margins():
+        for axis, (low, high) in DECLARED.items():
+            for delay in (0, 1, 2):
+                bottom, top = stabiliser_margins.window(axis, delay)
+                evidence.check("STAB-MARGIN", f"{axis} linear loop, {delay} extra ticks of delay, 1.9 dB inside the stable window",
+                               bottom * 1.244 < low and high * 1.244 < top, f"{low} to {high}", f"{bottom:.1f} to {top:.0f}")
+    found["margins"] = margins
+
+    def arm_unit():
+        arm(evidence, replay_ready)
+        need_replay()
+    found["arm"] = arm_unit
+
+    # Broken versions, which a test case, the comparison with stock or both must notice
+    def mutant(index, mutation):
+        label, name, old, new, scenario, case = mutation
+        copy = out / f"mutation-{index}"
+        shutil.copytree(MCU, copy, ignore=shutil.ignore_patterns("__pycache__"))
+        path = copy / "core" / name
+        text = path.read_text()
+        if text.count(old) != 1:
+            raise RuntimeError(f"mutation text not found once: {label}")
+        path.write_text(text.replace(old, new))
+        # Warnings are not the subject here, so the edited copy is built without them.
+        everything = [copy / "core" / f"{unit}.cpp" for unit in CORE] + [copy / "sim/gimbal_plant.cpp"]
+
+        def simple(kind, flags, source):
+            evidence.run([evidence.tool("g++"), "-std=gnu++17", *flags, *everything, copy / "tests" / source, "-lm", "-o", copy / kind])
+            return copy / kind
         if case:
             words = case.split()
             reviewed = words[0] in REVIEW_PROGRAMS or words[0].startswith("review2/")
-            done = evidence.run([built["test"], *(words[1:] if reviewed else words)], check=False)
-            evidence.check("STAB-NEGATIVE", f"{name} fails the {case} tests", done.returncode == 1 and ("FAIL" if reviewed else '"fail"') in done.stdout, 1, done.returncode)
-    for name, job in mutant_runs.items():
-        evidence.check("STAB-NEGATIVE", f"{name} differs from stock", not job.result()["pass"])
+            if words[0].startswith("review2/"):
+                target = link_review(words[0][8:], copy, copy / "test", "review2")
+            elif reviewed:
+                target = link_review(words[0], copy, copy / "test")
+            elif case in POINTING_CASES:
+                target = link_chain(f"mutant-{index}", ["-O2"], copy, strict=False)
+            else:
+                target = simple("test", ["-O2"], "test_stabiliser.cpp")
+            done = evidence.run([target, *(words[1:] if reviewed else words)], check=False)
+            evidence.check("STAB-NEGATIVE", f"{label} fails the {case} tests",
+                           done.returncode == 1 and ("FAIL" if reviewed else '"fail"') in done.stdout, 1, done.returncode)
+        if scenario:
+            need_replay()
+            evidence.check("STAB-NEGATIVE", f"{label} differs from stock",
+                           not compare(simple("library", shared, "stabiliser_abi.cpp"), scenario)["pass"])
+        shutil.rmtree(copy)
+    for index, mutation in enumerate(MUTATIONS):
+        found[f"mutant {mutation[0]}"] = lambda i=index, m=mutation: mutant(i, m)
 
-    if not replay_ready:
-        raise Blocked(f"stock comparison not run: needs {EVIDENCE} and {REPLAY_PYTHON}")
-    for (scenario, options), job in compared.items():
-        result = job.result()
+    # Against the manufacturer's firmware
+    def stock(scenario, *options):
+        need_replay()
+        result = compare(library(), scenario, *options)
         stored = ", stored integral only" if result["stored_integral_only"] else ""
         evidence.check("STAB-STOCK", f"{scenario} {result['mount']}, {result['ticks']} ticks{stored}", result["pass"],
                        observed={k: result[k] for k in ("worst", "over_tolerance", "state_mismatches", "twin_state_ticks", "first_over")}
                        if not result["pass"] else True)
-    abi = out / "review-abi.so"
-    evidence.run(["sh", MCU / "review/build.sh", MCU / "review/abi.cpp", abi, "-fPIC", "-shared", MCU / "drivers/commutation.cpp"])
-    signs = evidence.run([REPLAY_PYTHON, "-B", MCU / "review/stock_signs.py", abi], check=False)
-    evidence.check("STAB-STOCK", "commutation equals stock", signs.returncode == 0 and " vectors, 0 differ" in signs.stdout, 0, signs.returncode)
-    randoms = {kind: workers.submit(evidence.run, [REPLAY_PYTHON, "-B", MCU / "review/stock_random.py", abi, kind, "1", "15"], check=False)
-               for kind in STOCK_RANDOM}
-    for kind, job in randoms.items():
-        done = job.result()
+        evidence.stock.append(result)
+    for scenario in SCENARIOS:
+        for options in ((), ("--inverted",)):
+            found[" ".join(["stock", scenario, *(o[2:] for o in options)])] = lambda s=scenario, o=options: stock(s, *o)
+
+    def abi():
+        def make():
+            target = out / "review-abi.so"
+            evidence.run(["sh", MCU / "review/build.sh", MCU / "review/abi.cpp", target, "-fPIC", "-shared", MCU / "drivers/commutation.cpp"])
+            return target
+        need_replay()
+        return builds.get("abi", make)
+
+    def signs():
+        done = evidence.run([REPLAY_PYTHON, "-B", MCU / "review/stock_signs.py", abi()], check=False)
+        evidence.check("STAB-STOCK", "commutation equals stock", done.returncode == 0 and " vectors, 0 differ" in done.stdout, 0, done.returncode)
+    found["stock-commutation"] = signs
+
+    def flight(kind):
+        done = evidence.run([REPLAY_PYTHON, "-B", MCU / "review/stock_random.py", abi(), kind, "1", "15"], check=False)
         seen = json.loads(done.stdout.splitlines()[-1]) if done.returncode == 0 else {"stopped": "crashed", "worst": {}}
         worst = {key: seen["worst"].get(key, [99])[0] for key in ("att_deg", "q_less_int", "int_law", "target_deg")}
         evidence.check("STAB-STOCK", f"random {kind} flight", seen["stopped"] is None and worst["att_deg"] < 0.02 and
                        worst["q_less_int"] < 0.05 and worst["int_law"] < 1e-5 and worst["target_deg"] < 0.005, "as stock", worst)
-    results = [job.result() for job in compared.values()]
+    for kind in STOCK_RANDOM:
+        found[f"stock-random {kind}"] = lambda k=kind: flight(k)
+    return {re.sub(r"[^A-Za-z0-9.]+", "-", name).strip("-"): function for name, function in found.items()}
+
+
+def stock_states(results):
+    return sorted({int(s) for r in results for s in r["stock_states"]})
+
+
+def stabiliser(evidence, only=None):
+    evidence.report.update(profile="synthetic plants, sim/gimbal_plant.h", algorithm="stabiliser, stock 0.4.9 gains")
+    evidence.stock = []
+    everything = units(evidence)
+    if only:
+        everything[only]()
+        # run_all.py joins these over all units
+        print("JOINT", json.dumps({"ids": sorted({c["id"] for c in evidence.checks}), "states": stock_states(evidence.stock),
+                                   "want": {"ids": sorted(REQUIRED), "states": STOCK_STATES}}))
+        return
+    blocked = []
+    with ThreadPoolExecutor(int(os.environ.get("GIMBAL_JOBS", "4"))) as workers:
+        jobs = {name: workers.submit(function) for name, function in everything.items()}
+    for name, job in jobs.items():
+        error = job.exception()
+        if isinstance(error, Blocked):
+            blocked.append(error)
+        elif error:
+            raise RuntimeError(f"{name}: {error}")
+    if blocked:
+        raise blocked[0]
+    results = evidence.stock
     worst = {key: max(r["worst"][key][0] for r in results) for key in results[0]["worst"]}
-    seen = sorted({int(s) for r in results for s in r["stock_states"]})
-    evidence.check("STAB-STOCK", "states 0, 1, 2 and 4 all compared", seen == [0, 1, 2, 4], [0, 1, 2, 4], seen)
-    (out / "stock.json").write_text(json.dumps(results, indent=1))
+    seen = stock_states(results)
+    evidence.check("STAB-STOCK", "states 0, 1, 2 and 4 all compared", seen == STOCK_STATES, STOCK_STATES, seen)
+    (evidence.directory / "stock.json").write_text(json.dumps(results, indent=1))
     print("worst difference from stock:", json.dumps(worst))
 
 
@@ -349,8 +414,23 @@ def arm(evidence, can_count):
         print("cost:", json.dumps({**cost, "flash_bytes": int(size[0]) + int(size[1]), "ram_bytes": int(size[1]) + int(size[2])}))
 
 
+REQUIRED = ("STAB-KINEMATICS", "STAB-RATES", "STAB-IMU", "STAB-ESTIMATOR", "STAB-AIDING",
+            "STAB-MODES", "STAB-FALSE-TRIP", "STAB-FAULT", "STAB-LIMIT", "STAB-BUILD", "STAB-SWEEP",
+            "STAB-MARGIN", "STAB-NEGATIVE", "STAB-PORTABLE", "STAB-STOCK", "STAB-TIME", "STAB-REVIEW", "POINT-RI-02", "POINT-FRAME",
+            "POINT-REFUSE", "POINT-LOSS", "POINT-LIMIT")
+STOCK_STATES = [0, 1, 2, 4]
+
+
+def main():
+    if sys.argv[1:] == ["--list"]:
+        print("\n".join(units()))
+        return 0
+    if sys.argv[1:2] == ["--only"]:    # one unit. The required checks are then a matter of all units together
+        if sys.argv[2] not in units():
+            sys.exit(f"no unit {sys.argv[2]}")
+        return run_task("stabiliser", (), lambda evidence: stabiliser(evidence, sys.argv[2]))
+    return run_task("stabiliser", REQUIRED, stabiliser)
+
+
 if __name__ == "__main__":
-    sys.exit(run_task("stabiliser", ("STAB-KINEMATICS", "STAB-RATES", "STAB-IMU", "STAB-ESTIMATOR", "STAB-AIDING",
-                                     "STAB-MODES", "STAB-FALSE-TRIP", "STAB-FAULT", "STAB-LIMIT", "STAB-BUILD", "STAB-SWEEP",
-                                     "STAB-MARGIN", "STAB-NEGATIVE", "STAB-PORTABLE", "STAB-STOCK", "STAB-TIME", "STAB-REVIEW", "POINT-RI-02", "POINT-FRAME",
-                                     "POINT-REFUSE", "POINT-LOSS", "POINT-LIMIT"), stabiliser))
+    sys.exit(main())

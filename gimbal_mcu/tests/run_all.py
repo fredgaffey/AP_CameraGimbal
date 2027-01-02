@@ -3,6 +3,7 @@
 
     run_all.py --list                          the cases and their expected seconds, as JSON
     run_all.py --shard 2/8 --results two.json  one of eight shards
+    run_all.py --suite stabiliser              all cases of one suite
     run_all.py --case port/stalls              one case with all its parts, can be repeated
     run_all.py --quick                         a few fast cases, for each push
     run_all.py --merge *.json                  one verdict for all shards
@@ -51,7 +52,6 @@ COMMANDS = {
     "host/core": (MAKE + "gimbal-mcu-core-test", ("arm",)),
     "host/profiles": (MAKE + "gimbal-mcu-profiles-test", ("arm",)),
     "host/closed-loop": (MAKE + "gimbal-mcu-closed-loop-test", ()),
-    "host/stabiliser": (MAKE + "gimbal-mcu-stabiliser-test", ("arm",)),
     "host/protocol": (MAKE + "gimbal-mcu-protocol-test", ("arm",)),
     "host/links-review": (MAKE + "gimbal-mcu-links-review-test", ()),
     "host/review-findings": (REVIEW + "run findings", ()),
@@ -66,6 +66,7 @@ COMMANDS = {
     "web/camera-link": ("make -C camera_app gimbal-mcu-link-test", ()),
     "web/page": (MAKE + "gimbal-mcu-web-test", ("web",)),
 }
+STABILISER = "python3 -B -m gimbal_mcu.tests.run_stabiliser "    # its units are the cases "stabiliser/..."
 # Long cases, and into how many parts they go. See trials.py. The parts are cases of their own, "port/off-wins@2of8".
 PARTS = {}
 # For each push: under two minutes with the builds, on four cores and without the stock image.
@@ -264,7 +265,19 @@ def run_case(name, seconds, builds):
     try:
         log = folder / "log"
         env = environment(TMPDIR=str(folder), A8_PART=part or "1of1")
-        if name in COMMANDS:
+        if name.startswith("stabiliser/"):
+            output = ROOT / "build/gimbal_mcu" / folder.name
+            code = limited(["bash", "-c", STABILISER + "--only " + name.split("/")[1]], limit, log, cwd=ROOT,
+                           env={**env, "GIMBAL_RUN_ID": folder.name})
+            shutil.rmtree(output, ignore_errors=True)
+            text = log.read_text(errors="replace")
+            joint = [line[6:] for line in text.splitlines() if line.startswith("JOINT ")]
+            if code == 0 and joint:
+                status, checks = "passed", json.loads(joint[-1])
+            elif code == 1 and "stabiliser: blocked" in text and "FAIL" not in text:
+                status = "skipped"
+            detail = f"exit {code}: {text[-3000:]}"
+        elif name in COMMANDS:
             code = limited(["bash", "-c", COMMANDS[name][0]], limit, log, cwd=own_tree(folder), env=env)
             text = log.read_text(errors="replace")
             if code == 0 and text.strip():
@@ -306,18 +319,20 @@ def run_all(chosen, builds, jobs, results_file, sources):
             new.replace(results_file)
     for name in chosen:
         needs = COMMANDS[name][1] if name in COMMANDS else \
+            ("arm",) * (name == "stabiliser/arm") if name.startswith("stabiliser/") else \
             ("arm", "unicorn", "stock") if name.startswith("bench/") else ("arm", "unicorn")
         reasons = [lacks[n] for n in needs if lacks[n]]
         if reasons:
             report(dict(case=name, status="skipped", seconds=0, detail="; ".join(reasons)))
         else:
             ready.append(name)
-    keys = sorted({SUITES[n.split("/")[0]][1] for n in ready if n not in COMMANDS})
+    board = {n for n in ready if n.split("/")[0] in SUITES}
+    keys = sorted({SUITES[n.split("/")[0]][1] for n in board})
     wrong = build_all(keys, builds, jobs)
     with ThreadPoolExecutor(jobs) as pool:
         waiting = []
         for name in sorted(ready, key=lambda n: -chosen[n]):
-            error = None if name in COMMANDS else wrong.get(SUITES[name.split("/")[0]][1])
+            error = None if name not in board else wrong.get(SUITES[name.split("/")[0]][1])
             if error:
                 report(dict(case=name, status="failed", seconds=0, detail=error))
             else:
@@ -347,6 +362,15 @@ def joint_problems(results):
         whole, _, part = result["case"].partition("@")
         if part:
             cases.setdefault((whole, int(part.split("of")[1])), {})[part] = result
+    units = [r for r in results if r["case"].startswith("stabiliser/")]
+    known = {n for n in json.loads(CASE_FILE.read_text()) if n.startswith("stabiliser/")}
+    if known and known == {r["case"] for r in units} and all(r["status"] == "passed" for r in units):
+        want = units[0]["checks"]["want"]
+        for kind in want:
+            lacking = sorted(set(want[kind]) - {v for r in units for v in r["checks"][kind]})
+            if lacking:
+                problems.append(f"stabiliser: no unit checked these {kind}: {lacking}")
+        print(f"stabiliser: {len(units)} units covered {len(want['ids'])} requirements")
     for (whole, count), parts in cases.items():
         if len(parts) < count or any(r["status"] != "passed" for r in parts.values()):
             continue    # a shard, or reported already
@@ -422,7 +446,8 @@ def update_cases(files, old):
 def real_names():
     code = ("import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import run_all\n"
             "for c in run_all.load(sys.argv[2], Path('/nonexistent'))[1]: print(sys.argv[2] + '/' + c)")
-    names = []
+    units = subprocess.run(["bash", "-c", STABILISER + "--list"], check=True, stdout=subprocess.PIPE, text=True, cwd=ROOT)
+    names = ["stabiliser/" + n for n in units.stdout.split()]
     for suite_name in SUITES:
         names += subprocess.run([PYTHON, "-B", "-c", code, str(Path(__file__).parent), suite_name], check=True,
                                 stdout=subprocess.PIPE, text=True, env=environment()).stdout.split()
@@ -439,6 +464,7 @@ def main():
     parser.add_argument("--shard", metavar="I/N")
     parser.add_argument("--case", action="append", metavar="NAME")
     parser.add_argument("--quick", action="store_true", help="only the cases for each push")
+    parser.add_argument("--suite", action="append", default=[], metavar="NAME")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
     parser.add_argument("--results", type=Path, metavar="FILE")
     parser.add_argument("--merge", nargs="+", metavar="FILE")
@@ -455,6 +481,10 @@ def main():
             sys.exit("cases.json does not match the suites. Run run_all.py --update-cases")
     if options.quick:
         options.case = [*(options.case or ()), *QUICK]
+    if options.suite:
+        options.case = [*(options.case or ()), *(n for n in cases if n.split("/")[0] in options.suite)]
+        if not options.case:
+            sys.exit(f"no such suite: {options.suite}")
     if options.case:
         unknown = [w for w in options.case if not any(w in (n, n.split("@")[0]) for n in cases)]
         if unknown:
