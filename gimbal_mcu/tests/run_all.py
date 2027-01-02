@@ -56,7 +56,9 @@ COMMANDS = {
     "host/core": (MAKE + "gimbal-mcu-core-test", ("arm",)),
     "host/profiles": (MAKE + "gimbal-mcu-profiles-test", ("arm",)),
     "host/closed-loop": (MAKE + "gimbal-mcu-closed-loop-test", ()),
-    "host/protocol": (MAKE + "gimbal-mcu-protocol-test", ("arm",)),
+    "host/protocol": ("gimbal_mcu/tests/run_protocol_tests.sh behaviour embedded adapter linux_pair", ("arm",)),
+    "host/protocol-fuzz-1": ("FUZZ_SEEDS='1 2' gimbal_mcu/tests/run_protocol_tests.sh fuzz", ("arm",)),
+    "host/protocol-fuzz-2": ("FUZZ_SEEDS='3 4' gimbal_mcu/tests/run_protocol_tests.sh fuzz", ("arm",)),
     "host/links-review": (MAKE + "gimbal-mcu-links-review-test", ()),
     "host/review-findings": (REVIEW + "run findings", ()),
     "host/review-differential": (REVIEW + "differential 0 1500", ()),
@@ -64,7 +66,7 @@ COMMANDS = {
     "host/plant": (MAKE + "gimbal-mcu-plant-test", ("mujoco",)),
     "updater/simulation": (MAKE + "gimbal-mcu-usb-test", ()),
     "updater/sd": (MAKE + "gimbal-mcu-sd-test", ("unicorn", "stock")),
-    "updater/updater": (MAKE + "gimbal-mcu-updater-test", ("unicorn", "stock")),
+    **{f"updater/updater-{i}": (f"UPDATER_PART={i}of5 {MAKE}gimbal-mcu-updater-test", ("unicorn", "stock")) for i in range(1, 6)},
     "updater/install": (MAKE + "gimbal-mcu-bench-package && " + MAKE + "gimbal-mcu-install-test", ("arm", "unicorn", "stock")),
     "renode/controller": (MAKE + "gimbal-mcu-renode-test", ("arm", "renode")),
     "renode/plant": (MAKE + "gimbal-mcu-renode-plant-test", ("arm", "renode")),
@@ -73,21 +75,25 @@ COMMANDS = {
 }
 STABILISER = "python3 -B -m gimbal_mcu.tests.run_stabiliser "    # its units are the cases "stabiliser/..."
 # Long cases, and into how many parts they go. See trials.py. The parts are cases of their own, "port/off-wins@2of8".
-PARTS = {"port/off-wins": 12, "port/not-early-stop-lost": 8, "port/motor-trips": 8, "port/bad-proof-word": 4,
+PARTS = {"port/off-wins": 16, "port/not-early-stop-lost": 12, "port/not-late-first-look": 6,
+    "port/fixed-limits": 4, "port/not-fixed-between-faults": 4, "port/not-fixed-in-fault": 4, "port/user-trim": 3, "port/dead-encoder": 3,
+    "port/motor-trips": 8, "port/bad-proof-word": 4,
     "port/not-proof-not-retried": 4, "port/tick-preempts": 6, "port/imu-faults": 3, "port/usb-build-healthy": 2,
     "port/usb-faults": 2, "port/not-usb-fault-counts": 2, "port/serial-faults-both": 5,
     "port/serial-faults-camera": 5, "port/serial-faults-external": 5, "port/path-fault-lasts": 3,
     "port/path-rules": 4, "port/path-reports": 3, "port/not-boot-id-constant": 3,
     "review/tick-preempts-sensor-interrupt": 6, "review2/stops-at-every-phase": 6,
-    "review2/healthy-mark-erase-while-driven": 6, "review2/not-erase-not-held-apart": 6,
-    "review2/loader-entry-during-save": 8, "review2/sensors-dead-before-request": 3,
-    "review2/not-sensors-not-judged": 3, "review2/old-motion-arms-later": 2, "review2/not-request-kept": 2,
+    "review2/healthy-mark-erase-while-driven": 10, "review2/not-erase-not-held-apart": 6,
+    "review2/loader-entry-during-save": 12, "review2/sensors-dead-before-request": 3,
+    "review2/not-sensors-not-judged": 3, "review2/old-motion-arms-later": 4, "review2/not-request-kept": 2,
     "review2/keep-alive-arms": 2, "review2/long-uptime": 5, "review2/fixed-request-during-save": 2,
     "review2/not-flash-not-held-apart": 2, "usb-review/entry-inside-the-healthy-mark": 3,
-    "joined/stops-from-real-drive": 5, "joined/stop-path-at-every-instruction": 6, "joined/request-before-a-stop": 6,
+    "joined/stops-from-real-drive": 5, "joined/stop-path-at-every-instruction": 6, "joined/request-before-a-stop": 9,
     "joined/one-decision": 4, "joined/disarm-lasts": 6, "joined/disarm-outlives-resets": 6, "joined/not-no-latch": 6,
-    "joined/not-request-outlives-stop": 6, "joined/not-stop-not-counted-first": 6,
+    "joined/not-request-outlives-stop": 6, "joined/not-stop-not-counted-first": 9,
     "joined/not-forgotten-by-reset": 6, "joined/not-random-words-latch": 6}
+# Jobs of hours, which are no part of a run. They run alone, before a release.
+SEPARATE = {"bench/power-ups": "1,000 power-ups, about 7 CPU hours: boards/siyi_a8/tests/bench_suite.py --power-ups"}
 # For each push: under two minutes with the builds, on four cores and without the stock image.
 QUICK = ("host/simulation", "host/profiles", "host/links-review", "host/review-findings", "updater/simulation",
          "port/stalls", "port/stack-margin", "port/injected-faults", "port/early-crash-startup", "port/early-hang-startup",
@@ -475,6 +481,7 @@ def real_names():
     for suite_name in SUITES:
         names += subprocess.run([PYTHON, "-B", "-c", code, str(Path(__file__).parent), suite_name], check=True,
                                 stdout=subprocess.PIPE, text=True, env=environment()).stdout.split()
+    names = [n for n in names if n not in SEPARATE]
     return [f"{n}@{i + 1}of{PARTS[n]}" if n in PARTS else n for n in names for i in range(PARTS.get(n, 1))]
 
 
@@ -520,6 +527,8 @@ def main():
         print(json.dumps([dict(case=n, seconds=s) for n, s in cases.items()], indent=1))
         return 0
     if options.merge:
+        for name, what in SEPARATE.items():
+            print(f"not in this run, a separate long job: {name}, {what}")
         return merge(options.merge, cases)
     sources = source_hash()
     builds = (options.builds or ROOT / "build/gimbal_mcu_tests").resolve() / sources

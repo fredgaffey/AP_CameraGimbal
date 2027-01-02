@@ -356,8 +356,10 @@ def measurements():
 
 # The whole chain
 
-def chain(stock_version):
-    """Stock 0.4.9, this package, status, three restarts, then stock again, with the owner's tools."""
+def chain(stock_version, back_again=False):
+    """Stock 0.4.9, this package, status and three restarts, with the owner's tools. back_again: from the flash
+    that this must leave, to stock."""
+    app = suite.files("locked")[0]
     back = str(usb.VENDOR) if stock_version == "0.4.12" else None
     with tempfile.TemporaryDirectory() as folder:
         if back is None:
@@ -376,7 +378,8 @@ def chain(stock_version):
             need(not found, f"stock holds an address in the settings pages: {found[:3]}")
         record = struct.pack("<2I6f", 1, 1, 20, 20, 21, 21, 22, 22)
         settings = (record + struct.pack("<I", zlib.crc32(record))).ljust(0x1000, b"\xff")
-        unit = RealUnit(original.patch(dump, 0x0807C000, settings), uid=UID)
+        start = original.patch(dump, 0x0807C000, settings)
+        unit = RealUnit(original.patch(start, 0x08003800, app) if back_again else start, uid=UID)
         bus, saved = RealBus(unit), dump[SAVED]
         boots, plain = [], unit.boot
 
@@ -392,6 +395,15 @@ def chain(stock_version):
             need(got == code and words in owner.text, f"{got}\n{owner.text}")
             need(unit.cpu.usb.violations == [] and unit.flash()[SAVED] == saved, "violation or calibration")
         install = ("install", zipped, "--stock", back)
+        if back_again:
+            step(up.OK, "board: ok", owner_tool(bus, "status"))
+            step(up.OK, f"SUCCESS. The gimbal runs stock {stock_version}", usb.tool(bus, "restore", back, "--write"))
+            step(up.OK, f"stock {stock_version}", usb.tool(bus, "identify"))
+            want = Path(back).read_bytes()
+            need(unit.flash()[0x3800:0x3800 + len(want)] == want, "stock differs")
+            need(unit.flash()[PAGES] == settings, "saved settings changed")
+            need(unit.flash()[:0x3800] == original.load_image()[:0x3800], "loader changed")
+            return f"{len(boots)} starts: {' '.join(boots)}"
         step(up.OK, "stock 0.4.9", usb.tool(bus, "identify"))
         step(up.REFUSED, "motors are locked", usb.tool(bus, *install, "--write"))
         step(up.OK, "Dry run", usb.tool(bus, *install, "--allow-diagnostic"))
@@ -404,10 +416,7 @@ def chain(stock_version):
             bus.sleep(6)
             bus.unplug(unit)
             bus.sleep(3)
-        step(up.OK, f"SUCCESS. The gimbal runs stock {stock_version}", usb.tool(bus, "restore", back, "--write"))
-        step(up.OK, f"stock {stock_version}", usb.tool(bus, "identify"))
-        want = Path(back).read_bytes()
-        need(unit.flash()[0x3800:0x3800 + len(want)] == want, "stock differs")
+        need(unit.flash()[0x3800:0x3800 + len(app)] == app, "the package differs")
         need(unit.flash()[PAGES] == settings, "saved settings changed")
         need(unit.flash()[:0x3800] == original.load_image()[:0x3800], "loader changed")
     return f"{len(boots)} starts: {' '.join(boots)}"
@@ -496,7 +505,8 @@ def serial_install():
 CASES = {
     "package-contents": (package_contents,), "no-motor-code": (no_motor_code,), "camera-link": (camera_link,),
     "links-refuse": (links_refuse,), "measurements": (measurements,), "power-ups": (power_ups,),
-    "chain-0.4.9": (chain, "0.4.9"), "chain-0.4.12": (chain, "0.4.12"), "serial-install": (serial_install,),
+    "chain-0.4.9": (chain, "0.4.9"), "chain-0.4.12": (chain, "0.4.12"),
+    "chain-back-to-0.4.9": (chain, "0.4.9", True), "chain-back-to-0.4.12": (chain, "0.4.12", True), "serial-install": (serial_install,),
     **{f"serial-{n}": (serial, n) for n in ("transport", "slow-far-end", "port-list")}}
 S, I = "boards/siyi_a8/sensors.cpp", "boards/siyi_a8/integration.cpp"
 MUTANTS = {
