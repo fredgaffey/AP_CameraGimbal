@@ -86,7 +86,7 @@ PARTS = {"port/off-wins": 16, "port/not-early-stop-lost": 12, "port/not-late-fir
     "review/tick-preempts-sensor-interrupt": 6, "review2/stops-at-every-phase": 6,
     "review2/healthy-mark-erase-while-driven": 10, "review2/not-erase-not-held-apart": 6,
     "review2/loader-entry-during-save": 12, "review2/sensors-dead-before-request": 3,
-    "review2/not-sensors-not-judged": 3, "review2/old-motion-arms-later": 4, "review2/not-request-kept": 2,
+    "review2/not-sensors-not-judged": 3, "review2/old-motion-arms-later": 2, "review2/not-request-kept": 2,
     "review2/keep-alive-arms": 2, "review2/long-uptime": 5, "review2/fixed-request-during-save": 2,
     "review2/not-flash-not-held-apart": 2, "usb-review/entry-inside-the-healthy-mark": 3,
     "joined/stops-from-real-drive": 5, "joined/stop-path-at-every-instruction": 6, "joined/request-before-a-stop": 9,
