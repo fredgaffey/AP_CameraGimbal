@@ -174,6 +174,12 @@ void Pointing::supervise(uint64_t now_us, Output &output)
     const Source owner = held_.lease_source;
     controller_.step(now_us, sample, command, output, &demand);
     if (output.command_result == Command_Result::ACCEPTED) {
+        if (output.lease_source != owner && moving_) {
+            // A new owner gets the axes it names, and the others stop.
+            end_rates();
+            stabiliser_.hold();
+            moving_ = false;
+        }
         apply(*command);
     } else if (command && output.state == State::ACTIVE && output.lease_source != owner) {
         end_rates();  // the vehicle took control with a target that was refused
@@ -276,11 +282,12 @@ void Pointing::step(const Pointing_Input &input, const Command *command, Output 
     held_.command_result = Command_Result::NONE;
     // Half a millisecond from the estimator, to spread the work over the ticks.
     const bool supervised = tick_ % ticks_per_ms_ == ticks_per_ms_ / 2U;
-    if (supervised) {
-        supervise(input.time_us, held_);
-    } else if (tick_ % ticks_per_ms_ == ticks_per_ms_ / 2U - 1U) {
+    if (tick_ % ticks_per_ms_ == (ticks_per_ms_ > 1 ? ticks_per_ms_ / 2U - 1U : 0U)) {
         measure(input.time_us);
         report(held_);
+    }
+    if (supervised) {
+        supervise(input.time_us, held_);
     }
     // Do not wait for the controller's next turn to stop.
     const bool inhibit = stabilised_.faults || drive_fault_axes_ || uncalibrated_axes_ ||
