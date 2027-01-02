@@ -167,7 +167,7 @@ class ReadOnly(Case):
         self.assertIn(expect, self.owner.text)
         self.assertEqual(unit.flash(), self.before)
         self.assertEqual((unit.boots, unit.cpu.resets), (1, 0))
-        self.assertLessEqual(set(self.sent), {None, up.CMD_VERSION, up.CMD_BUILD, a8_status.COMMAND})
+        self.assertLessEqual(set(self.sent), {None, up.CMD_VERSION, up.CMD_CHECK, up.CMD_BUILD, a8_status.COMMAND})
         if isinstance(unit.cpu, Loader):
             self.assertEqual((unit.cpu.erased, unit.cpu.programmed), ([], set()))
 
