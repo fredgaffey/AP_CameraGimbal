@@ -5528,6 +5528,9 @@ static char *render_page(const char *message, bool message_is_error, size_t *pag
         page.appendf(T(S_STATUS_SOC_VALUE), precision, soc_temperature / 1000.0);
     } else {
         page.append(T(S_UNAVAILABLE));
+#if APCAM_TARGET == APCAM_TARGET_A8
+        page.append(T(S_STATUS_SOC_NO_READING));
+#endif
     }
     page.append("</td></tr>");
 #endif

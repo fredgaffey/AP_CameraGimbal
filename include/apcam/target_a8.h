@@ -32,7 +32,12 @@
 /* The external connector is handled by the gimbal MCU, not a Linux UART. */
 #define APCAM_HAVE_EXTERNAL_UART 0
 #define APCAM_HAVE_SSH_KEYS 0
-#define APCAM_HAVE_SOC_TEMPERATURE 0
+#define APCAM_HAVE_SOC_TEMPERATURE 1
+/* SigmaStar node used on the ZT30, not yet checked on an A8. Without it the page says unavailable and why. */
+#ifndef SOC_TEMPERATURE_PATH
+#define SOC_TEMPERATURE_PATH "/sys/devices/virtual/mstar/msys/TEMP_R"
+#endif
+#define SOC_TEMPERATURE_FORMAT SocTemperatureFormat::LabelledCelsius
 /* Image tracking frames can feed optical flow. */
 #define APCAM_HAVE_FLOW_FRAMES 1
 #define APCAM_VENDOR_PORT 37260

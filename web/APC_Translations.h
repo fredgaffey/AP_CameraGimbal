@@ -492,6 +492,7 @@ enum string_id {
     S_STATUS_LOAD,
     S_STATUS_SOC_TEMPERATURE,
     S_STATUS_SOC_VALUE,
+    S_STATUS_SOC_NO_READING,
     S_STATUS_MEMORY,
     S_STATUS_MEMORY_VALUE,
     S_STATUS_IPV4,
@@ -1417,6 +1418,7 @@ static constexpr Translations translations = [] {
 #else
     result[S_STATUS_SOC_VALUE] = {"%.*f &deg;C", "%.*f &deg;C", "%.*f &deg;C"};
 #endif
+    result[S_STATUS_SOC_NO_READING] = {": the camera's Linux gave no valid reading", "：相机的 Linux 未提供有效读数", "：カメラの Linux から有効な値を取得できません"};
     result[S_STATUS_MEMORY] = {"Memory", "内存", "メモリ"};
     result[S_STATUS_MEMORY_VALUE] = {"%ld MiB available / %ld MiB", "可用 %ld MiB / 共 %ld MiB", "空き %ld MiB / 合計 %ld MiB"};
     result[S_STATUS_IPV4] = {"IPv4", "IPv4", "IPv4"};

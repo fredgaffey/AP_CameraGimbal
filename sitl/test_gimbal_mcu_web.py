@@ -619,6 +619,23 @@ def data_off(rig):
     return rig.status()["motors_off_supported"], code, reply["error"]
 
 
+def status_page(rig):
+    with web_request(rig.port, "/") as response:
+        return response.read().decode()
+
+
+def test_soc_temperature(rig):
+    """Camera Linux measures this, so it does not depend on the gimbal firmware."""
+    node = rig.runtime / "run" / "soc-temperature"
+    for text, shown in (("Temperature 47\n", "47 &deg;C"), (None, "unavailable: the camera's Linux gave no valid reading"),
+                        ("Temperature 999\n", "unavailable: the camera's Linux gave no valid reading")):
+        node.unlink(missing_ok=True)
+        if text is not None:
+            node.write_text(text)
+        page = status_page(rig)
+        assert f"<th>SoC temperature</th><td>{shown}</td>" in page, (text, page[:3000])
+
+
 def test_stock(rig, browser):
     wait_for(lambda: rig.status()["pose"]["freshness"] == "fresh", "no pose from the stock gimbal")
     data = rig.status()
@@ -671,6 +688,7 @@ def main():
         print(f"{'replacement messages' if replacement else 'stock'}: logs in {work}", flush=True)
         with Rig(args.build.resolve(), work, replacement) as rig:
             if not replacement:
+                test_soc_temperature(rig)
                 test_stock(rig, not args.no_browser)
                 continue
             for test in (test_status, test_parameters, test_motion, test_motors_off, test_reconnection):
