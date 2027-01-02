@@ -6,6 +6,7 @@
 //   0x70  status, read only. Layout in gimbal_mcu/tools/a8_status.py. Stock ignores 0x70
 //   0x71  measurements, read only. 0x72  encoder registers, as read once at the start
 //   0x73  checksums of this image and of the calibration pages, read only. Layout in a8_update.py
+//   0x74  the first motor test, only in its own image. Layout in a8_motor_test.py
 //   0xB0  build and health, for gimbal_mcu/tools/a8_update.py, which defines it
 //   other requests are refused with REFUSED. Bytes that are not a request get no answer
 #include <initializer_list>
@@ -14,6 +15,7 @@
 #include "board.h"
 #include "boot_guard.h"
 #include "image_check.h"
+#include "motor_test.h"
 #include "registers.h"
 #include "retained.h"
 #include "usb.h"
@@ -40,7 +42,7 @@ constexpr uint32_t LOADER_VERSION = 0x08002050;
 
 // What this image is, for the installer. a8_update.py checks it against the package before it
 // writes anything. tools/a8_package.py fills in the build ID after the link.
-enum Kind : uint8_t { DIAGNOSTIC = 2, SIMULATION = 3, BENCH = 4 };
+enum Kind : uint8_t { DIAGNOSTIC = 2, SIMULATION = 3, BENCH = 4, MOTOR_TEST = 5 };
 struct Identity_Block {
     char magic[8];
     uint8_t schema, kind, motors, zero;
@@ -52,7 +54,7 @@ extern const Identity_Block identity_block;
 __attribute__((section(".fwid"), used)) const Identity_Block identity_block = {
     {'A', '8', 'G', 'M', 'F', 'W', 'I', 'D'},
     1,
-    SIYI_A8_TEST_UPDATE_ENTRY ? SIMULATION : SIYI_A8_MOTOR_UNLOCK ? BENCH : DIAGNOSTIC,
+    SIYI_A8_TEST_UPDATE_ENTRY ? SIMULATION : SIYI_A8_MOTOR_TEST ? MOTOR_TEST : SIYI_A8_MOTOR_UNLOCK ? BENCH : DIAGNOSTIC,
     SIYI_A8_MOTOR_UNLOCK,
     !SIYI_A8_USB_LOADER_ENTRY,
     FIRMWARE_VERSION,
@@ -316,6 +318,11 @@ void handle(const Gimbal::Pc_Link_Frame &frame)
         answer_check();
     } else if (frame.command == BUILD && frame.length == 0) {
         answer_build();
+#if SIYI_A8_MOTOR_TEST
+    } else if (frame.command == 0x74) {
+        uint8_t report[100];
+        answer(frame.command, report, Motor_Test::request(frame.payload, frame.length, report));
+#endif
     } else if (frame.command == UPDATE && frame.length >= 4) {
         const uint32_t size = static_cast<uint32_t>(frame.payload[0]) | static_cast<uint32_t>(frame.payload[1]) << 8 |
                               static_cast<uint32_t>(frame.payload[2]) << 16 |

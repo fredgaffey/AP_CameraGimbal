@@ -41,13 +41,16 @@ import a8_status  # noqa: E402
 import a8_package  # noqa: E402
 import a8_sim_unit as sim  # noqa: E402
 import a8_update as up  # noqa: E402
+import motor_test_cases  # noqa: E402
 
+motor_test_cases.us = sys.modules[__name__]
 VENDOR = Path(os.environ.get("A8_VENDOR_0412", Path.home() /
                              "gimble/firmware/vendor/gimbal-v0.4.12-svn10733.bin"))
 VENDOR_MAIN, STOCK_049_MAIN = 0x08028D84, 0x080290DC
 os.environ["A8_MCU_IMAGE_0412"] = str(VENDOR)
 suite.BUILD = suite.ROOT / "build/siyi_a8_usb"
-suite.VARIANTS = {"locked": "", "armed": "-DSIYI_A8_MOTOR_UNLOCK=1 -DSIYI_A8_HEATER=1"}
+suite.VARIANTS = {"locked": "", "armed": "-DSIYI_A8_MOTOR_UNLOCK=1 -DSIYI_A8_HEATER=1",
+                  "motortest": "-DSIYI_A8_MOTOR_TEST=1"}
 IDENTIFY, UPDATE, STATUS, CHECK, BUILD = 0x0A, 0x20, 0x70, 0x73, 0xB0
 MEASURE, ENCODERS = a8_status.MEASURE, a8_status.ENCODERS
 OK_SIZE = 0x3EA28
@@ -1263,6 +1266,7 @@ CASES.update({f"entry-{n}": (entry_other_boots, n) for n in (
     "no-imu", "blank-calibration", "full-mark-page", "foreign-mark-page", "foreign-ready-page", "after-two-crashes")})
 CASES.update({f"unhealthy-{n}": (unhealthy, n) for n in (
     "no-crystal", "registers-dead", "interrupt-off", "pull-up-dead", "requests-broken")})
+CASES.update({f"motor-test-{n.replace('_', '-')}": (f,) for n, f in motor_test_cases.CASES.items()})
 
 U, R, D = "boards/siyi_a8/usb.cpp", "boards/siyi_a8/usb_requests.cpp", "drivers/pc_link.cpp"
 OFF = "    motor_off();\n    heater_output_kill();\n    for"

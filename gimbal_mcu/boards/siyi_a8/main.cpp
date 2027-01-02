@@ -5,6 +5,7 @@
 #include "boot_guard.h"
 #include "image_check.h"
 #include "control.h"
+#include "motor_test.h"
 #include "registers.h"
 #include "retained.h"
 
@@ -222,6 +223,9 @@ void main_loop()
     motor_init();
     heater_output_init();
     calibration_load(calibration);
+#if SIYI_A8_MOTOR_TEST
+    Motor_Test::init(calibration);
+#endif
     image_check_init(calibration);  // some milliseconds
     heater.init({calibration.heater_setpoint_degc, 8.0f, 72.0f, -35.0f, TEMPERATURE_STALE_US, 1000000,
                  5000000, HEATER_OFF});
