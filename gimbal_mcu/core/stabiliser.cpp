@@ -879,7 +879,8 @@ uint32_t Stabiliser::supervise(const Stabiliser_Input &input)
         motion.near_stop_axes |= axis_bit(YAW);
     }
     if (config_.timing == Timing_Rule::FLIGHT) {
-        motion.near_stop_axes |= limited_axes_;  // one that waits at its limit turns with the vehicle
+        // A joint that waits at its limit turns the whole target with the vehicle.
+        motion.near_stop_axes |= limited_axes_ ? uint8_t{7} : uint8_t{0};
     }
     motion.stabilising = state_ == Stabiliser_State::STABILISE || state_ == Stabiliser_State::LEVEL;
     motion.centring = state_ == Stabiliser_State::CENTRE;

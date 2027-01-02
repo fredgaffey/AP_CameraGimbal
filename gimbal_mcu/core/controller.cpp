@@ -79,7 +79,6 @@ bool Controller::clear_fault()
     fault_time_us_ = 0;
     drive_fault_time_us_ = 0;
     lost_us_ = pause_left_us_ = 0;
-    pause_end_us_ = 0;
     has_sample_ = false;  // the sensor clock may have restarted
     state_ = State::CHECKS;
     return true;
@@ -155,7 +154,6 @@ uint32_t Controller::check_time(uint64_t now_us)
     }
     if (step_us > FLIGHT_LATE_MAX_US) {
         pause_left_us_ = FLIGHT_GOOD_US;
-        pause_end_us_ = now_us;
         for (Axis_State &axis : axis_) {
             axis.monitor.interrupt();
         }
@@ -165,56 +163,24 @@ uint32_t Controller::check_time(uint64_t now_us)
     return 0;
 }
 
-// The last voltage stays on during a pause and can throw a light joint. Catching it is better than
-// letting it coast into its stop.
-bool Controller::thrown(uint64_t now_us, uint8_t i) const
+// Stock has no limit of travel or speed. In flight the vehicle carries joints past theirs, and a pause
+// can throw one, so there these limits only stop a motor that may be wired the wrong way: one that has not
+// yet followed its demand, and that pushes the joint on.
+bool Controller::tolerated(uint64_t now_us, uint8_t i, bool upward)
 {
-    constexpr uint64_t CATCH_US = 250000;
-    return pause_end_us_ && now_us - pause_end_us_ < CATCH_US && axis_[i].monitor.known();
-}
-
-// In flight the vehicle can carry a joint a little past its travel, for instance when it banks
-// further than the joint reaches. That is no runaway while our drive pushes back in.
-bool Controller::carried(uint64_t now_us, uint8_t i, bool above, float outside_rad, float rate_rads)
-{
-    constexpr float FAR = 3.0f;  // times the margin
-    if (profile_.timing != Timing_Rule::FLIGHT || state_ != State::ACTIVE ||
-        (outside_rad > FAR * profile_.axis[i].travel_margin_rad && !thrown(now_us, i))) {
+    if (profile_.timing != Timing_Rule::FLIGHT || state_ != State::ACTIVE) {
         return false;
     }
-    const float side = above ? 1.0f : -1.0f;
-    const float outward = side * axis_[i].monitor.demand();
-    const bool driven_out = outward > DRIVING * axis_[i].monitor.demand_limit() && side * rate_rads > 0.0f;
-    if (!driven_out || !driven_out_us_[i]) {
-        driven_out_us_[i] = driven_out ? now_us : 0;
+    const Axis_Monitor &monitor = axis_[i].monitor;
+    const float along = upward ? monitor.demand() : -monitor.demand();
+    if (monitor.known() || along < DRIVING * monitor.demand_limit()) {
+        driven_on_us_[i] = 0;
         return true;
     }
-    return now_us - driven_out_us_[i] < BRAKE_US;
-}
-
-// In flight a knock or a pause can leave a joint too fast for a moment. That is no runaway
-// while our drive slows it down.
-bool Controller::braking(uint64_t now_us, uint8_t i, float rate_rads)
-{
-    constexpr float FAR = 1.5f;
-    const float limit = profile_.axis[i].overspeed_rads;
-    if (profile_.timing != Timing_Rule::FLIGHT || state_ != State::ACTIVE ||
-        ((rate_rads > FAR * limit || rate_rads < -FAR * limit) && !thrown(now_us, i))) {
-        return false;
+    if (!driven_on_us_[i]) {
+        driven_on_us_[i] = now_us;
     }
-    if (!fast_since_us_[i]) {
-        fast_since_us_[i] = now_us;
-    }
-    // A drive that hardly pushes either way is not what makes the joint fast.
-    constexpr uint64_t CARRIED_US = 250000;
-    const float weak = DRIVING * axis_[i].monitor.demand_limit();
-    const float along = axis_[i].monitor.demand() * (rate_rads > 0.0f ? 1.0f : -1.0f);
-    // Right after a pause the demand on record is the one that threw the joint.
-    constexpr uint64_t STALE_US = 5000;
-    if (thrown(now_us, i) && now_us - pause_end_us_ < STALE_US) {
-        return true;
-    }
-    return along < weak && now_us - fast_since_us_[i] < (along > -weak ? CARRIED_US : BRAKE_US);
+    return now_us - driven_on_us_[i] < DRIVEN_ON_US;
 }
 
 uint32_t Controller::check_sample(uint64_t now_us, const Sample &sample)
@@ -251,12 +217,10 @@ uint32_t Controller::check_sample(uint64_t now_us, const Sample &sample)
             faults |= fault_bit(Fault::NON_FINITE);
         } else if (angle < low - axis.travel_margin_rad || angle > high + axis.travel_margin_rad) {
             // A limp joint may hang outside its travel. Pointing brings it in slowly after arming.
-            const float outside = angle < low ? low - angle : angle - high;
-            if (!pointing_ || ((inside_axes_ & axis_bit(i)) && !carried(now_us, i, angle > high, outside, sample.rate_rads[i]))) {
+            if (!pointing_ || ((inside_axes_ & axis_bit(i)) && !tolerated(now_us, i, angle > high))) {
                 faults |= fault_bit(Fault::OUT_OF_TRAVEL);
             }
         } else {
-            driven_out_us_[i] = 0;
             if (state_ == State::ACTIVE) {
                 inside_axes_ |= axis_bit(i);
             }
@@ -266,11 +230,9 @@ uint32_t Controller::check_sample(uint64_t now_us, const Sample &sample)
             if (!__builtin_isfinite(rate)) {
                 faults |= fault_bit(Fault::NON_FINITE);
             } else if (rate < -axis.overspeed_rads || rate > axis.overspeed_rads) {
-                if (!braking(now_us, i, rate)) {
+                if (!tolerated(now_us, i, rate > 0.0f)) {
                     faults |= fault_bit(Fault::OVERSPEED);
                 }
-            } else {
-                fast_since_us_[i] = 0;
             }
         }
     }
@@ -288,6 +250,22 @@ uint32_t Controller::check_motion(uint64_t now_us, const Sample &sample)
             faults |= axis_[i].monitor.check(now_us, sample.time_us, angle, sample.rate_rads[i],
                                              pointing_ ? pointing_->error_rad[i] : axis_[i].trajectory.error_rad(angle));
             probe_started = probe_started || (!was_probing && axis_[i].monitor.probing());
+        }
+    }
+    if (pointing_) {
+        // The stabiliser has stock's rules for a joint that is held: 2 V, then the neutral pose.
+        faults &= ~(fault_bit(Fault::STALLED) | fault_bit(Fault::TRACKING));
+    }
+    float voltage_v[AXIS_COUNT];
+    for (uint8_t i = 0; i < AXIS_COUNT; i++) {
+        voltage_v[i] = profile_.axis[i].drive == Drive_Kind::VOLTAGE ? axis_[i].monitor.demand() : 0.0f;
+    }
+    load_.step(voltage_v, static_cast<uint32_t>(now_us - loaded_us_));
+    loaded_us_ = now_us;
+    faults |= load_.off() ? fault_bit(Fault::OVERLOAD) : 0U;
+    for (uint8_t i = 0; i < AXIS_COUNT && load_.recentre(); i++) {
+        if (present_axes_ & axis_bit(i)) {
+            axis_[i].trajectory.move_to(profile_.axis[i].centre_rad);
         }
     }
     for (uint8_t i = 0; i < AXIS_COUNT && probe_started; i++) {
@@ -311,9 +289,11 @@ void Controller::activate(uint64_t now_us, const Sample &sample)
     lease_source_ = source;
     lease_start_us_ = now_us;
     stopped_ = false;
+    load_.configure(profile_.motor_load, profile_.timing);
+    loaded_us_ = now_us;
     inside_axes_ = 0;
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
-        driven_out_us_[i] = fast_since_us_[i] = 0;
+        driven_on_us_[i] = 0;
     }
     last_receipt_us_ = now_us;  // refuses anything received before this arm
 }
@@ -424,7 +404,7 @@ bool Controller::control(const Sample &sample, float dt_s, Output &output)
         bool saturated = false;
         axis.monitor.set_gentle(pausing());
         if (pointing_) {
-            const float limit = axis.monitor.demand_limit(), wanted = pointing_->voltage_v[i];
+            const float limit = demand_limit(i), wanted = pointing_->voltage_v[i];
             if (profile_.axis[i].drive != Drive_Kind::VOLTAGE || !__builtin_isfinite(wanted)) {
                 return false;
             }
@@ -433,7 +413,7 @@ bool Controller::control(const Sample &sample, float dt_s, Output &output)
             demand[i].voltage_v = wanted > limit ? limit : wanted < -limit ? -limit : wanted;
         } else if (!axis.algorithm.step(axis.trajectory.setpoint_rad(),
                                  axis.trajectory.error_rad(sample.angle_rad[i]), sample.rate_rads[i],
-                                 dt_s, axis.monitor.demand_limit(), demand[i], saturated)) {
+                                 dt_s, demand_limit(i), demand[i], saturated)) {
             return false;
         }
         axis.monitor.shape(demand[i]);
@@ -462,6 +442,7 @@ void Controller::publish(Output &output) const
     output.drive_fault_time_us = drive_fault_time_us_;
     output.uncalibrated_axes = uncalibrated_axes_;
     output.lease_source = lease_source_;
+    output.recentre = state_ == State::ACTIVE && load_.recentre();
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         output.setpoint_rad[i] = pointing_ ? pointing_->setpoint_rad[i] : axis_[i].trajectory.setpoint_rad();
         output.setpoint_rads[i] = pointing_ ? 0.0f : axis_[i].trajectory.setpoint_rads();

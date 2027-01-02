@@ -148,6 +148,7 @@ struct Output {
     uint8_t uncalibrated_axes;     // these keep the controller in CHECKS
     uint64_t drive_fault_time_us;  // from the driver, or the tick that saw the failure
     bool probing;           // a demand is briefly turned around to tell a push from a runaway
+    bool recentre;          // once: Motor_Load sent the camera to its neutral pose
 };
 
 // What a stabiliser wants this tick, in the controller's joint signs. See Pointing.

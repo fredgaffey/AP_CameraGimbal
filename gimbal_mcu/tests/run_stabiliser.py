@@ -30,7 +30,7 @@ SANITIZER = {"env": {"PATH": "/usr/bin:/bin", "ASAN_OPTIONS": "detect_leaks=1", 
 # it answers within 120 + 3 * 40 = 240 us of its 250 us. This limit includes flash wait states.
 TICK_BUDGET_US = 120.0
 REVIEW = ("defects", "regressions", "reversed", "loop", "longrun 0.05", "healthy_start",
-          "estimator_cases", "pointing_cases", "status", "envelope 1 60")
+          "estimator_cases", "pointing_cases", "status", "envelope 1 60", "envelope 400 30 i", "load_cases")
 REVIEW2 = ("mismatch", "scale_step 1.022 0", "scale_step .978 0", "scale_step .975 1", "reject .97", "reject 1.0", "rollout 0",
            "wrong_horizon 1.0 8 0", "wrong_horizon 1.008 8 0", "wrong_horizon 1.008 8 1", "start_moving", "orbit", "pause",
            "hold_level", "queue", "opposed 1 300")
@@ -93,7 +93,13 @@ MUTATIONS = (
     ("free yaw with a dead encoder turns on", "stabiliser.cpp", "guard_.yaw_adrift() ? 0.0f", "false ? 0.0f", None, "regressions held-yaw-encoder"),
     ("heading counts turns", "stabiliser.cpp", "goal_heading_ = wrap_turns(goal.yaw_rad)", "goal_heading_ = goal.yaw_rad + 20.0f", None, "defects turns"),
     # The second review's rules. Each case is a program of review2/ with its arguments.
-    ("jump limit ignores the pause", "sensor_guard.cpp", "elapsed_us / 1000U", "0U", None, "review2/pause"),
+    ("a pause is an encoder jump", "sensor_guard.cpp", "!(flight_ && elapsed_us > GAP_US)", "true", None, "review2/pause"),
+    ("any sensor doubt stops the motors", "sensor_guard.cpp", "if (!flight_) {\n        return faults;", "if (true) {\n        return faults;", None, "regressions sensor-doubt"),
+    ("bench overload as slow as stock", "motor_load.h", "&rules->flight : &rules->bench", "&rules->flight : &rules->flight", None, "load_cases"),
+    ("strong drive never reduced", "motor_load.h", "axis.strong_us >= limits_->strong_us", "false", None, "load_cases"),
+    ("strong drive forgets nothing", "motor_load.h", "axis.strong_us - elapsed_us", "axis.strong_us", None, "load_cases"),
+    ("overload never stops", "controller.cpp", "load_.off() ? fault_bit(Fault::OVERLOAD) : 0U", "0U", None, "load_cases"),
+    ("overload skips the neutral pose", "pointing.cpp", "if (output.recentre) {", "if (false) {", None, "load_cases"),
     ("still yaw is a stuck encoder", "sensor_guard.cpp", "if (follows && flight_ && stuck) {", "if (false) {", None, "review2/orbit"),
     ("turned while held is a stuck encoder", "sensor_guard.cpp", "(resumed && flight_)", "false", None, "review2/start_moving"),
     ("accelerometer's rest value fixed", "estimator.cpp", "reference_g_ = within(reference_g_ + gain", "reference_g_ = within(reference_g_ + 0.0f * gain", None, "estimator_cases"),
@@ -102,8 +108,8 @@ MUTATIONS = (
     ("vibration pulls the horizon", "estimator.cpp", "stock_ || starting || mean_norm_ < 0.5f ? length", "true ? length", None, "estimator_cases"),
     ("trials thrown against the stop", "monitor.cpp", "if (known_ && (at_limit ||", "if (false && (at_limit ||", None, "envelope 181 1"),
     ("known motor tried once", "monitor.cpp", "WRONG_MAX = 4", "WRONG_MAX = 1", None, "envelope 89 1"),
-    ("a joint at its limit is a stuck encoder", "stabiliser.cpp", "motion.near_stop_axes |= limited_axes_;", "", None, "envelope 89 1"),
-    ("speed of a carried joint is a runaway", "controller.cpp", "if (!braking(now_us, i, rate)) {", "{", None, "envelope 292 1"),
+    ("a joint at its limit is a stuck encoder", "stabiliser.cpp", "motion.near_stop_axes |= limited_axes_ ? uint8_t{7} : uint8_t{0};", "", None, "envelope 73341 1"),
+    ("speed of a carried joint is a runaway", "controller.cpp", "if (!tolerated(now_us, i, rate > 0.0f)) {", "{", None, "regressions violent-knock"),
     ("lost attitude recentres", "stabiliser.cpp", "resume_ = !config_.stock_heading;", "resume_ = false;", None, "attitude-loss"),
     ("yaw during a pause lost", "stabiliser.cpp", "yaw_turned_ + yaw_step;", "yaw_step;", None, "review2/pause"),
     ("refused command wins the queue", "pointing.cpp", "return command.source == held_.lease_source ||", "return true ||", None, "review2/queue"),

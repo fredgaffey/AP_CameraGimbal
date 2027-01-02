@@ -55,6 +55,7 @@ struct Axis_Protection {
     uint32_t recover_us;
     // Motor heat. Time at the degraded limit, and time above sustained_demand. Cooler time
     // counts back down.
+    // For a voltage drive core/motor_load.h does that, and both sustained values must be zero.
     uint32_t held_max_us;
     float sustained_demand;
     uint32_t sustained_us;
@@ -89,6 +90,17 @@ constexpr uint32_t FLIGHT_PAUSE_MAX_US = 50000;
 constexpr uint32_t FLIGHT_GOOD_US = 20000;
 constexpr uint32_t FLIGHT_LOST_MAX_US = 100000;
 
+// Numbers for core/motor_load.h, from the board's measurements or its stock firmware.
+struct Motor_Load_Limits {
+    float threshold_vms, sum_max_vms;
+    uint32_t recentre_us, off_us;  // above the threshold
+    uint32_t strong_us;            // above strong_v, 0 for no such step
+};
+struct Motor_Load_Rules {
+    float clip_v, leak_v, strong_v, reduced_v;
+    Motor_Load_Limits bench, flight;
+};
+
 struct Profile {
     const char *name;
     uint32_t revision;
@@ -101,6 +113,7 @@ struct Profile {
     uint32_t lease_us;         // counted from arm or the last accepted command's receipt
     Axis_Profile axis[AXIS_COUNT];
     Timing_Rule timing = Timing_Rule::BENCH;
+    const Motor_Load_Rules *motor_load = nullptr;  // required for a voltage drive
 };
 
 struct Axis_Gains {

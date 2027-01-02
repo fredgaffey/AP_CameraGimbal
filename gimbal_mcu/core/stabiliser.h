@@ -34,7 +34,7 @@
 //      controller sees the joint at its target again.
 //  15. A gyro word on its rail is ignored for 5 ms, then the attitude counts as lost. Stock
 //      obeys it, which kicks the joint at 100 deg/s or more.
-//  16. A knock that outruns the motor ends in the controller's OVERSPEED fault with the motors
+//  16. A knock that outruns the motor ends, on the bench, in the controller's OVERSPEED fault with the motors
 //      off. Stock drives on and recentres, possibly facing the other way.
 //  17. hold() gives up what a joint limit kept from being reached, so a stopped camera does
 //      not move when the vehicle turns away from that limit. The end of a yaw rate holds yaw only.

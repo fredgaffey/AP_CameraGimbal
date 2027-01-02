@@ -181,6 +181,13 @@ void Pointing::supervise(uint64_t now_us, Output &output)
     if (stabilised_.state == Stabiliser_State::CENTRE) {
         end_rates();  // the attitude was lost, which cancels the motion
     }
+    if (output.recentre) {
+        Command neutral{};
+        neutral.mode = Mode::RECENTER;
+        neutral.axes = ALL_AXES;
+        apply(neutral);
+        moving_ = false;  // no lease ends it
+    }
     if (!active) {
         input_.yaw_mode = Yaw_Mode::FOLLOW;
     }

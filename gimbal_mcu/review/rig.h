@@ -44,7 +44,8 @@ struct Rig {
         for (uint8_t i = 0; i < 3; i++) volts[i] = (out.enabled_axes >> i & 1) ? Pointing::q_voltage(i, out.axis[i].voltage_v) : 0;
     }
     // The firmware stands still, and the board keeps the last voltage.
-    void pause(int ms) { for (int i = 0; i < 4 * ms; i++) { plant.step(volts, vehicle(t())); tick++; } }
+    static inline bool fade = false; // a board that lets the voltages go when the control loop stops
+    void pause(int ms) { for (int i = 0; i < 4 * ms; i++) { if (fade && i >= 20) for (float &v : volts) v = 0; plant.step(volts, vehicle(t())); tick++; } }
     void send(Command c) { const uint64_t n = (tick + 1) * 250; c.receipt_us = n; c.expiry_us += n; step(&c); for (int i = 0; i < 4; i++) step(); }
     void run(double s, std::function<void()> f = nullptr) { for (long n = std::lround(s * 4000); n > 0; n--) { step(); if (f) f(); } }
     // repeat a command at 10 Hz

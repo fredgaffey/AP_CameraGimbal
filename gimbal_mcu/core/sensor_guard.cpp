@@ -42,7 +42,6 @@ uint32_t Sensor_Guard::check_raw(bool imu_valid, const Imu_Raw &imu, const Encod
                                  uint16_t count[AXIS_COUNT], uint32_t elapsed_us)
 {
     uint32_t faults = 0;
-    const int32_t jump_counts = JUMP_COUNTS + static_cast<int32_t>(elapsed_us / 1000U) * GAP_COUNTS_PER_MS;
     const int16_t word[6] = {imu.accel[0], imu.accel[1], imu.accel[2], imu.gyro[0], imu.gyro[1], imu.gyro[2]};
 
     bool same = true, frozen = has_imu_, one_stuck = false;
@@ -73,9 +72,9 @@ uint32_t Sensor_Guard::check_raw(bool imu_valid, const Imu_Raw &imu, const Encod
         const uint16_t raw = encoder.count[i];
         const bool bad = !(encoder.valid_axes & axis_bit(i)) || raw >= ENCODER_COUNTS;
         bool jump = false;
-        if (!bad && has_count_[i]) {
+        if (!bad && has_count_[i] && !(flight_ && elapsed_us > GAP_US)) {
             const int32_t moved = static_cast<int32_t>((raw - last_count_[i] + 6144U) % ENCODER_COUNTS) - 2048;
-            jump = moved >= jump_counts || moved <= -jump_counts;
+            jump = moved >= JUMP_COUNTS || moved <= -JUMP_COUNTS;
         }
         if (lasted(encoder_bad_[i], bad, ticks_from_ms(READ_MS))) {
             faults |= sensor_fault_bit(Sensor_Fault::ENCODER_READ);
@@ -90,12 +89,27 @@ uint32_t Sensor_Guard::check_raw(bool imu_valid, const Imu_Raw &imu, const Encod
         }
         count[i] = last_count_[i];
     }
-    return faults;
+    return shut_off(faults);
+}
+
+// In flight only a dead or frozen sensor switches the motors off. Anything else makes the horizon
+// doubtful, and is over when the evidence is.
+uint32_t Sensor_Guard::shut_off(uint32_t faults)
+{
+    constexpr uint32_t DEAD = sensor_fault_bit(Sensor_Fault::IMU_READ) | sensor_fault_bit(Sensor_Fault::IMU_STUCK) |
+                              sensor_fault_bit(Sensor_Fault::ENCODER_READ) | sensor_fault_bit(Sensor_Fault::ENCODER_JUMP) |
+                              sensor_fault_bit(Sensor_Fault::ENCODER_STUCK);
+    if (!flight_) {
+        return faults;
+    }
+    doubt_ms_ = faults & ~DEAD ? DOUBT_MS : doubt_ms_;
+    return faults & DEAD;
 }
 
 uint32_t Sensor_Guard::check_motion(const Motion &m)
 {
     uint32_t faults = 0;
+    doubt_ms_ = doubt_ms_ ? static_cast<uint16_t>(doubt_ms_ - 1U) : uint16_t{0};
     const float gravity = norm(m.mean_accel_g);
     if (settle_ms_ < 200) {
         settle_ms_++;  // the accelerometer average is still filling
@@ -124,7 +138,7 @@ uint32_t Sensor_Guard::check_motion(const Motion &m)
                                m.mean_accel_g.z * scale - m.aid_gravity.z};
         mismatch = norm(error) > 0.35f;  // 20 degrees
     }
-    if (lasted(mismatch_ms_, mismatch, flight_ ? FLIGHT_MISMATCH_MS : MISMATCH_MS)) {
+    if (lasted(mismatch_ms_, mismatch, MISMATCH_MS)) {
         faults |= sensor_fault_bit(Sensor_Fault::GRAVITY_MISMATCH);
     }
 
@@ -160,8 +174,10 @@ uint32_t Sensor_Guard::check_motion(const Motion &m)
             // In follow the demand turns the camera with the vehicle while the joint rests. Not if
             // its target has moved since the count last did.
             const bool follows = i == YAW && m.following && fabsf(m.yaw_target_rad - f.yaw_target_rad) < 0.1f;
+            // In flight a commanded turn can match the vehicle's for a moment.
+            const bool chance = flight_ && i == YAW;
             stuck = follows ? turned > FOLLOWED_RAD && f.still_ms >= FOLLOW_STUCK_MS
-                            : turned > TURNED_RAD && f.still_ms >= STABILISE_STUCK_MS;
+                            : turned > (chance ? 1.4f : 1.0f) * TURNED_RAD && f.still_ms >= (chance ? 560U : STABILISE_STUCK_MS);
             // A joint that something holds looks the same. Judge it once the controller sees it at
             // its target again: then it was the count that stood still.
             if (m.held_axes & axis_bit(i)) {
@@ -186,7 +202,7 @@ uint32_t Sensor_Guard::check_motion(const Motion &m)
             faults |= sensor_fault_bit(Sensor_Fault::ENCODER_STUCK);
         }
     }
-    return faults;
+    return shut_off(faults);
 }
 
 }  // namespace Gimbal

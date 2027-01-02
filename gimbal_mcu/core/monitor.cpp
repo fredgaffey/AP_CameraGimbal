@@ -27,7 +27,8 @@ float magnitude(float value)
 
 void Axis_Monitor::configure(const Axis_Profile &axis, bool flight)
 {
-    *this = Axis_Monitor{};
+    static constexpr Axis_Monitor BLANK{};  // in flash, not on the stack
+    *this = BLANK;
     flight_ = flight;
     limits_ = axis.protection;
     full_limit_ = Gimbal::demand_limit(axis);
@@ -67,7 +68,7 @@ float Axis_Monitor::demand_limit() const
 {
     float limit = undegraded_limit();
     const float reduced = full_limit_ * limits_.degraded_demand;
-    if ((degraded_ != Degraded::NONE || gentle_) && !fast_ && reduced < limit) {
+    if (((degraded_ != Degraded::NONE && !flight_) || gentle_) && !fast_ && reduced < limit) {
         limit = reduced;
     }
     return limit;
@@ -284,7 +285,7 @@ uint32_t Axis_Monitor::heat(uint64_t elapsed_us)
     if (run(held_us_, pressing) >= limits_.held_max_us) {
         faults |= fault_bit(degraded_ == Degraded::TRACKING ? Fault::TRACKING : Fault::STALLED);
     }
-    if (effort() && run(sustained_us_, load >= limits_.sustained_demand * full_limit_) >= limits_.sustained_us) {
+    if (limits_.sustained_us && run(sustained_us_, load >= limits_.sustained_demand * full_limit_) >= limits_.sustained_us) {
         faults |= fault_bit(Fault::OVERLOAD);
     }
     return faults;
@@ -354,7 +355,7 @@ uint32_t Axis_Monitor::check(uint64_t now_us, uint64_t sample_us, float angle_ra
             limit_tested_ = wrong_way = false;
         }
         faults |= wrong_way ? fault_bit(Fault::OPPOSED) : 0U;
-        faults |= mismatched(sample_us, angle_rad, rate_rads) ? fault_bit(Fault::SENSOR_MISMATCH) : 0U;
+        faults |= mismatched(sample_us, angle_rad, rate_rads) && !flight_ ? fault_bit(Fault::SENSOR_MISMATCH) : 0U;
     }
     if (limits_.stall_us) {
         watch_hold(now_us, angle_rad, error_rad);

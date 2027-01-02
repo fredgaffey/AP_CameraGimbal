@@ -48,9 +48,9 @@ public:
     static constexpr uint16_t FOLLOW_STUCK_MS = 5000;
     static constexpr uint16_t ROLL_RANGE_MS = 50;
     static constexpr uint16_t MISMATCH_MS = 1000;
-    static constexpr uint16_t FLIGHT_MISMATCH_MS = 10000;
     static constexpr uint16_t PROBE_MS = 1000;
-    static constexpr uint16_t GAP_COUNTS_PER_MS = 10;  // 880 deg/s over a pause, which its last voltage can cause
+    static constexpr uint32_t GAP_US = 2000;         // after a longer pause in flight, no step is a jump
+    static constexpr uint16_t DOUBT_MS = 1000;
 
     // In flight, evidence that healthy sensors can also give is checked further before it is a fault.
     void configure(uint32_t tick_hz, bool flight = false);
@@ -69,7 +69,7 @@ public:
 
     // The yaw joint rests in a turn, or its encoder is dead. Move it a little to find out.
     bool probe_yaw() const { return frozen_[YAW].probe_ms != 0; }
-    bool doubtful() const { return probe_yaw() || mismatch_ms_ >= MISMATCH_MS; }
+    bool doubtful() const { return probe_yaw() || mismatch_ms_ >= MISMATCH_MS || doubt_ms_; }
 
     bool gyro_on_rail() const { return gyro_saturated_ != 0 && !gyro_railed(); }
 
@@ -94,6 +94,8 @@ public:
     uint32_t check_motion(const Motion &motion);  // 1 kHz
 
 private:
+    uint32_t shut_off(uint32_t faults);
+    uint16_t doubt_ms_{};
     uint16_t ticks_from_ms(uint16_t ms) const { return static_cast<uint16_t>(ms * ticks_per_ms_); }
 
     struct Frozen {

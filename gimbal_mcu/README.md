@@ -90,17 +90,32 @@ A degraded horizon sets health `DEGRADED` in `6B/60` and `MAV_STATE_CRITICAL` in
 a longer pause until ticks were good for 20 ms, and faults beyond 50 ms or when more than 100 ms were
 lost to pauses. Lost time is forgiven at 1 % of real time.
 
-`FLIGHT` also stops the motors only for what can do harm. These are faults in `BENCH`, while in flight:
+### Protections
 
-* a joint carried past its travel by up to three margins is pushed back, unless our own drive pushes it out;
-* a joint above the overspeed limit, by up to half, has 50 ms to slow down, or 250 ms if the drive is weak;
-* gravity that disagrees with the vehicle's attitude is reported, and faults after 10 s only if its size is wrong too;
-* a yaw count that stands still while the camera turns is tried by a slow turn of 1 s before it is called stuck;
-* a motor that followed its demand since arming must fail four trials in a row, each within 2 s of the last;
-* after a pause, such a motor has 250 ms to catch a joint that its last voltage threw.
+Stock's, with its values:
+
+* at most 5 V on a motor while it stabilises, and 2 V while it levels or centres;
+* above 4.5 V on one axis, or 10 V in all, for 0.25 s: 2 V;
+* 60 s without settling, or 10 s at a joint's stop: neutral pose at 2 V. Not while we wait at a limit for the vehicle to turn back;
+* sustained load, by [motor_load.h](core/motor_load.h): neutral pose after 114 s above 1.9 V, motors off after 174 s.
+  `BENCH` halves these to 57 s and 87 s, and above 3 V for 10 s it lowers that drive to 2 V until the load is gone.
+  The numbers belong to the board ([motor_load.h](boards/siyi_a8/hardware/motor_load.h)). It is the only such rule.
+
+Ours, for clear faults that stock misses. In `FLIGHT` nothing else switches the motors off:
+
+* a dead or frozen IMU or encoder, an encoder whose count jumps, and a driver fault;
+* a joint without calibration;
+* a motor that runs the wrong way. Travel and speed limits only count here, until a motor has followed its demand;
+* a control loop or a sample that stops for more than 50 ms.
+
+In `FLIGHT` an uncertain horizon is only reported. `BENCH` also stops for travel, speed, a saturated
+or implausible IMU, gravity that disagrees with the vehicle, and any late tick.
+
+A load above about 1.1 V in the first 10 s can look like a motor that runs the wrong way, since the
+first drive is limited to 1.5 V. Balance the camera before the first start.
 
 A board must let the voltages fade when the control loop stops. The last voltage otherwise stays on
-during a pause, and can throw a light joint faster than the motor can catch it.
+during a pause, and throws a light joint.
 
 A camera whose attitude was lost stays where it is, and eases back to its target when the attitude returns.
 
