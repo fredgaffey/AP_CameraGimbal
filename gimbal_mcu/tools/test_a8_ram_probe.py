@@ -59,7 +59,7 @@ def answer(c):
             state["polls"] += 1
             if mode == "connection lost" and state["polls"] == 2:
                 os._exit(1)
-            if mode == "target lost" and state["polls"] == 2:
+            if (mode == "target lost" and state["polls"] >= 2 or mode == "one bad read" and state["polls"] == 2):
                 return "Failed to read memory"
             ram[0x200:0x200 + len(block)] = block
             if mode == "reset while running":
@@ -200,6 +200,8 @@ class Tool(unittest.TestCase):
         code, text = self.run_mode("reset fails")
         self.assertIn("Cut the gimbal's power", text)
         self.assertEqual(self.run_mode("good", FAKE_VERSION="0.11.0")[0], 2)
+
+        self.assertEqual(self.run_mode("one bad read")[0], 0)
 
     def test_problems_are_shown(self):
         for changes, row in ((dict(flags=63 - 2), "roll encoder"), (dict(imu_id=0xFF, imu_ok=0), "motion sensor"),

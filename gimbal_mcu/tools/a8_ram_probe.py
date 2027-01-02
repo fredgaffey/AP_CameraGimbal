@@ -175,9 +175,17 @@ class Link:
         data = b""
         while len(data) < size:
             words = min(CHUNK, (size - len(data)) // 4)
-            answer = self.send(f"read_memory 0x{address + len(data):08x} 32 {words}").split()
-            if len(answer) != words or not all(re.fullmatch("0x[0-9a-fA-F]{1,8}", w) for w in answer):
-                raise Stop("The connection to the MCU was lost: a read failed")
+            for attempt in range(4):        # a read changes nothing, so it may be repeated
+                answer = self.send(f"read_memory 0x{address + len(data):08x} 32 {words}").split()
+                good = len(answer) == words and all(re.fullmatch("0x[0-9a-fA-F]{1,8}", w) for w in answer)
+                if good:
+                    break
+                time.sleep(0.05)
+            if not good:
+                raise Stop(f"The connection to the MCU was lost: a read failed, {words} words at "
+                           f"{address + len(data):#x}: {' '.join(answer)[:200]}\n" + self.messages()[-700:])
+            if attempt:
+                print(f"(The read at {address + len(data):#x} worked at try {attempt + 1})")
             data += struct.pack(f"<{words}I", *(int(w, 16) for w in answer))
         return data
 
