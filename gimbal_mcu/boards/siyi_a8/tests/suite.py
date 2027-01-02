@@ -1330,6 +1330,8 @@ def image_end():
     folder = BUILD / f"image-end-{os.getpid()}"
     try:
         shutil.copytree(BUILD / "locked", folder)
+        for path in (folder, *folder.rglob("*")):    # the shared build may be read-only
+            path.chmod(path.stat().st_mode | 0o200)
         real = files("locked")[1]["_image_end"]
         for limit in (real, real - 1):
             for name in ("app.elf", "app.bin"):
