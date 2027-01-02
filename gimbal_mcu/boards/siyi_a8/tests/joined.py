@@ -203,9 +203,22 @@ def stops_from_real_drive():
     def rail(y):
         y.imu_raw = (*y.imu_raw[:4], 32767, y.imu_raw[5])
 
+    def railed(x):
+        """In flight this makes only the horizon doubtful. A dropped camera would be worse."""
+        sense = x.sense
+        x.sense = lambda y: (sense(y), rail(y))
+        x.run(0.6, until=lambda y: need(y.motors() != "released", "released for a gyro at its rail"))  # 0 V for 2 ms at the change
+        need(x.motors() == "driven", f"{x.motors()} for a gyro at its rail")
+        status = x.flight.status()
+        need(x.reset_cause is None and status["health"] == 2 and status["horizon"] & 1, f"not reported: {status}")
+        x.sense = sense
+        x.run(3.0, until=lambda y: need(y.motors() == "driven", f"{y.motors()} after the rail"))
+        status = x.flight.status()
+        need(x.reset_cause is None and status["horizon"] == 0, f"still doubtful: {status}")
+
     return suite.each_forked(m, [
         ("hard fault", hard), ("watchdog", watchdog), ("encoders gone", sensor(no_encoders, 10)),
-        ("IMU frozen", sensor(frozen, 60)), ("gyro at its rail", sensor(rail, 270))])
+        ("IMU frozen", sensor(frozen, 60)), ("gyro at its rail", railed)])
 
 
 # "Motors off" lasts until the power is cycled
