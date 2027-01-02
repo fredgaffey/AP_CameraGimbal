@@ -67,8 +67,8 @@ COMMANDS = {
     "updater/simulation": (MAKE + "gimbal-mcu-usb-test", ()),
     "updater/sd": (MAKE + "gimbal-mcu-sd-test", ("unicorn", "stock")),
     **{f"updater/updater-{i}": (f"UPDATER_PART={i}of5 {MAKE}gimbal-mcu-updater-test", ("unicorn", "stock")) for i in range(1, 6)},
-    **{f"updater/install-{i}": (f"{MAKE}gimbal-mcu-bench-package && INSTALL_PART={i}of6 {MAKE}gimbal-mcu-install-test",
-                                ("arm", "unicorn", "stock")) for i in range(1, 7)},
+    **{f"updater/install-{i}": (f"{MAKE}gimbal-mcu-bench-package && INSTALL_PART={i}of13 {MAKE}gimbal-mcu-install-test",
+                                ("arm", "unicorn", "stock")) for i in range(1, 14)},
     "renode/controller": (MAKE + "gimbal-mcu-renode-test", ("arm", "renode")),
     "renode/plant": (MAKE + "gimbal-mcu-renode-plant-test", ("arm", "renode")),
     "web/camera-link": ("make -C camera_app gimbal-mcu-link-test", ()),
@@ -279,9 +279,9 @@ def build_all(keys, builds, jobs):
 
 def own_tree(folder):
     """A copy of the sources, so that commands can write to build/ as they like."""
-    skip = {"build", ".git", "local", "release", "__pycache__"}
+    skip = {"build", ".git", "local", "__pycache__"}
     tree = folder / "tree"
-    shutil.copytree(ROOT, tree, symlinks=True, ignore=lambda d, names: skip & set(names))
+    shutil.copytree(ROOT, tree, symlinks=True, ignore=lambda d, names: (skip | {"release"} if Path(d) == ROOT else skip) & set(names))
     git = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], cwd=ROOT, capture_output=True, text=True)
     if git.returncode == 0:
         (tree / ".git").write_text(f"gitdir: {git.stdout.strip()}\n")
