@@ -315,7 +315,7 @@ def run_case(name, seconds, builds):
 
 
 def run_all(chosen, builds, jobs, results_file, sources):
-    lacks = {n: missing(n) for n in ("arm", "unicorn", "stock", "renode", "web")}
+    lacks = {n: missing(n) for n in ("arm", "mujoco", "unicorn", "stock", "renode", "web")}
     results, ready = [], []
 
     def report(result):

@@ -19,6 +19,7 @@
  "host/closed-loop": 60,
  "host/core": 60,
  "host/links-review": 60,
+ "host/plant": 60,
  "host/profiles": 60,
  "host/protocol": 60,
  "host/review-differential": 60,
