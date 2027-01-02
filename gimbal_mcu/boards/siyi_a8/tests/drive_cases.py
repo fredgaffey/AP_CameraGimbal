@@ -75,6 +75,8 @@ def fixed_limits():
         need(9.9 < took < 10.1 and m.get("motor_trip_reasons") & EXPIRED, f"{took} s")
         refused_at = m.get("fixed_ticks")
         need(refused_at > 39000, "no count")
+        m.put("motor_bench_request", 0)
+        m.run(0.05)
         granted(m, 1.0)  # a little rest gives a little time
         m.run(0.2, until=lambda x: x.motors() != "driven")
         need(m.motors() != "driven", "a second request starts the time again")
