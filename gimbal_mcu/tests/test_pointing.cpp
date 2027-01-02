@@ -778,7 +778,8 @@ void lease()
         const double at = f.joint_deg(YAW);
         f.run(1.0);
         below("ended at its own expiry, moved later deg", fabs(f.joint_deg(YAW) - at), 1.0);
-        below("not before, turned deg", fabs(-at - 13), 4.0);
+        // 0.5 s at 28.6 deg/s is 14.3 degrees, less 5.5 for speeding up at 75 deg/s^2.
+        below("not before, turned deg", fabs(-at - 8.9), 1.5);
     }
     test = "a stop, then anything in the same millisecond";
     for (int kind = 0; kind < 3; kind++) {
@@ -935,7 +936,8 @@ void forces()
                 reduced = reduced || (f.output.degraded_axes & axis_bit(static_cast<uint8_t>(axis)));
                 if (++n > 6000 && !f.output.probing) strongest = std::max(strongest, fabs(static_cast<double>(f.output.axis[axis].voltage_v)));
             };
-            f.run(12.0, hand);
+            // On the bench, 10 s above 3 V cut the drive to 2 V, and this push then wins.
+            f.run(kind ? 12.0 : 9.0, hand);
             yes("still active", f.output.state == State::ACTIVE);
             between("faults", f.output.fault_bits, 0, 0);
             if (kind) yes("gave way", reduced);
