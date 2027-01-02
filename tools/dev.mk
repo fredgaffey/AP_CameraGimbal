@@ -760,7 +760,8 @@ SITL_GIMBAL_SOURCES := $(addprefix gimbal_mcu/,sim/sitl_gimbal.cpp sim/gimbal_pl
 	$(filter-out %/pid_min.cpp %/servo_min.cpp,$(wildcard gimbal_mcu/core/*.cpp))
 build/gimbal_mcu/sitl/sitl_gimbal: $(SITL_GIMBAL_SOURCES) $(wildcard gimbal_mcu/*/*.h include/apcam/*.h)
 	@mkdir -p $(@D)
-	$(CXX) -std=gnu++17 -O2 -Wall -Wextra -Werror -Iinclude -DGIMBAL_ALGORITHM_PID_VOLTAGE $(SITL_GIMBAL_SOURCES) -o $@
+	flags=$$(python3 -B -m gimbal_mcu.sim.mujoco_build) && \
+	$(CXX) -std=gnu++17 -O2 -Wall -Wextra -Werror -Iinclude -DGIMBAL_ALGORITHM_PID_VOLTAGE $(SITL_GIMBAL_SOURCES) $$flags -o $@
 
 .PHONY: gimbal-mcu-protocol-test
 gimbal-mcu-protocol-test:
