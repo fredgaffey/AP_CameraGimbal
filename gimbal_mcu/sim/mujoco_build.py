@@ -20,3 +20,10 @@ def flags():
         if library.is_file() and include:
             return ["-isystem", str(include), "-Wl,--no-as-needed", str(library), f"-Wl,-rpath,{folder}"]
     raise Missing(f"MuJoCo {VERSION} is not in {place}. Install: {INSTALL}")
+
+
+if __name__ == "__main__":    # for make
+    try:
+        print(*flags())
+    except Missing as problem:
+        raise SystemExit(f"BLOCKED: {problem}") from None

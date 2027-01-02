@@ -72,6 +72,7 @@ void make_profile(Random &random, Profile &profile, Gain_Set &gains, bool hostil
     const Algorithm_Descriptor &algorithm = Controller::algorithm();
     const bool effort = algorithm.drive != Drive_Kind::POSITION;
     profile.period_us = 1000;
+    profile.motor_load = REVIEW_BOARD(profile).motor_load;
     profile.period_min_us = 500;
     profile.period_max_us = 1000 + random.below(4000);
     profile.sample_age_max_us = 1 + random.below(6000);
@@ -451,7 +452,10 @@ int main(int argc, char **argv)
     printf("seeds %llu+%llu profiles accepted %lu active ticks %lu faults %lu motion commands %lu expiries %lu\n",
            static_cast<unsigned long long>(first), static_cast<unsigned long long>(count), accepted_profiles,
            active_ticks, faults_seen, commands_accepted, expiries_seen);
-    bool failed = false;
+    bool failed = accepted_profiles == 0 || active_ticks == 0;
+    if (failed) {
+        printf("BROKEN nothing ran: every profile was refused\n");
+    }
     for (int kind = 0; kind < KINDS; kind++) {
         if (hits[kind]) {
             failed = true;

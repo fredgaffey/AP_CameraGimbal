@@ -16,4 +16,9 @@
 // Valid but never triggered, for random samples that no real joint could produce.
 constexpr Gimbal::Axis_Protection LENIENT = {
     1.0f, 1.0e9f, 1.0f, 1.0e9f, 1.0e9f, 1000000000, 2.0e9f, 1000000000, 1.0e30f, 1000000000, 0.0f, 0.0f, 0.0f, 0,
-    1.0f, 1000000, 2000000, 1.0f, 2.0e9f, 1000000000, 2000000000, 1.0f, 2000000000};
+    1.0f, 1000000, 2000000, 1.0f, 2.0e9f, 1000000000, 2000000000,
+#if defined(GIMBAL_ALGORITHM_PID_VOLTAGE)
+    0.0f, 0};  // heat is limited by Profile::motor_load
+#else
+    1.0f, 2000000000};
+#endif

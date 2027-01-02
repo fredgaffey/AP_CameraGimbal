@@ -49,7 +49,7 @@ MUTATIONS = (
 )
 
 # Everything a freestanding core may leave undefined for the board or compiler runtime.
-ALLOWED_UNDEFINED = re.compile(r"axis_pid_step|mem(cpy|set|move|cmp)|__aeabi_(mem\w+|uldivmod)|_ZN6Gimbal.*|_ZNK6Gimbal.*")
+ALLOWED_UNDEFINED = re.compile(r"mem(cpy|set|move|cmp)|__aeabi_(mem\w+|uldivmod)|_ZN6Gimbal.*|_ZNK6Gimbal.*")
 
 
 def python_tests(evidence, requirement, module):
@@ -79,7 +79,7 @@ def core(evidence):
     for algorithm in build.BOARD:
         objects += build.compile_objects(
             evidence, build.core_sources(algorithm) + [MCU / "hal/actuator_group.cpp"], algorithm,
-            evidence.directory / "objects" / f"arm-{algorithm}", build.arm_tool(evidence, "gcc"),
+            evidence.directory / "objects" / f"arm-{algorithm}",
             build.arm_tool(evidence, "g++"), build.ARM_FLAGS)
     undefined = set()
     for line in evidence.run([build.arm_tool(evidence, "nm"), "-u", *objects]).stdout.splitlines():
@@ -142,7 +142,7 @@ def profiles(evidence):
         elf, link_map, graphs = build.arm_image(evidence, algorithm)
         loaded = map_objects(link_map)
         symbols = evidence.run([build.arm_tool(evidence, "nm"), "-C", elf]).stdout
-        excluded = {f"core_{other}" for other in build.BOARD if other != algorithm} | ({"gimbal_mcu_axis_pid"} if algorithm == "servo_min" else set())
+        excluded = {f"core_{other}" for other in build.BOARD if other != algorithm}
         evidence.check("PROFILE-MAP", f"{board_name} includes {algorithm}", f"core_{algorithm}" in loaded,
                        f"core_{algorithm}", sorted(loaded), artifacts=[link_map])
         evidence.check("PROFILE-MAP", f"{board_name} excludes {sorted(excluded)}", not excluded & loaded,
@@ -180,9 +180,9 @@ def profiles(evidence):
             evidence.check("PROFILE-LIMIT", f"{board_name} {name} one over", verdict(name, -1) == "fail")
 
     # Negative control: the map check must see an algorithm that does not belong.
-    _, dirty_map, _ = build.arm_image(evidence, "servo_min", [MCU / "axis_pid.c"], "-contaminated")
+    _, dirty_map, _ = build.arm_image(evidence, "servo_min", [MCU / "core/pid_min.cpp"], "-contaminated")
     evidence.check("PROFILE-NEGATIVE", "extra algorithm is visible in the map",
-                   "gimbal_mcu_axis_pid" in map_objects(dirty_map))
+                   "core_pid_min" in map_objects(dirty_map))
     try:
         memory_use(build.arm_tool(evidence, "readelf"), elf, {"flash": {"origin": 0, "length": 1}, "ram": {"origin": 0, "length": 1}})
         refused = False

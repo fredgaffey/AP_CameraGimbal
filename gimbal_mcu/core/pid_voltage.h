@@ -1,12 +1,9 @@
-// Calibrated angle and rate in, bounded motor voltage out. The arithmetic is the C11
+// Calibrated angle and rate in, bounded motor voltage out. The arithmetic is the
 // reference PID, but gains are in volts, so torque gains are refused by identity.
 #pragma once
 
+#include "axis_pid.h"
 #include "profile.h"
-
-extern "C" {
-#include "../axis_pid.h"
-}
 
 namespace Gimbal {
 
@@ -14,7 +11,7 @@ class Pid_Voltage {
 public:
     static constexpr Algorithm_Descriptor descriptor{
         "pid_voltage", Algorithm_Id::PID_VOLTAGE, 1, 2, Numeric_Format::FLOAT32, Drive_Kind::VOLTAGE,
-        INPUT_ANGLE | INPUT_RATE, 500, 5000, sizeof(axis_pid), 0};
+        INPUT_ANGLE | INPUT_RATE, 500, 5000, sizeof(Axis_Pid), 0};
 
     void configure(const Axis_Profile &axis, const Axis_Gains &gains);
     void reset();
@@ -24,7 +21,7 @@ public:
               float demand_limit, Axis_Output &output, bool &saturated);
 
 private:
-    axis_pid pid_{};  // its "torque" fields hold volts here
+    Axis_Pid pid_{};  // its "torque" fields hold volts here
 };
 
 static_assert(sizeof(Pid_Voltage) == Pid_Voltage::descriptor.state_bytes, "declared state size");

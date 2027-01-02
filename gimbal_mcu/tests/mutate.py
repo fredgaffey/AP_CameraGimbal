@@ -3,7 +3,7 @@
 python3 -B -m gimbal_mcu.tests.mutate [FILE ...] [--shard I/N] [--per-file N] [--seed S] [--json OUT]
 
 FILE is relative to gimbal_mcu/, by default core/, protocols/,
-hal/actuator_group.cpp and axis_pid.c. The same seed gives the same mutants.
+hal/actuator_group.cpp. The same seed gives the same mutants.
 Each result has one verdict:
   noticed    a test failed
   timeout    a test ran ten times longer than normal, which counts as noticed
@@ -221,8 +221,7 @@ class Program:
 def programs(tree):
     """Every host test, quickest first. Each links the real firmware sources."""
     def core(algorithm, *units):
-        pid = [] if algorithm == "servo" else ["axis_pid.c"]
-        return [*(f"core/{unit}.cpp" for unit in (*CONTROLLER, ALGORITHM[algorithm], *units)), f"boards/{BOARD[algorithm]}/profile.cpp", *pid]
+        return [*(f"core/{unit}.cpp" for unit in (*CONTROLLER, ALGORITHM[algorithm], *units)), f"boards/{BOARD[algorithm]}/profile.cpp"]
     links = [f"protocols/{path.name}" for path in sorted((tree / "gimbal_mcu/protocols").glob("*.cpp"))]
     hal, plant = "hal/actuator_group.cpp", "sim/gimbal_plant.cpp"
     spec = (ROOT / "gimbal_mcu/tests/run_stabiliser.py").read_text()
@@ -268,7 +267,7 @@ class Builder:
 
     def compile(self, program, source, out):
         target = out / (re.sub(r"\W", "_", source + "".join(program.flags)) + ".o")
-        language = ["gcc", "-std=c11"] if source.endswith(".c") else ["g++", "-std=gnu++17", "-fno-exceptions", "-fno-rtti", "-fno-math-errno"]
+        language = ["g++", "-std=gnu++17", "-fno-exceptions", "-fno-rtti", "-fno-math-errno"]
         done = subprocess.run([*language, "-O2", "-w", "-MMD", *program.flags, *(mujoco_build.flags()[:2] if source.startswith("sim/gimbal_plant") else []), "-Iinclude", "-c", f"gimbal_mcu/{source}", "-o", target],
                               cwd=self.tree, capture_output=True, text=True)
         if done.returncode:
@@ -330,6 +329,8 @@ def judge(mutant, suite, builder, limits):
     fresh, changed, traces = {}, False, {}
     try:
         for program in suite:
+            if not program.runs:
+                continue
             stale = builder.affected(program, mutant["file"])
             if not stale:
                 continue
@@ -367,7 +368,7 @@ def copy_tree(target):
     # The closed-loop tests also load the reference PID on its own.
     library = target / "build/gimbal_mcu/axis_pid.so"
     library.parent.mkdir(parents=True)
-    subprocess.run(["gcc", "-std=c11", "-O2", "-fPIC", "-shared", target / "gimbal_mcu/axis_pid.c", "-lm", "-o", library], check=True)
+    subprocess.run(["g++", "-std=gnu++17", "-O2", "-fPIC", "-shared", target / "gimbal_mcu/sim/axis_pid_abi.cpp", "-lm", "-o", library], check=True)
 
 
 def main():
@@ -380,10 +381,11 @@ def main():
     parser.add_argument("--json", type=Path, help="write the results here")
     parser.add_argument("--only", type=Path, help="JSON list of mutant ids to run, e.g. the survivors of an earlier run")
     parser.add_argument("--list", action="store_true", help="print the mutants and stop")
+    parser.add_argument("--quick", type=float, metavar="S", help="leave out tests that take longer than S seconds. Repeat the survivors without this")
     parser.add_argument("--leave-out-failing", action="store_true", help="go on without the tests that fail on the unchanged source, and name them in the results")
     options = parser.parse_args()
     mcu = ROOT / "gimbal_mcu"
-    files = options.files or sorted(str(p.relative_to(mcu)) for d in ("core", "protocols") for p in (mcu / d).iterdir() if p.suffix in (".h", ".cpp")) + ["hal/actuator_group.cpp", "axis_pid.c"]
+    files = options.files or sorted(str(p.relative_to(mcu)) for d in ("core", "protocols") for p in (mcu / d).iterdir() if p.suffix in (".h", ".cpp")) + ["hal/actuator_group.cpp"]
     todo = [m for name in files for m in mutants(name, (mcu / name).read_text(), options.seed, 0 if options.only else options.per_file)]
     if options.only:
         wanted = set(json.loads(options.only.read_text()))
@@ -431,6 +433,9 @@ def main():
         elif broken:
             print("the unchanged source fails, so mutants would prove nothing", file=sys.stderr)
             return 2
+        if options.quick:
+            for program in suite:
+                program.runs = [a for a in program.runs if limits[program.name, a] <= 10 * options.quick + 10]
         # Cheapest programs first, since most mutants fail in the first ones.
         suite.sort(key=lambda p: sum(limits[p.name, a] for a in p.runs))
 

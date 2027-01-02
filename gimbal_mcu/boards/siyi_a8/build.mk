@@ -23,9 +23,8 @@ LINK = -nostartfiles -Wl,--gc-sections -Wl,--fatal-warnings -Wl,--build-id=sha1 
 
 SOURCES = $(wildcard $(SRC)/boards/siyi_a8/*.cpp $(SRC)/drivers/*.cpp)
 SOURCES += $(filter-out %/servo_min.cpp,$(wildcard $(CORE)/core/*.cpp $(CORE)/protocols/*.cpp))
-C_SOURCES = $(if $(HAVE_CORE),$(CORE)/axis_pid.c)
-OBJECTS = $(addprefix $(OUT)/,$(addsuffix .o,$(notdir $(SOURCES) $(C_SOURCES))))
-VPATH = $(sort $(dir $(SOURCES) $(C_SOURCES)))
+OBJECTS = $(addprefix $(OUT)/,$(addsuffix .o,$(notdir $(SOURCES))))
+VPATH = $(sort $(dir $(SOURCES)))
 
 # Rebuild everything when a flag, the compiler or a source directory changes.
 STAMP := $(OUT)/flags
@@ -46,7 +45,7 @@ $(OUT)/app.elf: $(OBJECTS) $(SRC)/boards/siyi_a8/siyi_a8.ld
 	python3 -B gimbal_mcu/tools/a8_package.py stamp $@.link $@
 
 # Everything that runs in every tick must fit in it, so that code is built for speed.
-FAST = $(addprefix $(OUT)/,$(addsuffix .o,$(notdir $(wildcard $(CORE)/core/*.cpp)) control.cpp commutation.cpp main.cpp sensors.cpp motor.cpp clock.cpp axis_pid.c))
+FAST = $(addprefix $(OUT)/,$(addsuffix .o,$(notdir $(wildcard $(CORE)/core/*.cpp)) control.cpp commutation.cpp main.cpp sensors.cpp motor.cpp clock.cpp))
 $(FAST): FLAGS += -O3 -mslow-flash-data
 
 # The guard runs before the FPU is on.
@@ -59,9 +58,5 @@ $(addprefix $(OUT)/,usb.cpp.o main.cpp.o sensors.cpp.o motor.cpp.o clock.cpp.o):
 $(OUT)/%.cpp.o: %.cpp
 	@mkdir -p $(OUT)
 	$(ARM_PREFIX)g++ $(CXXFLAGS) -MMD -c $< -o $@
-
-$(OUT)/%.c.o: %.c
-	@mkdir -p $(OUT)
-	$(ARM_PREFIX)gcc $(FLAGS) -std=gnu11 -MMD -c $< -o $@
 
 -include $(wildcard $(OUT)/*.d)

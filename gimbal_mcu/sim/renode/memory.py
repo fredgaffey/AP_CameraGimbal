@@ -107,8 +107,7 @@ def verify_controller(link_map, symbols, disassembly):
     step = re.search(r"^(\w+) T Gimbal::Controller::step\(", symbols, re.M)
     verify(step, "Gimbal::Controller::step is not linked")
     address = int(step[1], 16)
-    for symbol, name in ((address, "core_controller.o"), (None, "core_pid_min.o"), (None, "core_trajectory.o"), (None, "core_monitor.o"),
-                         (None, "gimbal_mcu_axis_pid.o")):
+    for symbol, name in ((address, "core_controller.o"), (None, "core_pid_min.o"), (None, "core_trajectory.o"), (None, "core_monitor.o")):
         part = re.search(rf"^ \.text\s+(0x\w+)\s+(0x\w+) {re.escape(name)}$", link_map, re.M)
         verify(part and int(part[2], 16), f"{name} contributes no code")
         start, size = int(part[1], 16), int(part[2], 16)

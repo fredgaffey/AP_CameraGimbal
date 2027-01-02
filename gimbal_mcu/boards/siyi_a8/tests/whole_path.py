@@ -48,7 +48,7 @@ def plant_library():
     sources += [p for p in (S.SOURCE / "core").glob("*.cpp") if p.name != "servo_min.cpp"]
     temporary = target.with_suffix(f".{S.os.getpid()}")
     subprocess.run(["g++", "-std=c++17", "-O2", "-shared", "-fPIC", "-ffp-contract=off", "-DGIMBAL_ALGORITHM_PID_VOLTAGE",
-                    "-I", S.SOURCE, "-o", temporary, *mujoco, *sources, "-x", "c", S.SOURCE / "axis_pid.c"], check=True, stderr=subprocess.DEVNULL)
+                    "-I", S.SOURCE, "-o", temporary, *mujoco, *sources], check=True, stderr=subprocess.DEVNULL)
     temporary.replace(target)
 
 

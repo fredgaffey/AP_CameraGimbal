@@ -44,7 +44,7 @@ void test_descriptor()
                                                   : EFFORT_BUILD ? "pid_voltage" : "servo_min") == 0);
     yes("drive type", algorithm.drive == DRIVE);
     equal<int>("inputs", algorithm.inputs, EFFORT_BUILD ? INPUT_ANGLE | INPUT_RATE : INPUT_ANGLE);
-    // Five floats in struct axis_pid, two travel limits for the servo.
+    // Five floats in Axis_Pid, two travel limits for the servo.
     equal("state bytes", algorithm.state_bytes, EFFORT_BUILD ? 20U : 8U);
     yes("labelled synthetic", board.synthetic);
 }

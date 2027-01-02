@@ -51,7 +51,7 @@ REVIEW_OTHERS = {"abi.cpp", "stock_random.py", "stock_signs.py", "timing.py",  #
 STOCK_RANDOM = ("gentle", "fast", "steep", "aided")  # the other kinds meet deliberate differences
 # Declared plant range: joint acceleration per volt, rad/s^2 per V. SYNTHETIC, see sweep_stabiliser.cpp.
 DECLARED = {"pitch": (50, 400), "roll": (20, 200), "yaw": (20, 200)}
-ALLOWED_UNDEFINED = re.compile(r"(round|sin|cos|tan|asin|atan2|fmin|fmax|fabs|copysign|sqrt)f|mem(cpy|set|move)|__aeabi_(mem\w+|uldivmod|ul2f)|_ZNK?6Gimbal.*|axis_pid_\w+|sim_a8_\w+")
+ALLOWED_UNDEFINED = re.compile(r"(round|sin|cos|tan|asin|atan2|fmin|fmax|fabs|copysign|sqrt)f|mem(cpy|set|move)|__aeabi_(mem\w+|uldivmod|ul2f)|_ZNK?6Gimbal.*|sim_a8_\w+")
 
 # name, file, old text, new text, scenario that must differ from stock, test case that must fail
 MUTATIONS = (
@@ -192,8 +192,7 @@ def units(evidence=None):
         gxx = evidence.tool("g++")
         place = out / f"{name}.d"
         place.mkdir()
-        objects = [place / "axis_pid.o"]
-        evidence.run([evidence.tool("gcc"), "-std=c11", *flags, "-c", mcu / "axis_pid.c", "-o", objects[0]])
+        objects = []
         checked = [mcu / "core" / f"{unit}.cpp" for unit in (*CORE, *CHAIN)] + [mcu / "boards/sim_a8_voltage/profile.cpp"]
         others = [*sorted((mcu / "protocols").glob("*.cpp")), mcu / "sim/gimbal_plant.cpp", mcu / "tests/test_pointing.cpp"]
         for source in [*checked, *others]:
@@ -395,8 +394,6 @@ def arm(evidence, can_count):
     out.mkdir()
     gxx = build.arm_tool(evidence, "g++")
     objects = []
-    evidence.run([build.arm_tool(evidence, "gcc"), "-std=c11", *build.ARM_FLAGS, "-c", MCU / "axis_pid.c", "-o", out / "axis_pid.o"])
-    objects.append(out / "axis_pid.o")
     for source in [*(MCU / "core" / f"{unit}.cpp" for unit in (*CORE, *CHAIN)), MCU / "boards/sim_a8_voltage/profile.cpp", MCU / "tests/stabiliser_fixture.cpp"]:
         objects.append(out / f"{source.parent.name}-{source.stem}.o")
         evidence.run([gxx, *build.CXX_FLAGS, *build.WARNINGS, *build.ARM_FLAGS, "-O2", VOLTAGE, "-c", source, "-o", objects[-1]])
