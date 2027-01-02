@@ -449,18 +449,20 @@ bool railed()
             wrong = wrong || !same;
         }
     }
-    {   // Something holds the joint away from neutral. That is no dead encoder.
+    for (bool lost : {false, true}) {
+        // Something holds the joint away from neutral. With a gyro that is no dead encoder. Without one
+        // nobody can tell, and the motors stop.
         Rig r(false, Timing_Rule::FLIGHT);
-        start(r);
-        r.fly(4, order(Mode::ANGLE, ALL_AXES, P | axis_bit(ROLL), 0, 0, 50 * D));
-        r.tamper = [](Rig &x) {
-            x.in.imu.gyro[1] = int16_t(32765 + x.tick % 3);
+        r.plant.joint[YAW] = 50 * D;
+        r.tamper = [lost](Rig &x) {
+            for (auto &word : x.in.imu.gyro) word = int16_t(x.tick % 3);  // nothing turns
+            x.in.imu.gyro[0] = lost && x.t() > 1 ? int16_t(32765 + x.tick % 3) : x.in.imu.gyro[0];
             x.plant.joint[YAW] = 50 * D;
             x.plant.rate[YAW] = 0;
         };
         r.fly(6, order(Mode::KEEP_ALIVE, 0, 0, 0, 0, 0));
-        printf("held: faults %#x, sensor bits %#x\n", r.out.fault_bits, r.pointing.status().sensor_faults);
-        wrong = wrong || !live(r);
+        printf("held, gyro %s: faults %#x, sensor bits %#x\n", lost ? "lost" : "good", r.out.fault_bits, r.pointing.status().sensor_faults);
+        wrong = wrong || live(r) == lost;
     }
     for (Timing_Rule rule : {Timing_Rule::FLIGHT, Timing_Rule::BENCH}) {  // before the motors start
         Rig r(false, rule);
@@ -486,10 +488,81 @@ bool railed()
     return wrong;
 }
 
+// An encoder that stops while the joints are driven by encoders alone. The joint runs to its stop and would be
+// pressed there. Also when the gyro is at its rail, before, at the same moment or after.
+bool encoder_dies()
+{
+    constexpr double NEVER = 1e9;
+    constexpr struct { const char *name; double gyro_s, encoder_s; } kinds[] = {
+        {"good gyro, from the start", NEVER, 0}, {"gyro lost, encoder with it", 8, 8}, {"encoder 0.1 s after the gyro", 8, 8.1},
+        {"encoder 0.3 s after the gyro", 8, 8.3}, {"encoder 0.6 s after the gyro", 8, 8.6}, {"encoder just before the gyro", 8, 7.99},
+    };
+    constexpr double FAR[3] = {20 * D, 60 * D, 100 * D};
+    bool wrong = false;
+    for (const auto &kind : kinds) {
+        double slowest = 0, strongest = 0;
+        int cases = 0, turn = &kind - kinds;
+        for (uint8_t axis = 0; axis < 3; axis++) {
+            for (int side : {-1, 1}) {
+                for (double away : {0.5 * D, 3 * D, FAR[axis]}) {
+                    const int rail = ++turn % 2 ? -1 : 1;
+                    {
+                        if (axis == PITCH && side > 0 && away > 20 * D) {
+                            away = 22 * D;  // its stop is at 25
+                        }
+                        Rig r(false, Timing_Rule::FLIGHT);
+                        const double angle = side * away;
+                        if (kind.gyro_s == NEVER) {
+                            r.plant.joint[axis] = angle;
+                        } else {
+                            start(r);
+                            r.fly(4, order(Mode::ANGLE, ALL_AXES, P | axis_bit(ROLL), axis == ROLL ? angle : 0,
+                                       axis == PITCH ? angle : 0, axis == YAW ? angle : 0));
+                        }
+                        uint16_t kept = 0;
+                        bool dead = false;
+                        r.tamper = [&](Rig &x) {
+                            if (x.t() >= kind.gyro_s) {
+                                x.in.imu.gyro[1] = int16_t(rail * (32765 + int(x.tick % 3)));
+                            }
+                            if (x.t() >= kind.encoder_s) {
+                                kept = dead ? kept : x.in.encoder.count[axis];
+                                dead = true;
+                                x.in.encoder.count[axis] = kept;
+                            }
+                        };
+                        const double from = std::fmax(kind.encoder_s, kind.gyro_s == NEVER ? 0 : kind.gyro_s);
+                        double off = -1, strong = 0;
+                        r.fly(kind.gyro_s == NEVER ? 3 : 4.5, order(Mode::KEEP_ALIVE, 0, 0, 0, 0, 0), [&] {
+                            if (r.t() > from && r.out.state == State::FAULT && off < 0) {
+                                off = r.t() - from;
+                            }
+                            for (int i = 0; i < 3 && r.t() > from; i++) {
+                                strong += i == axis && fabs(r.volts[i]) > 0.99 ? 0.00025 : 0;
+                            }
+                        });
+                        const bool bad = strong > 0.75 || (off < 0 && strong > 0) || (off >= 0 && r.out.enabled_axes);
+                        if (bad) {
+                            printf("  %s, axis %d at %.1f deg, rail %d: off after %.2f s, above 1 V for %.2f s, %.2f V, joint at %.0f deg\n",
+                                   kind.name, axis, angle / D, rail, off, strong, fabs(r.volts[axis]), r.plant.joint[axis] / D);
+                        }
+                        wrong = wrong || bad;
+                        slowest = std::fmax(slowest, off);
+                        strongest = std::fmax(strongest, strong);
+                        cases++;
+                    }
+                }
+            }
+        }
+        printf("%s: %d cases, off after at most %.2f s, above 1 V for at most %.2f s\n", kind.name, cases, slowest, strongest);
+    }
+    return wrong;
+}
+
 struct Case { const char *name; bool (*run)(); };
 constexpr Case cases[] = {
     {"frozen", frozen}, {"mixed", mixed}, {"heat", heat}, {"probe", probe},
-    {"takeover", takeover}, {"one-khz", one_khz}, {"turns", turns}, {"bank", bank}, {"outward", outward}, {"jerk", jerk}, {"waiting", waiting}, {"reported", reported}, {"railed", railed}
+    {"takeover", takeover}, {"one-khz", one_khz}, {"turns", turns}, {"bank", bank}, {"outward", outward}, {"jerk", jerk}, {"waiting", waiting}, {"reported", reported}, {"railed", railed}, {"encoder", encoder_dies}
 };
 } // namespace
 

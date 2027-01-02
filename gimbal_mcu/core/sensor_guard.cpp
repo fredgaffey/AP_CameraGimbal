@@ -165,7 +165,8 @@ uint32_t Sensor_Guard::check_motion(const Motion &m)
     stabilising_ = m.stabilising;
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         Frozen &f = frozen_[i];
-        const bool watched = (m.stabilising || m.centring) && !(m.near_stop_axes & axis_bit(i)) &&
+        // Centring drives away from a stop, so a joint at one must move too.
+        const bool watched = (m.centring || (m.stabilising && !(m.near_stop_axes & axis_bit(i)))) &&
                              !(i == YAW && m.yaw_held);
         // A newly detected mounting changes the attitude without any movement.
         const bool renumbered = fabsf(m.camera_rad[i] - f.last_camera_rad) > 0.1f;
@@ -203,14 +204,21 @@ uint32_t Sensor_Guard::check_motion(const Motion &m)
             }
         } else {
             const float direction = m.q_v[i] * JOINT_PER_VOLT[i];
+            const bool astray = fabsf(m.error_rad[i]) > 0.003f;  // two counts
             if (fabsf(direction) >= 1.0f) {
                 f.driven_ms = f.driven_ms < UINT16_MAX ? static_cast<uint16_t>(f.driven_ms + 1U) : f.driven_ms;
-                f.driven_rad += copysignf(m.joint_rads[i], m.joint_rads[i] * direction) * 0.001f;
+                // A dead encoder lets the joint run away, which takes the gyro to its rail. So a railed rate
+                // counts, except for a joint that rests at its aim.
+                if (astray || !gyro_railed()) {
+                    f.driven_rad += copysignf(m.joint_rads[i], m.joint_rads[i] * direction) * 0.001f;
+                }
             } else {
                 f.driven_ms = 0;
                 f.driven_rad = 0.0f;
             }
-            stuck = f.driven_ms >= CENTRE_STUCK_MS && f.driven_rad > DRIVEN_RAD;
+            // Without a gyro nothing tells a dead encoder from a joint that something holds. Then it is off,
+            // since a dead one would leave the joint pressed on its stop.
+            stuck = f.driven_ms >= CENTRE_STUCK_MS && (f.driven_rad > DRIVEN_RAD || (gyro_lost() && astray));
         }
         if (stuck) {
             faults |= sensor_fault_bit(Sensor_Fault::ENCODER_STUCK);
