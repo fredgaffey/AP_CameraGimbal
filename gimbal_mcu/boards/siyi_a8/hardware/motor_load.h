@@ -9,7 +9,7 @@
 // Stock's fast rule, above 4.5 V for 0.25 s, is in core/stabiliser.cpp and holds in both.
 #pragma once
 
-#include "core/profile.h"
+#include "../../../core/profile.h"
 
 namespace Siyi_A8 {
 
