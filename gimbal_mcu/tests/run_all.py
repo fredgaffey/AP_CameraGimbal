@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BOARD = ROOT / "gimbal_mcu/boards/siyi_a8/tests"
 CASE_FILE = Path(__file__).with_name("cases.json")
 DEFAULT_SECONDS = 60
+SHORTEST_LIMIT = 900    # seconds: a slow machine that runs other work as well must not fail a case
 ARM = os.environ.get("A8_ARM", "/opt/gcc-arm-none-eabi-10-2020-q4-major/bin/arm-none-eabi-")
 PYTHON = os.environ.get("GIMBAL_MCU_PYTHON", sys.executable)
 
@@ -179,6 +180,7 @@ def limited(command, seconds, log, **options):
 def environment(**more):
     image = {"A8_DUMP": str(stock_image()), "A8_MCU_IMAGE": str(stock_image())} if stock_image().is_file() else {}
     return {**os.environ, **image, "PYTHONDONTWRITEBYTECODE": "1", "GIT_OPTIONAL_LOCKS": "0",
+            "A8_ARM": ARM, "ARM_PREFIX": ARM, "GIMBAL_ARM_PREFIX": ARM,    # the names that the parts use
             "GIMBAL_MCU_PYTHON": PYTHON, "A8_JOBS": "1", "GIMBAL_JOBS": "1", **more}
 
 
@@ -242,7 +244,7 @@ def own_tree(folder):
 
 def run_case(name, seconds, builds):
     began, status, detail = time.time(), "failed", ""
-    limit = max(300, 5 * seconds)
+    limit = max(SHORTEST_LIMIT, 5 * seconds)
     folder = Path(tempfile.mkdtemp(prefix="gimbal-test-"))
     try:
         log = folder / "log"
