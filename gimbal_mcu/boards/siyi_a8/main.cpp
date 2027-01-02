@@ -3,6 +3,7 @@
 #include "../../drivers/supervisor.h"
 #include "board.h"
 #include "boot_guard.h"
+#include "image_check.h"
 #include "control.h"
 #include "registers.h"
 #include "retained.h"
@@ -190,6 +191,7 @@ void main_loop()
     motor_init();
     heater_output_init();
     calibration_load(calibration);
+    image_check_init(calibration);  // some milliseconds
     heater.init({calibration.heater_setpoint_degc, 8.0f, 72.0f, -35.0f, 100000, 1000000,
                  5000000, HEATER_OFF});
     uarts_init();
@@ -233,6 +235,7 @@ void main_loop()
                 last_lost = sensors_timeouts();
                 seen.disturbed = true;
             }
+            seen.disturbed = seen.disturbed || !image_check().good;  // a changed image is never healthy
             const Gimbal::Verdict verdict = supervisor.check(seen, now);
             if (verdict.feed) {
                 watchdog_feed();

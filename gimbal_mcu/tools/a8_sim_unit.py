@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import struct
+import zlib
 
 from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R0
 
@@ -44,6 +45,8 @@ def replacement(version="1.0.0", kind="release", motors=True, size=0x1234, sp=0x
     if block:
         up.BLOCK.pack_into(image, 0x300, up.BLOCK_MAGIC, 1, up.KINDS[kind], motors, 0,
                            up.version_word(version), build, APP + 0x300)
+        up.CHECK_BLOCK.pack_into(image, 0x340, up.CHECK_MAGIC, size, 0)
+        struct.pack_into("<I", image, 0x34C, up.image_checksum(bytes(image))[0])
     return bytes(image)
 
 
@@ -156,6 +159,13 @@ class ReplacementModel:
                           build=self.build, faults=0)
             values.update(self.unit.model_changes)
             return reply(up.BUILD_REPLY.pack(1, *values.values()))
+        if command == up.CMD_CHECK and not self.unit.mute_check:
+            at = self._flash.index(up.CHECK_MAGIC, APP - FLASH) + 8
+            size, = struct.unpack_from("<I", self._flash, at)
+            crc, stored = up.image_checksum(self.flash()[APP - FLASH:APP - FLASH + size])
+            pages = [self.flash()[p:p + 0x800] for p in range(0x7D800, 0x7F800, 0x800)]
+            good = sum((page[0] == version) << i for i, (page, version) in enumerate(zip(pages, (8, 7, 5, 9))))
+            return reply(up.CHECK_REPLY.pack(1, crc == stored, 0xF0 | good, size, crc, *map(zlib.crc32, pages)))
         if command == a8_status.COMMAND and not self.unit.mute_status:
             values = [0] * len(a8_status.FIELDS)
             values[0], values[1] = 2, self.build + bytes(4)
@@ -177,7 +187,7 @@ class Unit:
         flash = flash or patch(load_image(), READY, READY_WORD.to_bytes(4, "little"))
         self.uid, self.location, self.product = uid, location, "N32G4FR Port"
         self.present, self.returns, self.model_changes, self.armed = True, None, {}, False
-        self.mute_status = False
+        self.mute_status = self.mute_check = False
         self.hardware_id, self.boots, self.replies = None, 0, []
         self.boot(flash)
 

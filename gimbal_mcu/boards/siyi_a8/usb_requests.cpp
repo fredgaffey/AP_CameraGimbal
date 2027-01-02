@@ -5,6 +5,7 @@
 //         without a reply, and the host repeats it there
 //   0x70  status, read only. Layout in gimbal_mcu/tools/a8_status.py. Stock ignores 0x70
 //   0x71  measurements, read only. 0x72  encoder registers, as read once at the start
+//   0x73  checksums of this image and of the calibration pages, read only. Layout in a8_update.py
 //   0xB0  build and health, for gimbal_mcu/tools/a8_update.py, which defines it
 //   other requests are refused with REFUSED. Bytes that are not a request get no answer
 #include <initializer_list>
@@ -12,6 +13,7 @@
 #include "../../drivers/pc_link.h"
 #include "board.h"
 #include "boot_guard.h"
+#include "image_check.h"
 #include "registers.h"
 #include "retained.h"
 #include "usb.h"
@@ -22,7 +24,7 @@ namespace Siyi_A8 {
 
 namespace {
 
-constexpr uint8_t IDENTIFY = 0x0A, UPDATE = 0x20, STATUS = 0x70, MEASURE = 0x71, ENCODERS = 0x72, BUILD = 0xB0;
+constexpr uint8_t IDENTIFY = 0x0A, UPDATE = 0x20, STATUS = 0x70, MEASURE = 0x71, ENCODERS = 0x72, CHECK = 0x73, BUILD = 0xB0;
 constexpr uint8_t BAD_SIZE = 0xF3;       // as stock
 constexpr uint8_t REFUSED = 0xEE;        // not a request of this firmware
 constexpr uint8_t FLASH_FAILED = 0xE1;   // the ready word could not be cleared
@@ -271,6 +273,22 @@ void answer_build()
     answer(BUILD, out.data, out.used);
 }
 
+void answer_check()
+{
+    const Image_Check &check = image_check();
+    Writer out;
+    out.used = 0;
+    out.put(1, 1);  // layout version
+    out.put(check.good ? 1 : 0, 1);
+    out.put(check.calibration, 2);
+    out.put(check.size, 4);
+    out.put(check.crc, 4);
+    for (uint32_t crc : check.saved_crc) {
+        out.put(crc, 4);
+    }
+    answer(CHECK, out.data, out.used);
+}
+
 void answer_identify()
 {
     const uint32_t loader = reg32(LOADER_VERSION);
@@ -294,6 +312,8 @@ void handle(const Gimbal::Pc_Link_Frame &frame)
         answer_measurements();
     } else if (frame.command == ENCODERS && frame.length == 0) {
         answer_encoder_registers();
+    } else if (frame.command == CHECK && frame.length == 0) {
+        answer_check();
     } else if (frame.command == BUILD && frame.length == 0) {
         answer_build();
     } else if (frame.command == UPDATE && frame.length >= 4) {

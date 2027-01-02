@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 import traceback
+import zlib
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
@@ -47,7 +48,7 @@ VENDOR_MAIN, STOCK_049_MAIN = 0x08028D84, 0x080290DC
 os.environ["A8_MCU_IMAGE_0412"] = str(VENDOR)
 suite.BUILD = suite.ROOT / "build/siyi_a8_usb"
 suite.VARIANTS = {"locked": "", "armed": "-DSIYI_A8_MOTOR_UNLOCK=1 -DSIYI_A8_HEATER=1"}
-IDENTIFY, UPDATE, STATUS, BUILD = 0x0A, 0x20, 0x70, 0xB0
+IDENTIFY, UPDATE, STATUS, CHECK, BUILD = 0x0A, 0x20, 0x70, 0x73, 0xB0
 MEASURE, ENCODERS = a8_status.MEASURE, a8_status.ENCODERS
 OK_SIZE = 0x3EA28
 
@@ -259,7 +260,7 @@ def refuses_everything_else():
     m = connected()
     for command in range(256):
         for payload in (b"", bytes(4), bytes(130)):
-            if command == IDENTIFY or (command in (STATUS, MEASURE, ENCODERS, BUILD) and not payload):
+            if command == IDENTIFY or (command in (STATUS, MEASURE, ENCODERS, CHECK, BUILD) and not payload):
                 continue
             expected = 0xF3 if command == UPDATE and payload else a8_status.REFUSED
             got = replies(ask(m, command, payload, 3))
@@ -1120,6 +1121,70 @@ def no_second_transfer_hazard():
     return f"{cuts} power cuts. Only a finished transfer sets the word again: the host must then restart the unit"
 
 
+def swapped_bytes(what):
+    """Two bytes change places on the way to the loader, which checks only their sum and starts the image.
+    The image finds it out, never becomes healthy, and the tool does not report success."""
+    app, names = suite.files("locked")
+    folder = suite.BUILD / f"swapped_{os.getpid()}"
+    package = a8_package.make(app, str(folder / "package"))
+    install = ("install", package, "--stock", str(VENDOR), "--allow-diagnostic", "--write")
+    # Nothing else reads the copied build ID. The other place is the stored CRC itself
+    place = app.index(up.BLOCK_MAGIC) + 16 if what == "identity" else app.index(up.CHECK_MAGIC) + 12
+    block, at = place // 128, place % 128
+    need(app[place] != app[place + 1] and at < 127, "the change would not show")
+    changed = app[:place] + app[place:place + 2][::-1] + app[place + 2:]
+
+    def swap(data):
+        if data[10:11] == bytes([proto.CMD_DATA]) and int.from_bytes(data[11:13], "little") == block:
+            return proto.data_frame(block, changed[block * 128:block * 128 + 128])
+        return data
+    unit = RealUnit(original.load_image(), uid=UID)
+    bus = RealBus(unit)
+    bus.on_write = swap
+    code, owner = tool(bus, *install)
+    need(unit.mode == "replacement" and unit.flash()[0x3800:0x3800 + len(app)] == changed, "the loader refused it")
+    need(code == up.NOT_CONFIRMED and "SUCCESS" not in owner.text and "checksum" in owner.text, owner.text)
+    unit.cpu.run(6.0)
+    frame = replies(ask(unit.cpu, BUILD))[0][1]
+    build, check = up.BUILD_REPLY.unpack(frame), up.CHECK_REPLY.unpack(replies(ask(unit.cpu, CHECK))[0][1])
+    need(build[3] == up.HEALTH_PENDING and build[6] >> 31 and not check[1], (build, check))
+    bus.on_write = lambda data: data
+    code, owner = tool(bus, "identify")
+    need("NOT WELL" in owner.text and "WRONG" in owner.text, owner.text)
+    code, owner = tool(bus, *install)
+    need(code == up.OK and "The checksum matches the package" in owner.text, owner.text)
+    need(unit.flash()[0x3800:0x3800 + len(app)] == app, "second installation")
+    return f"swapped at {place:#x}, refused and repaired"
+
+
+def damaged_record():
+    """Stock replaces a record with a wrong version by its defaults. The image sees that before stock starts."""
+    app, _ = suite.files("locked")
+    good = original.patch(original.load_image(), APP, app)
+    for address, name in ((0x0807D800, "settings"), (0x0807E000, "motor"), (0x0807E800, "factory IMU"), (0x0807F000, "user IMU")):
+        value = good[address - original.FLASH]
+        unit = RealUnit(original.patch(good, address, bytes([value ^ 1])), uid=UID)
+        before = unit.flash()
+        bus = RealBus(unit)
+        code, owner = tool(bus, "restore", original_path(), "--write")
+        need(code == up.OK and f"the {name} record" in owner.text and "can overwrite a damaged record" in owner.text, owner.text)
+        need("neither was checked" in owner.text and "backup of the calibration" in owner.text, owner.text)
+        changed = [p for p in range(0x7D800, 0x7F800, 0x800) if unit.flash()[p:p + 0x800] != before[p:p + 0x800]]
+        need(changed == [address - original.FLASH], f"{name}: stock changed {[hex(p) for p in changed]}")
+        unit = RealUnit(before, uid=UID)        # the dry run warns and changes nothing
+        before = unit.flash()                   # with the mark of this start
+        code, owner = tool(RealBus(unit), "restore", original_path())
+        need(code == up.OK and f"the {name} record" in owner.text and unit.flash() == before, owner.text)
+    unit = RealUnit(good, uid=UID)
+    code, owner = tool(RealBus(unit), "restore", original_path())
+    need("finds every record valid" in owner.text and "WARNING" not in owner.text, owner.text)
+    return "4 damaged records named before stock overwrote them"
+
+
+def original_path():
+    return os.environ.get("A8_MCU_IMAGE") or str(suite.DUMP)
+
+
 def installer_contract():
     """Identity block, 0x0A, 0xB0 and the flush bytes, as a8_update.py reads them."""
     app, _ = suite.files("locked")
@@ -1138,6 +1203,9 @@ def installer_contract():
         need(len(got) == 1 and len(got[0][1]) == up.BUILD_REPLY.size, got)
         return up.BUILD_REPLY.unpack(got[0][1])
     need(reply() == (1, kind, 0, up.HEALTH_PENDING, word, build, 0), reply())
+    check = up.CHECK_REPLY.unpack(replies(ask(m, CHECK))[0][1])
+    pages = [zlib.crc32(bytes(m.uc.mem_read(original.FLASH + p, 0x800))) for p in range(0x7D800, 0x7F800, 0x800)]
+    need(check == (1, 1, 0xFF, len(app), up.image_checksum(app)[0], *pages), check)
     m.encoders = None
     m.run(2.2)
     need(reply()[6] & ~0x8000 == 0x38, f"dead encoders: {reply()[6]:#x}")
@@ -1164,14 +1232,15 @@ def parser_on_host():
 
 
 PARTS = 4
-SLOW = ("proof-", "healthy-", "unhealthy-", "not-proof", "not-constant", "updater-")     # these start first
+SLOW = ("proof-", "healthy-", "unhealthy-", "not-proof", "not-constant", "updater-", "swapped-", "damaged-")     # these start first
 CASES = {f.__name__.replace("_", "-"): (f,) for f in (
     registers_match_stock, identity_matches_stock, control_requests_match_stock, link_matches_stock,
     refuses_everything_else, status_report, suspend_and_resume, plug_and_unplug, packets, stalls_and_recovery,
     cut_short_requests, floods, never_reads, time_bound, entry_states, entry_when_healthy, entry_while_armed,
     entry_in_failing_units, flash_refuses, proof_cannot_be_written, set_interface, packet_buffers, driver_recovers, full_chain, parser_on_host,
-    no_second_transfer_hazard, installer_contract)}
+    no_second_transfer_hazard, damaged_record, installer_contract)}
 CASES.update({f"reset-at-every-transaction-{i}": (reset_at_every_transaction, i, PARTS) for i in range(PARTS)})
+CASES.update({f"swapped-{w}": (swapped_bytes, w) for w in ("identity", "checksum")})
 CASES.update({f"updater-from-{s}": (updater, s) for s in ("stock", "replacement")})
 CASES.update({f"healthy-needs-a-host-{n}": (healthy_needs_a_host, n) for n in ("no-cable-first-starts", "no-cable-last-starts", "bus-never-answered", "no-request")})
 CASES.update({f"proof-lasts-{n}": (proof_lasts, i) for i, n in enumerate(("without-cable", "with-dead-usb", "short-starts"))})
@@ -1190,6 +1259,7 @@ SEND = "    if (configuration == 0 || !transmit.push(data, length)) {"
 MUTANTS = {
     "wrong-vendor": ("identity-matches-stock", "locked", U, "64, 0x83, 0x04", "64, 0x84, 0x04"),
     "ready-word-kept": ("no-second-transfer-hazard", "locked", "boards/siyi_a8/boot_guard.cpp", "    erase_page(STATE_PAGE);\n    if (word(STATE_PAGE, 0) == READY_WORD) {\n        program(STATE_PAGE, 0, 0);\n    }\n    if (word(STATE_PAGE, 0) != READY_WORD) {", "    if (true) {"),
+    "changed-image-is-healthy": ("swapped-identity", "locked", "boards/siyi_a8/main.cpp", "seen.disturbed = seen.disturbed || !image_check().good;", ""),
     "wrong-build-reply": ("installer-contract", "locked", R, "out.put(_build_id[i], 1);\n    }\n    out.put(unit", "out.put(_build_id[i + 1], 1);\n    }\n    out.put(unit"),
     "wrong-clock": ("registers-match-stock", "locked", U, "CFG_USB_DIV3 = 3U << 22", "CFG_USB_DIV3 = 1U << 22"),
     "no-pull-up": ("registers-match-stock", "locked", U, "PULL_UP_ON = 1U << 28", "PULL_UP_ON = 1U << 25"),

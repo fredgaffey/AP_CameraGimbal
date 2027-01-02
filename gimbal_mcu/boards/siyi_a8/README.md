@@ -187,6 +187,7 @@ frames. `usb.cpp` is the driver, `usb_requests.cpp` the requests.
 | `0x70` status, read only | Build, boot counts, reset cause, health of each link, faults: `gimbal_mcu/tools/a8_status.py` decodes it |
 | `0x71` measurements, read only | Encoders, IMU, supply, currents, PA9 level, tick timing |
 | `0x72` encoder registers, read only | All 32 of each encoder, as read twice at the start. The image cannot write one |
+| `0x73` checksums, read only | CRC-32 of the image and of each calibration page, and which calibration is valid. Read at the start |
 | `0xB0` build and health | What `a8_update.py` needs to confirm an installation |
 | Anything else | `EE 00` |
 
