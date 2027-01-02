@@ -34,6 +34,7 @@ static float pitch_sent, yaw_sent;
 static std::vector<mavlink_message_t> sent;
 static ca_gimbal_mcu_link mcu;
 bool ca_backend_gimbal_inverted(const ca_backend *) { return inverted; }
+bool ca_backend_replacement_gimbal(const ca_backend *) { return mcu.known(); }
 ca_gimbal_mcu_link *ca_backend_gimbal_mcu(ca_backend *) { return &mcu; }
 int ca_backend_set_gimbal_angles(ca_backend *, float pitch, float yaw) { pitch_sent = pitch; yaw_sent = yaw; return 0; }
 int ca_backend_set_gimbal_rates(ca_backend *, float, float) { return 0; }
@@ -125,13 +126,18 @@ static void rates()
     for (const float hz : {0.0f, 4.0f, 10.0f, 16.0f, 25.0f, 39.0f, 41.0f, 50.0f, 100.0f, 400.0f}) {
         const float with = state_rate(hz, true), without = state_rate(hz, false);
         printf("vehicle state at %g Hz: %g with our firmware, %g with stock\n", hz, with, without);
-        assert(with >= hz && with >= 40 && without >= hz && without >= 10);
+        assert(with >= hz && with >= 40 && without == 10);
     }
 }
 
 static void travel()
 {
     float low, high;
+    mcu = {};
+    inverted = true;  // stock firmware: as upstream
+    ca_backend_gimbal_pitch_range(nullptr, &low, &high);
+    assert(fabsf(low + 90 * DEG) < 1e-5f && fabsf(high - 25 * DEG) < 1e-5f);
+    mcu_status();
     inverted = false;
     ca_backend_gimbal_pitch_range(nullptr, &low, &high);
     assert(fabsf(low + 90 * DEG) < 1e-5f && fabsf(high - 25 * DEG) < 1e-5f);
@@ -167,6 +173,7 @@ static void directions()
 {
     static ca_mavlink_server server;
     start(server);
+    mcu_status();
     for (int pitch = -90; pitch <= 25; pitch += 5) {
         for (int yaw = -135; yaw <= 135; yaw += 15) {
             float q[4];
@@ -197,7 +204,7 @@ static void directions()
         for (int yaw = -180; yaw < 180; yaw += 30) {
             float q[4], again[4], r, p, y;
             euler_to_quaternion(20 * DEG, pitch * DEG, yaw * DEG, q);
-            quaternion_to_euler(q, &r, &p, &y);
+            quaternion_to_euler(q, &r, &p, &y, true);
             euler_to_quaternion(r, p, y, again);
             assert(apart(q, again) < 0.2f);
         }

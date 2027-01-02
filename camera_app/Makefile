@@ -1088,6 +1088,17 @@ build/a8/test_gimbal_mcu_link: tests/test_gimbal_mcu_link.cpp src/protocol/manua
 	mkdir -p $(@D)
 	$(HOST_CXX) -g -fsanitize=address,undefined -Wall -Wextra -Werror -std=gnu++17 -Wno-missing-field-initializers -DAPCAM_TARGET=APCAM_TARGET_A8 -I../include -Iinclude -o $@ $< -lm
 
+.PHONY: uart-queue-test
+uart-queue-test: build/a8/test_uart_queue
+	./build/a8/test_uart_queue
+manual-control-test: uart-queue-test
+
+build/a8/test_uart_queue: tests/test_uart_queue.cpp src/backends/siyi/control.cpp src/protocol/manual_control.cpp src/protocol/siyi.cpp src/protocol/private_uart.cpp \
+		$(wildcard include/camera_app/*.h) ../include/apcam/gimbal_mcu_link.h build/binlog_version.h
+	mkdir -p $(@D)
+	$(HOST_CXX) -g -fsanitize=address,undefined -Wall -Wextra -Werror -std=gnu++17 -Wno-missing-field-initializers -DAPCAM_TARGET=APCAM_TARGET_A8 -Ibuild -I../include -Iinclude -o $@ $< \
+		src/protocol/siyi.cpp src/protocol/private_uart.cpp -lm
+
 .PHONY: mavlink-components-test
 mavlink-components-test: host
 	$(PYTHON) tests/test_mavlink_components.py ./$(HOST_TARGET) ../sitl/gimbal_sim.py
@@ -1125,6 +1136,13 @@ build/tests/test_z1_overlay_race: tests/test_z1_overlay_race.cpp src/backends/z1
 test: gimbal-mavlink-test
 gimbal-mavlink-test: build/a8/test_gimbal_mavlink
 	./build/a8/test_gimbal_mavlink
+
+# Stock gimbal firmware must see no difference from upstream's camera application.
+.PHONY: stock-commands-test
+test: stock-commands-test
+stock-commands-test: $(MAVLINK_DEPS) build/binlog_version.h
+	HOST_CXX="$(HOST_CXX)" $(PYTHON) tests/test_stock_commands.py $(if $(UPSTREAM),--upstream $(UPSTREAM)) -- \
+		-I$(abspath build) -I$(OPTICALFLOW_ROOT)/include $(MAVLINK_CPPFLAGS) $(APP_CXXFLAGS)
 
 build/a8/test_gimbal_mavlink: tests/test_gimbal_mavlink.cpp src/protocol/mavlink_server.cpp src/protocol/survey_server.inc ../gimbal_mcu/protocols/mavlink_fields.h \
 		src/protocol/targeting.cpp src/protocol/mavlink.cpp include/camera_app/gimbal_mcu_link.h include/camera_app/backend.h $(MAVLINK_DEPS)

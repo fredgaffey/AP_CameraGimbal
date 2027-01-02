@@ -1,11 +1,13 @@
 // Parameter queue, retries, freshness and web lease rules against a small MCU model.
 #include "../src/protocol/manual_control.cpp"
 #include <assert.h>
+#include <initializer_list>
 #include <stdio.h>
 
 static ca_gimbal_mcu_link link_state;
 static unsigned rate_commands, neutral_commands;
 ca_gimbal_mcu_link *ca_backend_gimbal_mcu(ca_backend *) { return &link_state; }
+bool ca_backend_replacement_gimbal(const ca_backend *) { return link_state.known(); }
 int ca_backend_send_gimbal_mcu(void *, uint8_t, const uint8_t *, size_t) { return 0; }
 bool ca_mavlink_server_survey_owns_gimbal(const ca_mavlink_server *) { return false; }
 void ca_mavlink_server_suspend_gimbal(ca_mavlink_server *) {}
@@ -198,6 +200,37 @@ static void test_parameters()
     assert(link.status().state == APCAM_GMCU_ACTIVE);
 }
 
+// A browser repeats a save that it got no answer to. That must never undo a newer one.
+static void test_retries()
+{
+    for (const unsigned lost : {1, 2, 3}) {  // the first read, the write's answer, or the read after it
+        ca_gimbal_mcu_link link;
+        mcu m; m.link = &link;
+        status(m);
+        assert(link.submit(write_request(1, 30), {}, m.now) == 0);
+        for (unsigned answers = 0; !m.replies; m.now += 10) {
+            status(m);
+            link.update(m.now, true, mcu_send, &m, done, &m);
+            if (m.pending_length && ++answers < lost) link.receive(m.pending_command, m.pending, m.pending_length, m.now);
+            m.pending_length = 0;
+        }
+        assert(m.reply.result == -ETIMEDOUT && m.writes == (lost > 1));
+        // Alone, a repeat ends what was begun, and writes at most once more.
+        if (lost == 2) {
+            assert(exchange(m, write_request(1, 30)) == 0 && m.stored == 30);
+            assert(exchange(m, write_request(2, 10)) == 0 && m.stored == 10);
+            assert(exchange(m, write_request(1, 30)) == 0 && m.stored == 10);
+            continue;
+        }
+        assert(exchange(m, write_request(2, 10)) == 0 && m.stored == 10);
+        const unsigned writes = m.writes;
+        // The MCU had confirmed the third one, so its answer is repeated.
+        assert(exchange(m, write_request(1, 30)) == (lost == 3 ? 0 : -EEXIST));
+        assert(m.stored == 10 && m.writes == writes);
+        assert(exchange(m, write_request(3, 30)) == 0 && m.stored == 30);  // a new request may
+    }
+}
+
 // One answer for each 64, with the MCU's boot_id. Nothing to an MCU that never sends it.
 static void test_health()
 {
@@ -214,7 +247,7 @@ static void test_health()
     status(m);
     link.update(m.now, true, send, &out, nullptr, nullptr);
     assert(!out.count && !link.health().uncalibrated);
-    uint8_t p[APCAM_GMCU_HEALTH_SIZE] = {APCAM_GMCU_LAYOUT, 1, 2, 3, 0, 5, APCAM_GMCU_HORIZON_DEGRADED, 9, 8, 7, 6};
+    uint8_t p[APCAM_GMCU_HEALTH_SIZE] = {APCAM_GMCU_LAYOUT, 1, 2, 3, 0, 5, APCAM_GMCU_HORIZON_DEGRADED, 9};
     link.receive(APCAM_GMCU_HEALTH, p, sizeof(p) - 1, m.now);
     p[0] = 2;
     link.receive(APCAM_GMCU_HEALTH, p, sizeof(p), m.now);
@@ -225,15 +258,28 @@ static void test_health()
     link.update(m.now, true, send, &out, nullptr, nullptr);
     link.update(m.now, true, send, &out, nullptr, nullptr);
     assert(out.count == 1 && out.command == APCAM_GMCU_HEALTH && out.length == APCAM_GMCU_HEALTH_ANSWER_SIZE);
-    assert(!memcmp(out.payload, p + 7, 4) && link.health().boot_id == 0x06070809);
+    assert(!memcmp(out.payload, p + 7, 4) && link.health().boot_id == 9);
+    // After a restart of the MCU, not before the status of the same start: a disarm would be refused.
+    p[7] = 10;
+    link.receive(APCAM_GMCU_HEALTH, p, sizeof(p), m.now);
+    link.update(m.now, true, send, &out, nullptr, nullptr);
+    status(m);
+    link.update(m.now, true, send, &out, nullptr, nullptr);
+    assert(out.count == 1);
+    m.boot = 10;
+    status(m);
+    link.update(m.now + APCAM_GMCU_FRESH_MS + 1, true, send, &out, nullptr, nullptr);
+    assert(out.count == 1);  // too old
+    link.update(m.now, true, send, &out, nullptr, nullptr);
+    assert(out.count == 2 && out.payload[0] == 10);
     assert(link.health().link_health[APCAM_GMCU_LINK_ADC] == APCAM_GMCU_HEALTH_FAILED && link.health().uncalibrated == 5);
-    // For the gimbal's heartbeat: only while it is known and fresh.
-    assert(link.critical(m.now) && !link.critical(m.now + 60000));
+    // For the gimbal's heartbeat. It does not seem to recover by going silent.
+    assert(link.critical(m.now) && link.critical(m.now + 60000) && !ca_gimbal_mcu_link().critical(m.now));
     p[6] = 0;
     link.receive(APCAM_GMCU_HEALTH, p, sizeof(p), m.now);
     assert(!link.critical(m.now));
     status(m, APCAM_GMCU_FAULT);
-    assert(link.critical(m.now));
+    assert(link.critical(m.now) && link.critical(m.now + APCAM_GMCU_FRESH_MS + 1));
     // Motors off until the power is cycled: no web motion, and its own reason.
     status(m, APCAM_GMCU_READY);
     p[6] = APCAM_GMCU_MOTORS_LATCHED;
@@ -343,6 +389,7 @@ static void test_lease()
 int main()
 {
     test_parameters();
+    test_retries();
     test_flags();
     test_health();
     test_lease();

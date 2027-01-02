@@ -26,6 +26,7 @@
 #include "camera_app/siyi.h"
 #if APCAM_HAVE_GIMBAL_MCU
 #include "camera_app/gimbal_mcu_link.h"
+#include "camera_app/uart_queue.h"
 #endif
 
 #include <arpa/inet.h>
@@ -89,6 +90,7 @@ struct ca_backend {
     const bool *manual_control, *manual_command;
 #if APCAM_HAVE_GIMBAL_MCU
     ca_gimbal_mcu_link gimbal_mcu;
+    ca_uart_queue uart_queue;
 #endif
     int uart_fd;
     bool datagram_transport;
@@ -168,7 +170,7 @@ static uint64_t monotonic_ms(void)
     return (uint64_t)now.tv_sec * 1000U + (uint64_t)now.tv_nsec / 1000000U;
 }
 
-static int write_all(int fd, const uint8_t *data, size_t length, size_t *completed=nullptr)
+[[maybe_unused]] static int write_all(int fd, const uint8_t *data, size_t length, size_t *completed=nullptr)
 {
     if (completed) *completed=0;
 #ifdef CAMERA_APP_ZT30_DEV
@@ -258,6 +260,15 @@ static int flush_pending(ca_backend *backend)
 }
 #endif
 
+static int write_uart(struct ca_backend *backend, const uint8_t *frame, size_t length)
+{
+#if APCAM_HAVE_GIMBAL_MCU
+    return backend->uart_queue.send(backend->uart_fd, frame, length, ca_backend_replacement_gimbal(backend));
+#else
+    return write_all(backend->uart_fd, frame, length);
+#endif
+}
+
 static int send_link(struct ca_backend *backend, uint8_t flags, uint8_t sub,
                      const uint8_t *payload, size_t payload_length, bool log_packet = true,
                      uint8_t vehicle_opcode = 0)
@@ -306,7 +317,7 @@ static int send_link(struct ca_backend *backend, uint8_t flags, uint8_t sub,
 #else
     const int result = backend->datagram_transport
                ? write_datagram(backend->uart_fd, frame, length)
-               : write_all(backend->uart_fd, frame, length);
+               : write_uart(backend, frame, length);
 #endif
     if (!result) vehicle_packet_sent(backend, vehicle_opcode, log_packet);
     if (log_packet || result < 0)
@@ -1011,7 +1022,7 @@ int ca_backend_handle_private(ca_backend *backend, const ca_private_frame *reque
     backend->angle_target.valid = false;
     const int result = backend->datagram_transport
         ? write_datagram(backend->uart_fd, frame, length)
-        : write_all(backend->uart_fd, frame, length);
+        : write_uart(backend, frame, length);
     ca_binlog_packet(true, CA_PACKET_SIYI_MCU,
         backend->datagram_transport ? CA_PACKET_MCU_UDP : CA_PACKET_MCU_UART,
         0, 0, frame, length, result < 0 ? -errno : 0);
@@ -1394,6 +1405,11 @@ int ca_backend_handle_siyi(struct ca_backend *backend,
 
 void ca_backend_periodic(struct ca_backend *backend)
 {
+#if APCAM_HAVE_GIMBAL_MCU
+    // A failure is reported by the next frame, as before.
+    if (backend && !backend->datagram_transport)
+        (void)backend->uart_queue.flush(backend->uart_fd, ca_backend_replacement_gimbal(backend));
+#endif
     uint64_t now;
 #ifdef CAMERA_APP_ZT30_DEV
     if (!backend) return;
@@ -1461,6 +1477,11 @@ void ca_backend_periodic(struct ca_backend *backend)
 bool ca_backend_gimbal_inverted(const struct ca_backend *backend)
 {
     return backend->mounting_direction == 2U;
+}
+
+bool ca_backend_replacement_gimbal(const struct ca_backend *backend)
+{
+    return backend->gimbal_mcu.known();
 }
 
 ca_gimbal_mcu_link *ca_backend_gimbal_mcu(struct ca_backend *backend)
@@ -1551,13 +1572,9 @@ int ca_backend_set_gimbal_angles(struct ca_backend *backend, float pitch_rad,
     if (backend->rate_stop_ms && dev_rates(backend,0,0)<0) return -1;
 #endif
     float angles[3] = {0, pitch_rad * (180.0f / PI_F), yaw_rad * (180.0f / PI_F)};
-    float pitch_min, pitch_max;
-    ca_backend_gimbal_pitch_range(backend, &pitch_min, &pitch_max);
-#if APCAM_HAVE_GIMBAL_MCU
     // Replacement firmware applies its own travel, and tells the pilot of a target beyond it.
-    if (backend->gimbal_mcu.fresh(monotonic_ms())) pitch_min = -(pitch_max = PI_F / 2);
-#endif
-    angles[1] = fminf(pitch_max, fmaxf(pitch_min, pitch_rad)) * (180.0f / PI_F);
+    if (ca_backend_replacement_gimbal(backend)) angles[1] = fminf(90.0f, fmaxf(-90.0f, angles[1]));
+    else angles[1] = fminf(APCAM_GIMBAL_PITCH_MAX, fmaxf(APCAM_GIMBAL_PITCH_MIN, angles[1]));
     angles[2] = fminf(APCAM_GIMBAL_YAW_MAX, fmaxf(APCAM_GIMBAL_YAW_MIN, angles[2]));
     float target_pitch = angles[1], target_yaw = angles[2];
     apcam_transform(&apcam_angle_command[backend->mounting_direction == 2U], angles, angles, false);
@@ -1684,6 +1701,15 @@ void ca_backend_close(struct ca_backend *backend)
         bool stopped=false;
         for (unsigned i=0;i<3 && !stopped;i++) stopped=dev_rates(backend,0,0)==0;
         if (!stopped) ca_log("ZT30 gimbal stop failed on shutdown: %s",strerror(errno));
+    }
+#endif
+#if APCAM_HAVE_GIMBAL_MCU
+    // The last stop may still wait. Nothing else is timed any more.
+    const uint64_t closing_ms = monotonic_ms();
+    while (!backend->datagram_transport && !backend->uart_queue.empty() && monotonic_ms() - closing_ms < 300U) {
+        if (backend->uart_queue.flush(backend->uart_fd, false) < 0) break;
+        struct pollfd item = {.fd = backend->uart_fd, .events = POLLOUT};
+        (void)poll(&item, 1, 20);
     }
 #endif
     if (backend->uart_fd >= 0) close(backend->uart_fd);

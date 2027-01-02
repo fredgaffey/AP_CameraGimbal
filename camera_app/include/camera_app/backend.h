@@ -109,15 +109,21 @@ ca_gimbal_mcu_link *ca_backend_gimbal_mcu(struct ca_backend *backend);
 int ca_backend_send_gimbal_mcu(void *backend, uint8_t command, const uint8_t *payload, size_t length);
 bool ca_backend_gimbal_inverted(const struct ca_backend *backend);
 #endif
-/* Pitch travel in radians, up positive. It turns over with the gimbal: one that hangs upside down
- * looks up to 90 degrees and down to 25. */
+/* True once replacement firmware has reported itself. Until then, and with stock firmware for ever, every
+ * command is the same as in upstream's camera application (tests/test_stock_commands.py). */
+bool ca_backend_replacement_gimbal(const struct ca_backend *backend);
+#if !APCAM_HAVE_GIMBAL_MCU
+inline bool ca_backend_replacement_gimbal(const struct ca_backend *) { return false; }
+#endif
+/* Pitch travel in radians, up positive. With replacement firmware it turns over with the gimbal: one that
+ * hangs upside down looks up to 90 degrees and down to 25. */
 static inline void ca_backend_gimbal_pitch_range(const struct ca_backend *backend, float *minimum, float *maximum)
 {
     const float radians = 0.017453292519943295f;
     *minimum = APCAM_GIMBAL_PITCH_MIN * radians;
     *maximum = APCAM_GIMBAL_PITCH_MAX * radians;
 #if APCAM_HAVE_GIMBAL_MCU
-    if (ca_backend_gimbal_inverted(backend)) {
+    if (ca_backend_replacement_gimbal(backend) && ca_backend_gimbal_inverted(backend)) {
         const float highest = -*minimum;
         *minimum = -*maximum;
         *maximum = highest;
