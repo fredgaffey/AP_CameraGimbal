@@ -214,8 +214,7 @@ def stops():
 def each_current():
     """Every one of the nine inputs is reported, and none stops the test."""
     m, rotor = ready()
-    channels = [k for k in m.adc if k != (2, 13)]
-    found = []
+    channels = [(1, 6), (1, 7), (1, 8), (1, 9), (1, 1), (2, 1), (2, 2), (1, 3), (2, 4)]  # adc.cpp
     send(m, NUDGE["yaw"])
 
     def one(key):
@@ -227,7 +226,7 @@ def each_current():
             # the rest values were learned with this input at its first value
             need(report["reasons"] in (0, 1), report)
             changed = [i for i, peak in enumerate(report["current_peak"]) if peak > 100]
-            need(len(changed) <= 1, report)  # none for a channel that is no current input
+            need(len(changed) == 1, report)
             os.write(write, bytes(changed))
         return run
     for _ in range(10):
