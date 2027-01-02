@@ -337,6 +337,18 @@ static void test_no_replay()
     CHECK(lost.motion(command) && command.motion == Motion::CENTER);
     CHECK(lost.still());
 
+    // Before READY the controller refuses motion, so the answer must not say that it was taken.
+    for (uint8_t state = 0; state <= APCAM_GMCU_UPDATE_PENDING; state++) {
+        Rig early;
+        silence(early);
+        early.status.state = state;
+        early.link.update(early.now_us, early.status);
+        early.external(manual_center);
+        const Bytes &reply = early.drain(false);
+        const bool listens = state == APCAM_GMCU_READY || state == APCAM_GMCU_ACTIVE;
+        CHECK(reply.size == 11 && reply.data[7] == 0x08 && reply.data[8] == (listens ? 1 : 0));
+    }
+
     // Motors latched off: every request is refused, and the attitude status says motor error.
     Rig off;
     off.status.motors_latched = true;
