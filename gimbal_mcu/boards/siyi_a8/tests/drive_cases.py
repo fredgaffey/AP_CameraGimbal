@@ -124,11 +124,10 @@ def fixed_limits():
         need(m.run(0.3) is None and m.motors() != "driven", "goes on without supply readings")
         refused(m, 1.0, 16)
     blank = b"\xff" * 8192
-    S.each_forked(ready(blank), [("no calibration", no_calibration)])
-    for page in (1, 2):  # joints, IMU
+    for page in S.trials.share((0, 1, 2)):  # all, joints, IMU
         records = bytearray(S.whole_path.records())
         records[2048 * page:2048 * (page + 1)] = b"\xff" * 2048
-        S.each_forked(ready(bytes(records)), [(f"page {page} missing", one_page_missing)])
+        S.each_forked(ready(bytes(records) if page else blank), [(f"page {page} missing", one_page_missing if page else no_calibration)])
     return S.each_forked(ready(S.whole_path.records()), [
         ("levels", calibrated), ("time", time_limit), ("IMU frozen", fault(frozen)), ("gyro at its rail", fault(rail)),
         ("encoders gone", fault(no_encoders)), ("no supply readings", adc)])
@@ -303,8 +302,8 @@ def acceleration_setting():
 def dead_encoder():
     """A count of 0 or 4095 from power-up on is a dead line, also where the joint could be there. It must not
     arm. The same joint with any other count does. A line that dies later stops the motors."""
-    for neutral, dead in ((40, 0), (4055, 4095)):
-        for count in (dead, neutral):
+    for neutral, dead, count in S.trials.share(((40, 0, 0), (40, 0, 40), (4055, 4095, 4095), (4055, 4095, 4055), (None, None, None))):
+        if neutral:
             m, flight = still((3500, neutral, 2900))
             m.encoders[1] = count
             flight.until(lambda: m.next_tick is not None, 1.5, "start")
@@ -323,11 +322,12 @@ def dead_encoder():
                 need(status["uncalibrated"] == 1, f"roll not named: {status}")
             else:
                 need(driven[-1], f"{count}: state {state(m)}, faults {S.whole_path.faults(m):#x}")
-    m, flight = still()
-    S.whole_path.start(m, flight)
-    m.encoders[1] = 0
-    m.run(0.05, until=lambda x: x.motors() != "driven")
-    need(m.motors() != "driven", "drives on with a line that died")
+        else:
+            m, flight = still()
+            S.whole_path.start(m, flight)
+            m.encoders[1] = 0
+            m.run(0.05, until=lambda x: x.motors() != "driven")
+            need(m.motors() != "driven", "drives on with a line that died")
 
 
 CASES = {"fixed-limits": fixed_limits, "encoder-jumps": encoder_jumps, "load-kept": load_kept,

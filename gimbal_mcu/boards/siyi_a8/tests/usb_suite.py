@@ -802,8 +802,8 @@ def starts_until_loader(m, limit, seconds=0.02):
 
 def healthy_needs_a_host(label):
     """USB dead from the start, or a host that never gets a reply: every start counts, long or short.
-    The two cases without a cable are one chain of eight long starts."""
-    earlier = 4 if label == "no-cable-last-starts" else 0
+    The four cases without a cable are one chain of eight long starts."""
+    earlier = int(label[-1]) if label.startswith("no-cable") else 0
     m = board(marks=[suite.identity("locked")] + [COLD] * earlier)
     m.boot(power_loss=True)
     m.run(0.7)
@@ -813,21 +813,24 @@ def healthy_needs_a_host(label):
         m.host.enumerate()
         m.host.send(b"AT\r")
     need(m.run(6.4) is None and m.marks() == [suite.identity("locked")] + [COLD] * (earlier + 1), m.marks())
-    if label == "no-cable-first-starts":
-        for start in range(2, 5):
-            need(m.boot(power_loss=True) == "application" and m.run(6.4) is None, f"start {start}")
-        need(m.marks() == [suite.identity("locked")] + [COLD] * 4, m.marks())
+    if label.startswith("no-cable") and earlier < 6:
+        need(m.boot(power_loss=True) == "application" and m.run(6.4) is None, f"start {earlier + 2}")
+        need(m.marks() == [suite.identity("locked")] + [COLD] * (earlier + 2), m.marks())
     else:
         starts_until_loader(m, suite.UNPROVEN_LIMIT - earlier, 6.4 if earlier else 0.02)
     suite.clean(m)
 
 
-def proof_lasts(part):
-    """After one reply the unit works without a cable, even when USB dies later."""
-    m = board(marks=[suite.identity("locked"), COLD, HEALTHY] if part else [])
-    m.boot(power_loss=True)
-    m.run(0.7)
-    if part == 0:
+def proof_lasts(part, earlier=0):
+    """After one reply the unit works without a cable, even when USB dies later. Five long starts in a row are
+    two cases: the second begins with the marks that the first must leave."""
+    marks = [suite.identity("locked"), COLD, HEALTHY]
+    left = marks + [COLD] * (part == 1) + [COLD, HEALTHY] * 3
+    m = board(marks=left if earlier else marks if part else [])
+    if not earlier:
+        m.boot(power_loss=True)
+        m.run(0.7)
+    if part == 0 and not earlier:
         proven(m)
         need("usb_proof_recorded" in alive(m)["health"] and len(m.marks()) == 3, "not as the other parts begin")
     if part == 2:
@@ -835,12 +838,13 @@ def proof_lasts(part):
         m.boot(power_loss=True)
         m.run(0.02)
         return starts_until_loader(m, suite.UNFINISHED_LIMIT)
-    for start in range(5):
+    for start in range(earlier, 5 if earlier else 3):
         need(m.boot(power_loss=True) == "application", f"start {start}")
         if part == 1:
             m.usb._write = None
             m.uc.hook_add(UC_HOOK_MEM_WRITE, lambda *_: setattr(m.usb, "ctrl", 3), begin=CTRL, end=CTRL)
         need(m.run(6.4) is None and m.marks()[-1] == HEALTHY, f"not healthy without a cable at start {start}")
+    need(earlier or m.marks() == left, f"not as the last starts begin: {m.marks()}")
 
 
 def proof_of_another_build(which):
@@ -1121,9 +1125,10 @@ def no_second_transfer_hazard():
     return f"{cuts} power cuts. Only a finished transfer sets the word again: the host must then restart the unit"
 
 
-def swapped_bytes(what):
+def swapped_bytes(what, repair=False):
     """Two bytes change places on the way to the loader, which checks only their sum and starts the image.
-    The image finds it out, never becomes healthy, and the tool does not report success."""
+    The image finds it out, never becomes healthy, and the tool does not report success.
+    repair: the next installation, from the flash that the first one must leave."""
     app, names = suite.files("locked")
     folder = suite.BUILD / f"swapped_{os.getpid()}"
     package = a8_package.make(app, str(folder / "package"))
@@ -1138,6 +1143,16 @@ def swapped_bytes(what):
         if data[10:11] == bytes([proto.CMD_DATA]) and int.from_bytes(data[11:13], "little") == block:
             return proto.data_frame(block, changed[block * 128:block * 128 + 128])
         return data
+    if repair:
+        unit = RealUnit(original.patch(original.load_image(), APP, changed), uid=UID)
+        bus = RealBus(unit)
+        unit.cpu.run(6.0)
+        code, owner = tool(bus, "identify")
+        need("NOT WELL" in owner.text and "WRONG" in owner.text, owner.text)
+        code, owner = tool(bus, *install)
+        need(code == up.OK and "The checksum matches the package" in owner.text, owner.text)
+        need(unit.flash()[0x3800:0x3800 + len(app)] == app, "second installation")
+        return f"swapped at {place:#x}, repaired"
     unit = RealUnit(original.load_image(), uid=UID)
     bus = RealBus(unit)
     bus.on_write = swap
@@ -1148,13 +1163,7 @@ def swapped_bytes(what):
     frame = replies(ask(unit.cpu, BUILD))[0][1]
     build, check = up.BUILD_REPLY.unpack(frame), up.CHECK_REPLY.unpack(replies(ask(unit.cpu, CHECK))[0][1])
     need(build[3] == up.HEALTH_PENDING and build[6] >> 31 and not check[1], (build, check))
-    bus.on_write = lambda data: data
-    code, owner = tool(bus, "identify")
-    need("NOT WELL" in owner.text and "WRONG" in owner.text, owner.text)
-    code, owner = tool(bus, *install)
-    need(code == up.OK and "The checksum matches the package" in owner.text, owner.text)
-    need(unit.flash()[0x3800:0x3800 + len(app)] == app, "second installation")
-    return f"swapped at {place:#x}, refused and repaired"
+    return f"swapped at {place:#x}, refused"
 
 
 def damaged_record():
@@ -1241,9 +1250,11 @@ CASES = {f.__name__.replace("_", "-"): (f,) for f in (
     no_second_transfer_hazard, damaged_record, installer_contract)}
 CASES.update({f"reset-at-every-transaction-{i}": (reset_at_every_transaction, i, PARTS) for i in range(PARTS)})
 CASES.update({f"swapped-{w}": (swapped_bytes, w) for w in ("identity", "checksum")})
+CASES.update({f"swapped-{w}-repair": (swapped_bytes, w, True) for w in ("identity", "checksum")})
 CASES.update({f"updater-from-{s}": (updater, s) for s in ("stock", "replacement")})
-CASES.update({f"healthy-needs-a-host-{n}": (healthy_needs_a_host, n) for n in ("no-cable-first-starts", "no-cable-last-starts", "bus-never-answered", "no-request")})
+CASES.update({f"healthy-needs-a-host-{n}": (healthy_needs_a_host, n) for n in ("no-cable-after-0", "no-cable-after-2", "no-cable-after-4", "no-cable-after-6", "bus-never-answered", "no-request")})
 CASES.update({f"proof-lasts-{n}": (proof_lasts, i) for i, n in enumerate(("without-cable", "with-dead-usb", "short-starts"))})
+CASES.update({f"proof-lasts-{n}-last-starts": (proof_lasts, i, 3) for i, n in enumerate(("without-cable", "with-dead-usb"))})
 CASES.update({f"proof-of-another-build-{i}": (proof_of_another_build, i) for i in range(3)})
 CASES.update({f"proof-and-power-cuts-{m}-{s}": (proof_and_power_cuts, m, s)
               for m, n in (("before", 1), ("torn", 5), ("after", 1)) for s in range(n)})

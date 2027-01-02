@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build and run the protocol tests. Independent parts run in parallel, and every part
-# must pass. A missing prerequisite reports BLOCKED and exits with 3, never as a pass.
+# must pass. Arguments: only these parts. FUZZ_SEEDS: which random sequences. A missing prerequisite reports BLOCKED and exits with 3, never as a pass.
 set -u -o pipefail
 cd "$(dirname "$0")/../.."
 build=${BUILD:-build/gimbal_mcu/protocols}
@@ -63,7 +63,7 @@ linux_pair() {
 fuzz() {
     host fuzz_protocols gimbal_mcu/tests/fuzz_protocols.cpp || return 1
     local seed result=0 jobs=()
-    for seed in 1 2 3 4; do
+    for seed in ${FUZZ_SEEDS:-1 2 3 4}; do
         "$build/fuzz_protocols" $seed "$rounds" & jobs+=($!)
     done
     for seed in "${jobs[@]}"; do wait "$seed" || result=1; done
@@ -71,7 +71,8 @@ fuzz() {
 }
 
 status=0
-parts=(behaviour embedded adapter linux_pair fuzz)
+parts=("$@")
+[ $# -gt 0 ] || parts=(behaviour embedded adapter linux_pair fuzz)
 pids=()
 for part in "${parts[@]}"; do
     $part >"$build/$part.log" 2>&1 & pids+=($!)
