@@ -20,7 +20,14 @@ GIMBAL_KEEP_LOOP void copy_record(Record &to, const Record &from)
     static_assert(__is_trivially_copyable(Record) && sizeof(Record) % 4 == 0 && alignof(Record) >= 4, "whole words");
     auto *out = reinterpret_cast<unsigned char *>(&to);
     const auto *in = reinterpret_cast<const unsigned char *>(&from);
-    for (uint32_t i = 0; i < sizeof(Record); i += 4) {
+    uint32_t i = 0;
+    for (; i + 16 <= sizeof(Record); i += 16) {
+        __builtin_memcpy(out + i, in + i, 4);
+        __builtin_memcpy(out + i + 4, in + i + 4, 4);
+        __builtin_memcpy(out + i + 8, in + i + 8, 4);
+        __builtin_memcpy(out + i + 12, in + i + 12, 4);
+    }
+    for (; i < sizeof(Record); i += 4) {
         __builtin_memcpy(out + i, in + i, 4);
     }
 }
@@ -32,7 +39,14 @@ GIMBAL_KEEP_LOOP void clear_record(Record &to)
     static_assert(__is_trivially_copyable(Record) && sizeof(Record) % 4 == 0 && alignof(Record) >= 4, "whole words");
     auto *out = reinterpret_cast<unsigned char *>(&to);
     constexpr uint32_t ZERO = 0;
-    for (uint32_t i = 0; i < sizeof(Record); i += 4) {
+    uint32_t i = 0;
+    for (; i + 16 <= sizeof(Record); i += 16) {
+        __builtin_memcpy(out + i, &ZERO, 4);
+        __builtin_memcpy(out + i + 4, &ZERO, 4);
+        __builtin_memcpy(out + i + 8, &ZERO, 4);
+        __builtin_memcpy(out + i + 12, &ZERO, 4);
+    }
+    for (; i < sizeof(Record); i += 4) {
         __builtin_memcpy(out + i, &ZERO, 4);
     }
 }

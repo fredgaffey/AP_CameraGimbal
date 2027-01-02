@@ -56,7 +56,7 @@ ALLOWED_UNDEFINED = re.compile(r"(round|sin|cos|tan|asin|atan2|fmin|fmax|fabs|co
 # name, file, old text, new text, scenario that must differ from stock, test case that must fail
 MUTATIONS = (
     ("flipped sign", "stabiliser.cpp", "q_v_[i] = allowed * (i == ROLL ? u : -u);", "q_v_[i] = allowed * u;", "tilts", "modes"),
-    ("swapped axes", "kinematics.cpp", "joint_rads[PITCH] = camera_rads.x + trig.sin_roll * yaw_rads;\n    joint_rads[ROLL]",
+    ("swapped axes", "kinematics.h", "joint_rads[PITCH] = camera_rads.x + trig.sin_roll * yaw_rads;\n    joint_rads[ROLL]",
      "joint_rads[ROLL] = camera_rads.x + trig.sin_roll * yaw_rads;\n    joint_rads[PITCH]", "tilts", "modes"),
     ("wrong gain", "stabiliser.cpp", "{2.0f, 0.1f, 2.8f, 4.5f, 5.0f}", "{2.2f, 0.1f, 2.8f, 4.5f, 5.0f}", "push", None),
     ("wrong derivative gain", "stabiliser.cpp", "{2.0f, 0.1f, 2.8f, 4.5f, 5.0f}", "{2.0f, 0.1f, 2.5f, 4.5f, 5.0f}", "push", None),

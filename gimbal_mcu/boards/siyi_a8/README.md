@@ -80,8 +80,7 @@ Stock also reads, controls and drives at 4 kHz. Neither firmware has a 10 kHz mo
   its next step. Nothing received later overtakes it.
 * **Timing budget.** In the worst case, when every fetch waits for flash, control may take 138 us and all
   interrupts of one 250 us tick together 203. `path-timing` fails if the estimate grows past either. It
-  counts instructions, so measure it on the part. It does now, with 140
-  and 208. If control does miss a tick,
+  counts instructions, so measure it on the part. Now they take 121 and 188. If control does miss a tick,
   the overrun is counted, and a core that stays too slow turns the motors off.
 * **An IMU that was reset** loses its scales and filters as well as its power. Each round reads the whole setup
   before the sample. After two wrong reads all of it is written again, and samples count 50 ms after that, as at a

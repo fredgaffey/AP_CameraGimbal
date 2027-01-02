@@ -5,6 +5,7 @@
 #include "boot_guard.h"
 #include "board_profile.h"
 #include "retained.h"
+#include "core/record.h"
 #include "rules.h"
 
 namespace Siyi_A8 {
@@ -61,7 +62,8 @@ private:
 
 Pointing_Input read_input(uint64_t now_us, const Sensor_Frame &frame)
 {
-    Pointing_Input in{};
+    Pointing_Input in;
+    clear_record(in);
     in.time_us = now_us;
     const bool fresh = age_us(now_us, frame.time_us) < 2 * clock_state.tick_us;
     for (uint8_t i = 0; i < 3; i++) {
@@ -252,7 +254,7 @@ void integration_tick(uint64_t now_us, const Sensor_Frame &frame)
     in_flight = in_flight || pass;
     publish_demand(tick);
     if (in_flight && output.command_result != Command_Result::NONE) {
-        answer = output;
+        copy_record(answer, output);
         answered = true;
     }
     if (light) {

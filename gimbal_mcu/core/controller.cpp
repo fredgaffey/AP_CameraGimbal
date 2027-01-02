@@ -475,10 +475,6 @@ void Controller::step(uint64_t now_us, const Sample &input, const Command *reque
     // The caller may share these records with an interrupt or reuse them.
     Sample sample;
     copy_record(sample, input);
-    Command command;  // used only after a request has filled it
-    if (request) {
-        command = *request;
-    }
 
     count_up(counters_.ticks);
     const uint64_t previous_us = last_us_;
@@ -526,6 +522,8 @@ void Controller::step(uint64_t now_us, const Sample &input, const Command *reque
     }
 
     if (request) {
+        Command command;
+        copy_record(command, *request);
         output.command_result = check_command(now_us, command);
         if (output.command_result == Command_Result::ACCEPTED) {
             accept(command);

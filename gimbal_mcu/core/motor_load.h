@@ -32,7 +32,7 @@ public:
     {
         recentre_ = false;
         for (uint8_t i = 0; i < AXIS_COUNT && rules_; i++) {
-            const float size = voltage_v[i] < 0.0f ? -voltage_v[i] : voltage_v[i];
+            const float size = __builtin_fabsf(voltage_v[i]);
             uint32_t &hot_us = state_.hot_us[i], &strong_us = state_.strong_us[i];
             const uint32_t before_us = hot_us;
             hot_us = run(hot_us, size > rules_->hot_v, elapsed_us, limits_->off_us);

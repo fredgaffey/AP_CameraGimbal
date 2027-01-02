@@ -307,10 +307,11 @@ void Stabiliser::step(const Stabiliser_Input &input, Stabiliser_Output &output)
     output.mount = mount_;
     output.attitude_status = estimator_.status();
     // Where stock assumes the stops, and 10 degrees for stops that differ and a camera that sank into them.
-    constexpr float STOP_LOW[AXIS_COUNT] = {-290.0f, -1490.0f, -1890.0f}, STOP_HIGH[AXIS_COUNT] = {290.0f, 495.0f, 1890.0f};
     constexpr float BEYOND = 114.0f;
+    static constexpr float LOWEST[AXIS_COUNT] = {-290.0f - BEYOND, -1490.0f - BEYOND, -1890.0f - BEYOND};
+    static constexpr float HIGHEST[AXIS_COUNT] = {290.0f + BEYOND, 495.0f + BEYOND, 1890.0f + BEYOND};
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
-        if (guard_.lifeless(i) || joint_counts_[i] < STOP_LOW[i] - BEYOND || joint_counts_[i] > STOP_HIGH[i] + BEYOND) {
+        if (guard_.lifeless(i) || joint_counts_[i] < LOWEST[i] || joint_counts_[i] > HIGHEST[i]) {
             output.implausible_axes |= axis_bit(i);
         }
     }
@@ -779,7 +780,8 @@ void Stabiliser::rate_loops(const Camera_Trig &trig, uint8_t held_axes)
         // Nor does any loop drive a joint on that is already this fast.
         constexpr float FULL_RADS = 5.3f, NONE_RADS = 6.0f;
         const bool along = u * joint_rads_[i] > 0.0f && !config_.stock_heading;
-        const float allowed = along ? within((NONE_RADS - fabsf(joint_rads_[i])) / (NONE_RADS - FULL_RADS), 0.0f, 1.0f) : 1.0f;
+        const float speed = fabsf(joint_rads_[i]);
+        const float allowed = along && speed > FULL_RADS ? greater((NONE_RADS - speed) / (NONE_RADS - FULL_RADS), 0.0f) : 1.0f;
         q_v_[i] = allowed * (i == ROLL ? u : -u);
         if (held_axes & axis_bit(i)) {
             rate_[i].bound_integral(HELD_INTEGRAL_V);  // or the axis is thrown when it is let go
