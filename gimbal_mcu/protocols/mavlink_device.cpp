@@ -65,7 +65,7 @@ bool attitude_from_euler(const uint8_t *payload, float q[4])
 {
     float c[3], s[3];
     for (uint8_t i = 0; i < 3; i++) {
-        const float angle = get_float(payload + 4 + 4 * i);
+        const float angle = get_float(payload + Mavlink_Field::Attitude::ROLL + 4 * i);
         if (!(fabsf(angle) < 7.0f)) {
             return false;
         }
@@ -81,7 +81,8 @@ bool attitude_from_euler(const uint8_t *payload, float q[4])
 
 bool decode_set_attitude(const uint8_t payload[SET_ATTITUDE_SIZE], Motion_Command &command)
 {
-    const uint16_t flags = get_u16(payload + 28);
+    namespace Field = Mavlink_Field::Gimbal_Device_Set_Attitude;
+    const uint16_t flags = get_u16(payload + Field::FLAGS);
     command.axes = ALL_AXES_MASK;
     command.earth_axes = 0;
     if (flags & (FLAG_RETRACT | FLAG_NEUTRAL)) {
@@ -104,7 +105,7 @@ bool decode_set_attitude(const uint8_t payload[SET_ATTITUDE_SIZE], Motion_Comman
     float q[4];
     uint8_t ignored = 0;
     for (uint8_t i = 0; i < 4; i++) {
-        q[i] = get_float(payload + 4 * i);
+        q[i] = get_float(payload + Field::Q + 4 * i);
         if (isnan(q[i])) {
             ignored++;
         }
@@ -112,7 +113,7 @@ bool decode_set_attitude(const uint8_t payload[SET_ATTITUDE_SIZE], Motion_Comman
     uint8_t rate_axes = 0;
     bool moving = false;
     for (uint8_t i = 0; i < AXES; i++) {
-        const float rate = get_float(payload + 16 + 4 * i);
+        const float rate = get_float(payload + Field::ANGULAR_VELOCITY_X + 4 * i);
         if (isinf(rate)) {
             return false;
         }
@@ -138,43 +139,47 @@ bool decode_set_attitude(const uint8_t payload[SET_ATTITUDE_SIZE], Motion_Comman
 
 void encode_heartbeat(uint8_t out[HEARTBEAT_SIZE], const Status &status)
 {
+    namespace Field = Mavlink_Field::Heartbeat;
     memset(out, 0, HEARTBEAT_SIZE);
-    put_u32(out, status.fault_bits);
-    out[4] = 26;                // MAV_TYPE_GIMBAL
-    out[5] = 8;                 // MAV_AUTOPILOT_INVALID
-    out[7] = status.faulted || status.horizon_degraded ? 5 : 4;  // MAV_STATE_CRITICAL or ACTIVE
-    out[8] = 3;
+    put_u32(out + Field::CUSTOM_MODE, status.fault_bits);
+    out[Field::TYPE] = 26;                // MAV_TYPE_GIMBAL
+    out[Field::AUTOPILOT] = 8;                 // MAV_AUTOPILOT_INVALID
+    out[Field::SYSTEM_STATUS] = status.faulted || status.horizon_degraded ? 5 : 4;  // MAV_STATE_CRITICAL or ACTIVE
+    out[Field::MAVLINK_VERSION] = 3;
 }
 
 void encode_ack(uint8_t out[COMMAND_ACK_SIZE], uint16_t command, Mav_Result result, uint8_t system,
                 uint8_t component)
 {
+    namespace Field = Mavlink_Field::Command_Ack;
     memset(out, 0, COMMAND_ACK_SIZE);
-    put_u16(out, command);
-    out[2] = static_cast<uint8_t>(result);
-    out[8] = system;
-    out[9] = component;
+    put_u16(out + Field::COMMAND, command);
+    out[Field::RESULT] = static_cast<uint8_t>(result);
+    out[Field::TARGET_SYSTEM] = system;
+    out[Field::TARGET_COMPONENT] = component;
 }
 
 void encode_information(uint8_t out[DEVICE_INFORMATION_SIZE], const Config &config, uint32_t time_ms)
 {
+    namespace Field = Mavlink_Field::Gimbal_Device_Information;
     memset(out, 0, DEVICE_INFORMATION_SIZE);
-    put_u32(out, static_cast<uint32_t>(config.uid));
-    put_u32(out + 4, static_cast<uint32_t>(config.uid >> 32));
-    put_u32(out + 8, time_ms);
-    put_u32(out + 12, config.firmware_version);
-    put_u32(out + 16, config.hardware_version);
+    put_u32(out + Field::UID, static_cast<uint32_t>(config.uid));
+    put_u32(out + Field::UID + 4, static_cast<uint32_t>(config.uid >> 32));
+    put_u32(out + Field::TIME_BOOT_MS, time_ms);
+    put_u32(out + Field::FIRMWARE_VERSION, config.firmware_version);
+    put_u32(out + Field::HARDWARE_VERSION, config.hardware_version);
     for (uint8_t i = 0; i < AXES; i++) {
-        put_float(out + 20 + 8 * i, config.angle_min_rad[i]);
-        put_float(out + 24 + 8 * i, config.angle_max_rad[i]);
+        put_float(out + Field::ROLL_MIN + 8 * i, config.angle_min_rad[i]);
+        put_float(out + Field::ROLL_MAX + 8 * i, config.angle_max_rad[i]);
     }
-    put_u16(out + 44, config.stabilised ? STABILISED_CAPABILITIES : config.capability_flags);
-    put_text(out + 48, config.vendor_name, 32);
-    put_text(out + 80, config.model_name, 32);
+    put_u16(out + Field::CAP_FLAGS, config.stabilised ? STABILISED_CAPABILITIES : config.capability_flags);
+    put_text(out + Field::VENDOR_NAME, config.vendor_name, 32);
+    put_text(out + Field::MODEL_NAME, config.model_name, 32);
 }
 
 void encode_attitude_status(uint8_t out[ATTITUDE_STATUS_SIZE], const Status &status, uint32_t time_ms)
 {
+    namespace Field = Mavlink_Field::Gimbal_Device_Attitude_Status;
     memset(out, 0, ATTITUDE_STATUS_SIZE);
     const float cr = cosf(status.angle_rad[ROLL_AXIS] / 2);
     const float sr = sinf(status.angle_rad[ROLL_AXIS] / 2);
@@ -182,21 +187,21 @@ void encode_attitude_status(uint8_t out[ATTITUDE_STATUS_SIZE], const Status &sta
     const float sp = sinf(status.angle_rad[PITCH_AXIS] / 2);
     const float cy = cosf(status.angle_rad[YAW_AXIS] / 2);
     const float sy = sinf(status.angle_rad[YAW_AXIS] / 2);
-    put_u32(out, time_ms);
-    put_float(out + 4, cy * cr * cp - sy * sr * sp);  // yaw, roll, pitch: the joints' order
-    put_float(out + 8, cy * sr * cp - sy * cr * sp);
-    put_float(out + 12, cy * cr * sp + sy * sr * cp);
-    put_float(out + 16, sy * cr * cp + cy * sr * sp);
+    put_u32(out + Field::TIME_BOOT_MS, time_ms);
+    put_float(out + Field::Q, cy * cr * cp - sy * sr * sp);  // yaw, roll, pitch: the joints' order
+    put_float(out + Field::Q + 4, cy * sr * cp - sy * cr * sp);
+    put_float(out + Field::Q + 8, cy * cr * sp + sy * sr * cp);
+    put_float(out + Field::Q + 12, sy * cr * cp + cy * sr * sp);
     for (uint8_t i = 0; i < AXES; i++) {
-        put_float(out + 20 + 4 * i, status.rate_rads[i]);
+        put_float(out + Field::ANGULAR_VELOCITY_X + 4 * i, status.rate_rads[i]);
     }
     constexpr uint32_t MOTOR_ERROR = 32;  // requests have no answer of their own, so a refusal shows here
-    put_u32(out + 32, status.mavlink_failure_flags | (status.motors_latched ? MOTOR_ERROR : 0));
+    put_u32(out + Field::FAILURE_FLAGS, status.mavlink_failure_flags | (status.motors_latched ? MOTOR_ERROR : 0));
     const bool level = (status.earth_axes & (1U << PITCH_AXIS)) != 0;
-    put_u16(out + 36, static_cast<uint16_t>(FLAG_YAW_IN_VEHICLE_FRAME | (level ? FLAG_ROLL_LOCK | FLAG_PITCH_LOCK : 0) |
+    put_u16(out + Field::FLAGS, static_cast<uint16_t>(FLAG_YAW_IN_VEHICLE_FRAME | (level ? FLAG_ROLL_LOCK | FLAG_PITCH_LOCK : 0) |
                                             (level && status.motion_mode == 0 ? FLAG_YAW_LOCK : 0)));
-    put_float(out + 40, NAN);  // yaw relative to north is unknown
-    put_float(out + 44, NAN);
+    put_float(out + Field::DELTA_YAW, NAN);  // yaw relative to north is unknown
+    put_float(out + Field::DELTA_YAW_VELOCITY, NAN);
 }
 
 }  // namespace Protocol

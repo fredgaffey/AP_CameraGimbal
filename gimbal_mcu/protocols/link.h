@@ -100,6 +100,7 @@ private:
     void send_mavlink(Priority priority, uint32_t id, const uint8_t *payload, size_t size,
                       uint64_t now_us);
     void send_attitude_status(Priority priority, uint64_t now_us);
+    void send_information(uint64_t now_us);
 
     Config config_;
     Settings_Port *settings_;

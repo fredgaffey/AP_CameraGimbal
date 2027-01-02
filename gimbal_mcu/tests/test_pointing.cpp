@@ -14,6 +14,7 @@
 
 #include "../boards/sim_a8_voltage/profile.h"
 #include "../core/pointing.h"
+#include "../protocols/a8_units.h"
 #include "../protocols/adapter.h"
 #include "../protocols/link.h"
 #include "../protocols/mavlink_device.h"
@@ -152,12 +153,13 @@ struct Flight {
     // AP_Mount_MAVLink::send_target_angles and send_target_rates.
     void mavlink_target(const float q[4], const float rates[3], bool earth_frame, uint16_t extra = 0)
     {
-        uint8_t payload[32]{};
-        for (int i = 0; i < 4; i++) P::put_float(payload + 4 * i, q[i]);
-        for (int i = 0; i < 3; i++) P::put_float(payload + 16 + 4 * i, rates[i]);
-        P::put_u16(payload + 28, static_cast<uint16_t>((earth_frame ? 4 | 8 | 16 : 0) | extra));
-        payload[30] = 1;
-        payload[31] = 154;
+        namespace Field = P::Mavlink_Field::Gimbal_Device_Set_Attitude;
+        uint8_t payload[Field::SIZE]{};
+        for (int i = 0; i < 4; i++) P::put_float(payload + Field::Q + 4 * i, q[i]);
+        for (int i = 0; i < 3; i++) P::put_float(payload + Field::ANGULAR_VELOCITY_X + 4 * i, rates[i]);
+        P::put_u16(payload + Field::FLAGS, static_cast<uint16_t>((earth_frame ? 4 | 8 | 16 : 0) | extra));
+        payload[Field::TARGET_SYSTEM] = 1;
+        payload[Field::TARGET_COMPONENT] = 154;
         mavlink(284, payload, sizeof(payload));
     }
     void mavlink_angles(double roll, double pitch, double yaw, bool earth_frame, uint16_t extra = 0)
@@ -189,13 +191,19 @@ struct Flight {
     // AP_Mount_Siyi::send_target_angles: a proportional loop around the reported pose.
     void siyi_angles(double pitch, double yaw, bool earth_frame)
     {
-        const Pointing_Status &s = pointing.status();
+        uint8_t wire[12]{};
+        if (!P::sdk_pose(status, wire)) return siyi_rotate(0, 0, false);  // as without a recent reply
+        double now_pitch = P::get_i16(wire + 2) * 0.1 * DEG, now_yaw = -P::get_i16(wire) * 0.1 * DEG;
+        if (inverted) {  // GimbalMountingDirection::UPSIDE_DOWN
+            now_pitch = -std::remainder(now_pitch + M_PI, 2 * M_PI);
+            now_yaw = -now_yaw;
+        }
         double yaw_bf = earth_frame ? std::remainder(yaw - vehicle_rpy()[2], 2 * M_PI) : yaw;
         if (fabs(yaw_bf) > 135 * DEG) {
             yaw_bf = std::clamp(yaw_bf, -135 * DEG, 135 * DEG);
             earth_frame = false;
         }
-        siyi_rotate(100 * 1.5 * (pitch - s.angle_rad[PITCH]) / (90 * DEG), 100 * 1.5 * (yaw_bf - s.angle_rad[YAW]) / (90 * DEG), earth_frame);
+        siyi_rotate(100 * 1.5 * (pitch - now_pitch) / (90 * DEG), 100 * 1.5 * (yaw_bf - now_yaw) / (90 * DEG), earth_frame);
     }
     void angles(double pitch, double yaw, bool earth_frame)
     {
@@ -210,11 +218,12 @@ struct Flight {
             for (int i = 0; i < 3; i++) P::put_float(payload + 4 + 4 * i, static_cast<float>(rpy[i]));
             siyi(0x22, payload, sizeof(payload));
         } else {  // AUTOPILOT_STATE_FOR_GIMBAL_DEVICE
-            uint8_t payload[53]{};
+            namespace Field = P::Mavlink_Field::Autopilot_State_For_Gimbal_Device;
+            uint8_t payload[Field::SIZE]{};
             const Attitude a = plant.vehicle(now_us, inverted);
-            for (int i = 0; i < 4; i++) P::put_float(payload + 8 + 4 * i, a.quaternion_wxyz[i]);
-            payload[51] = 1;
-            payload[52] = 154;
+            for (int i = 0; i < 4; i++) P::put_float(payload + Field::Q + 4 * i, a.quaternion_wxyz[i]);
+            payload[Field::TARGET_SYSTEM] = 1;
+            payload[Field::TARGET_COMPONENT] = 154;
             mavlink(286, payload, sizeof(payload));
         }
     }

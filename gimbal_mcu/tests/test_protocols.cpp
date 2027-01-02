@@ -706,6 +706,23 @@ static void test_device_messages()
     }
 }
 
+// The vehicle's attitude as pymavlink packs it, for this gimbal, for everyone or for others.
+static void test_vehicle_state()
+{
+    for (const V::State &state : V::states) {
+        Rig rig(Mounting::UPRIGHT, fixed_identity());
+        rig.external(state.data, state.size);
+        const Vehicle_Attitude &got = rig.link.attitude();
+        if (got.valid != state.ours) {
+            printf("  %s: %s\n", state.name, got.valid ? "taken" : "ignored");
+            CHECK(!"attitude for the wrong gimbal");
+        }
+        for (int i = 0; got.valid && i < 4; i++) {
+            CHECK(close_to(got.quaternion_wxyz[i], V::state_q[i], 1e-6));
+        }
+    }
+}
+
 static unsigned count_messages(const Bytes &out, unsigned id)
 {
     unsigned found = 0;
@@ -996,6 +1013,7 @@ int main()
         {"keep alive", test_keep_alive},         {"stale pose", test_stale_pose},
         {"delegation", test_delegation},         {"camera mavlink", test_camera_mavlink},
         {"set attitude", test_set_attitude},     {"device messages", test_device_messages},
+        {"vehicle state", test_vehicle_state},
         {"telemetry", test_telemetry},           {"queues", test_queues}, {"sequence", test_sequence},
         {"no loader entry", test_no_loader_entry},
     };

@@ -700,7 +700,8 @@ void Link::mavlink_frame(const Frame &frame)
 
     if (view.message_id == Mavlink_Id::HEARTBEAT && config_.system_id == 0 && view.component == 1) {
         uint8_t payload[HEARTBEAT_SIZE];
-        const bool autopilot = expand_payload(view, payload, sizeof(payload)) && payload[4] != 6 && payload[5] != 8;
+        const bool autopilot = expand_payload(view, payload, sizeof(payload)) && payload[Mavlink_Field::Heartbeat::TYPE] != 6 &&
+                               payload[Mavlink_Field::Heartbeat::AUTOPILOT] != 8;
         if (autopilot && view.system) {
             autopilot_heartbeat(view.system, now_us);
         }
@@ -708,19 +709,20 @@ void Link::mavlink_frame(const Frame &frame)
 
     bool for_gimbal_only = false;
     if (view.message_id == Mavlink_Id::GIMBAL_DEVICE_SET_ATTITUDE) {
+        namespace Set = Mavlink_Field::Gimbal_Device_Set_Attitude;
         for_gimbal_only = true;
         uint8_t payload[SET_ATTITUDE_SIZE];
         Motion_Command command = make_command(Motion::ANGLE, Link_Source::VEHICLE, now_us);
         const bool whole = expand_payload(view, payload, sizeof(payload));
         if (whole) {
-            directly_addressed(view, payload[30], payload[31], now_us);
+            directly_addressed(view, payload[Set::TARGET_SYSTEM], payload[Set::TARGET_COMPONENT], now_us);
         }
         if (!whole) {
             count(counters_.malformed);
         } else if (view.system != vehicle_id_ || view.component != AUTOPILOT_COMPONENT) {
             count(counters_.misaddressed);  // only the vehicle's own gimbal manager may steer
-        } else if (system_id_ == 0 || (payload[30] && payload[30] != system_id_) ||
-                   (payload[31] && payload[31] != config_.component_id)) {
+        } else if (system_id_ == 0 || (payload[Set::TARGET_SYSTEM] && payload[Set::TARGET_SYSTEM] != system_id_) ||
+                   (payload[Set::TARGET_COMPONENT] && payload[Set::TARGET_COMPONENT] != config_.component_id)) {
             count(counters_.misaddressed);
         } else if (!decode_set_attitude(payload, command)) {
             count(counters_.malformed);
@@ -734,14 +736,15 @@ void Link::mavlink_frame(const Frame &frame)
     } else if (view.message_id == Mavlink_Id::ATTITUDE || view.message_id == Mavlink_Id::AUTOPILOT_STATE_FOR_GIMBAL_DEVICE) {
         mavlink_attitude(view, now_us);
     } else if (view.message_id == Mavlink_Id::COMMAND_LONG || view.message_id == Mavlink_Id::COMMAND_INT) {
-        uint8_t payload[35];
-        const size_t size = view.message_id == Mavlink_Id::COMMAND_LONG ? 33 : 35;
+        namespace Command = Mavlink_Field::Command_Int;  // the address is at the same place in both
+        uint8_t payload[Command::SIZE];
+        const size_t size = view.message_id == Mavlink_Id::COMMAND_LONG ? Mavlink_Field::Command_Long::SIZE : Command::SIZE;
         const bool whole = expand_payload(view, payload, size);
         if (whole) {
-            directly_addressed(view, payload[30], payload[31], now_us);
+            directly_addressed(view, payload[Command::TARGET_SYSTEM], payload[Command::TARGET_COMPONENT], now_us);
         }
-        for_gimbal_only = whole && system_id_ && payload[30] == system_id_ &&
-                          payload[31] == config_.component_id;
+        for_gimbal_only = whole && system_id_ && payload[Command::TARGET_SYSTEM] == system_id_ &&
+                          payload[Command::TARGET_COMPONENT] == config_.component_id;
         mavlink_command(view, now_us);
     }
     if (!for_gimbal_only) {
@@ -823,11 +826,14 @@ void Link::mavlink_attitude(const Mavlink_View &view, uint64_t now_us)
         }
         return;
     }
-    // Byte 51 and 52 address the gimbal, zero meaning everyone.
-    if (expand_payload(view, payload, sizeof(payload)) && (!payload[51] || payload[51] == system_id_) &&
-        (!payload[52] || payload[52] == config_.component_id)) {
+    namespace Field = Mavlink_Field::Autopilot_State_For_Gimbal_Device;
+    if (!expand_payload(view, payload, sizeof(payload))) {
+        return;
+    }
+    const uint8_t system = payload[Field::TARGET_SYSTEM], component = payload[Field::TARGET_COMPONENT];
+    if ((!system || system == system_id_) && (!component || component == config_.component_id)) {  // 0 is everyone
         for (uint8_t i = 0; i < 4; i++) {
-            q[i] = get_float(payload + 8 + 4 * i);
+            q[i] = get_float(payload + Field::Q + 4 * i);
         }
         vehicle_attitude(Attitude_Source::DEDICATED, q, now_us);
     }
@@ -862,14 +868,17 @@ void Link::add_horizon(Motion_Command &command) const
 void Link::mavlink_command(const Mavlink_View &view, uint64_t now_us)
 {
     const bool is_long = view.message_id == Mavlink_Id::COMMAND_LONG;
-    uint8_t payload[35];
-    if (!expand_payload(view, payload, is_long ? 33 : 35)) {
+    namespace Field = Mavlink_Field::Command_Long;  // COMMAND_INT has these fields at the same places
+    static_assert(Field::COMMAND == Mavlink_Field::Command_Int::COMMAND && Field::TARGET_SYSTEM == Mavlink_Field::Command_Int::TARGET_SYSTEM &&
+                      Field::TARGET_COMPONENT == Mavlink_Field::Command_Int::TARGET_COMPONENT, "one decoder for both");
+    uint8_t payload[Mavlink_Field::Command_Int::SIZE];
+    if (!expand_payload(view, payload, is_long ? Field::SIZE : sizeof(payload))) {
         count(counters_.malformed);
         return;
     }
-    const uint16_t command = get_u16(payload + 28);
-    const uint8_t system = payload[30];
-    const uint8_t component = payload[31];
+    const uint16_t command = get_u16(payload + Field::COMMAND);
+    const uint8_t system = payload[Field::TARGET_SYSTEM];
+    const uint8_t component = payload[Field::TARGET_COMPONENT];
     if (system_id_ == 0 || (system && system != system_id_) || (component && component != config_.component_id)) {
         return;  // for somebody else, and already on its way to the camera
     }
@@ -892,13 +901,10 @@ void Link::mavlink_command(const Mavlink_View &view, uint64_t now_us)
 
 Mav_Result Link::run_command(uint16_t command, const uint8_t *payload, uint64_t now_us)
 {
-    const float message = get_float(payload);
+    const float message = get_float(payload + Mavlink_Field::Command_Long::PARAM1);
     if (command == MAV_CMD_REQUEST_MESSAGE) {
         if (message == static_cast<float>(Mavlink_Id::GIMBAL_DEVICE_INFORMATION)) {
-            uint8_t information[DEVICE_INFORMATION_SIZE];
-            encode_information(information, config_, static_cast<uint32_t>(now_us / 1000));
-            send_mavlink(Priority::REPLY, Mavlink_Id::GIMBAL_DEVICE_INFORMATION, information,
-                         sizeof(information), now_us);
+            send_information(now_us);
             return Mav_Result::ACCEPTED;
         }
         if (message == static_cast<float>(Mavlink_Id::GIMBAL_DEVICE_ATTITUDE_STATUS)) {
@@ -911,7 +917,7 @@ Mav_Result Link::run_command(uint16_t command, const uint8_t *payload, uint64_t 
         return Mav_Result::UNSUPPORTED;
     }
     if (command == MAV_CMD_SET_MESSAGE_INTERVAL) {
-        const float interval_us = get_float(payload + 4);
+        const float interval_us = get_float(payload + Mavlink_Field::Command_Long::PARAM2);
         if (message != static_cast<float>(Mavlink_Id::GIMBAL_DEVICE_ATTITUDE_STATUS)) {
             return Mav_Result::UNSUPPORTED;
         }
@@ -938,6 +944,13 @@ void Link::send_mavlink(Priority priority, uint32_t id, const uint8_t *payload, 
     if (external_tx_.push(priority, packet, built, now_us)) {
         mavlink_sequence_++;
     }
+}
+
+void Link::send_information(uint64_t now_us)
+{
+    uint8_t information[DEVICE_INFORMATION_SIZE];
+    encode_information(information, config_, static_cast<uint32_t>(now_us / 1000));
+    send_mavlink(Priority::REPLY, Mavlink_Id::GIMBAL_DEVICE_INFORMATION, information, sizeof(information), now_us);
 }
 
 void Link::send_attitude_status(Priority priority, uint64_t now_us)
