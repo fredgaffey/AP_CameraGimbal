@@ -44,7 +44,7 @@ REVIEW_PROGRAMS = {program.split()[0] for program in REVIEW}
 REVIEW_OTHERS = {"abi.cpp", "stock_random.py", "stock_signs.py", "timing.py",  # run below
                  "build.sh", "rig.h", "own_plant.h",                          # used by the programs
                  "arm.sh",                                                    # builds an image for timing.py by hand
-                 "mutate.py", "survivors.jsonl", "RESULTS.md"}                # mutation tool and its results
+                 "RESULTS.md"}
 STOCK_RANDOM = ("gentle", "fast", "steep", "aided")  # the other kinds meet deliberate differences
 # Declared plant range: joint acceleration per volt, rad/s^2 per V. SYNTHETIC, see sweep_stabiliser.cpp.
 DECLARED = {"pitch": (50, 400), "roll": (20, 200), "yaw": (20, 200)}
