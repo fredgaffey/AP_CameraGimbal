@@ -16,7 +16,7 @@ Gaps that matter most:
 - `monitor.cpp:63-77`: opposed-motor detection.
 
 No defect was found beyond those in the review report. Their reproducers are in this folder: `defects.cpp`, `reversed.cpp` and `longrun.cpp`.
-`python3 gimbal_mcu/review/mutate.py SHARD SHARDS` repeats the mutation run.
+That tool is gone. `python3 -B -m gimbal_mcu.tests.mutate` replaces it, and more tests have been added since.
 
 ## Possible test gaps
 

@@ -62,6 +62,9 @@ A case that this machine cannot run is reported as skipped, with the reason. Aft
   `GIMBAL_REPLAY_PYTHON` to the Python with Unicorn.
 * `A8_JOBS` sets the number of parallel cases. The A8 suites take more than 20 minutes. Single cases run by name:
   `$GIMBAL_MCU_PYTHON -B gimbal_mcu/boards/siyi_a8/tests/suite.py off-wins`.
+* `python3 -B -m gimbal_mcu.tests.mutate [FILE ...] --per-file 50 --shard 1/20 --json OUT` breaks the C++ source in one
+  place at a time and lists the changes that no host test notices. The same `--seed` gives the same changes.
+  `--list` shows them, and `--only IDS.json` repeats some.
 * Exit status 2 with `BLOCKED` means that a part can only be tested on hardware. It is not a pass.
 
 ## Known problems

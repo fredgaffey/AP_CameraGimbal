@@ -301,7 +301,7 @@ static void test_no_replay()
     CHECK(rig.motion(command));
     rig.camera(V::rate_1_0_private);
     CHECK(rig.still() && rig.link.counters().duplicates == 2);
-    rig.camera(V::angle_1_1_private);  // late, so older than what has run
+    rig.camera(V::angle_1_1_private);  // again, after something newer
     CHECK(rig.still() && rig.link.counters().duplicates == 3);
     rig.camera(V::stop_private);
     CHECK(rig.motion(command) && command.motion == Motion::HOLD);
@@ -358,7 +358,13 @@ static void test_no_replay()
     CHECK(off.still() && off.link.counters().refused == 2);
     uint8_t attitude[ATTITUDE_STATUS_SIZE];
     encode_attitude_status(attitude, off.status, 0);
-    CHECK(get_u32(attitude + 32) == 32);
+    CHECK(get_u32(attitude + 32) == V::MOTOR_ERROR);
+    const uint32_t limit_bits[] = {V::AT_ROLL_LIMIT, V::AT_PITCH_LIMIT, V::AT_YAW_LIMIT};
+    for (int i = 0; i < 3; i++) {  // a limit and a motor error at once: neither hides the other
+        off.status.limited_axes = static_cast<uint8_t>(1U << i);
+        encode_attitude_status(attitude, off.status, 0);
+        CHECK(get_u32(attitude + 32) == (V::MOTOR_ERROR | limit_bits[i]));
+    }
 }
 
 static void learn(Rig &rig);
@@ -445,14 +451,16 @@ static void test_duplicate_rules()
     CHECK(!tunnel(100, 0x07, {50, 0}));
     CHECK(tunnel(101, 0x07, {50, 0}));  // the same request in a new frame is a new request
     CHECK(tunnel(102, 0x07, {0, 0}) && command.motion == Motion::HOLD);
-    CHECK(!tunnel(101, 0x07, {50, 0}) && !tunnel(99, 0x08, {1}) && !tunnel(98, 0x0e, {0, 0, 0, 0}));
+    CHECK(!tunnel(97, 0x07, {50, 0}) && !tunnel(99, 0x08, {1}) && !tunnel(98, 0x0e, {0, 0, 0, 0}));
     CHECK(tunnel(90, 0x07, {0, 0}) && command.motion == Motion::HOLD);  // a stop is never late
     CHECK(!tunnel(95, 0x07, {50, 0}));                                  // nor does it turn back the count
     rig.now_us += 1000000;
     CHECK(tunnel(3, 0x07, {50, 0}));  // a restarted camera
     CHECK(tunnel(0xffff, 0x07, {0, 0}));
     rig.now_us += 1000000;
-    CHECK(tunnel(0xffff, 0x07, {50, 0}) && tunnel(0, 0x07, {50, 0}) && !tunnel(0xffff, 0x07, {50, 0}));
+    CHECK(tunnel(0xffff, 0x07, {50, 0}) && tunnel(1, 0x07, {50, 0}));
+    CHECK(!tunnel(0xfffe, 0x07, {50, 0}));  // late across the turn, and not seen before, so only its number tells
+    CHECK(!tunnel(0, 0x07, {50, 0}) && tunnel(2, 0x07, {50, 0}));
 
     // Delegated actions, such as the recording toggle.
     const auto record = [&](uint16_t sequence) {
@@ -585,6 +593,7 @@ static void test_set_attitude()
 {
     expect_attitude(V::sa_vehicle, sizeof(V::sa_vehicle), 3, -20, 30, 0);
     expect_attitude(V::sa_broadcast, sizeof(V::sa_broadcast), 3, -20, 30, 0);
+    expect_attitude(V::sa_earth_yaw, sizeof(V::sa_earth_yaw), 3, -20, 30, 4);  // the frame flag alone, without yaw lock
     expect_attitude(V::sa_lock, sizeof(V::sa_lock), 0, -20, 30, 7);
     expect_attitude(V::sa_follow, sizeof(V::sa_follow), 0, -20, 30, 3);
 
@@ -597,6 +606,9 @@ static void test_set_attitude()
     CHECK(rig.motion(command) && command.motion == Motion::RATE && command.axes == POINTING_AXES);
     CHECK(command.rate_rads[1] == 0.25f && command.rate_rads[2] == -0.5f && command.rate_rads[0] == 0);
     CHECK(command.expiry_us == command.receipt_us + 500000);
+    rig.external(V::sa_all_rates);
+    CHECK(rig.motion(command) && command.motion == Motion::RATE && command.axes == ALL_AXES_MASK);
+    CHECK(command.rate_rads[0] == 0.125f && command.rate_rads[1] == 0.25f && command.rate_rads[2] == -0.5f);
     rig.external(V::sa_zero_rates);
     CHECK(rig.motion(command) && command.motion == Motion::HOLD && command.axes == ALL_AXES_MASK);
     rig.external(V::sa_retract_garbage);
@@ -721,6 +733,30 @@ static void test_vehicle_state()
             CHECK(close_to(got.quaternion_wxyz[i], V::state_q[i], 1e-6));
         }
     }
+
+    const auto holds = [](const Rig &rig, const float (&q)[4]) {
+        bool same = rig.link.attitude().valid;
+        for (int i = 0; i < 4; i++) {
+            same = same && close_to(rig.link.attitude().quaternion_wxyz[i], q[i], 1e-6);
+        }
+        return same;
+    };
+    Rig rig(Mounting::UPRIGHT, fixed_identity());
+    learn(rig);
+    rig.external(V::vehicle_attitude);
+    CHECK(holds(rig, V::state_q));
+    rig.external(V::vehicle_attitude_2);
+    CHECK(holds(rig, V::state_2_q));
+    // The dedicated message wins. An autopilot sends it at 10 Hz, so one lost message is a silence of
+    // 200 ms and must not change the source. The specification gives the lesser source its turn after 250 ms.
+    rig.external(V::state_1_154_0);
+    CHECK(holds(rig, V::state_q));
+    rig.advance(200000);
+    rig.external(V::vehicle_attitude_2);
+    CHECK(holds(rig, V::state_q));
+    rig.advance(51000);
+    rig.external(V::vehicle_attitude_2);
+    CHECK(holds(rig, V::state_2_q));
 }
 
 // The payload of the newest message with this ID, or null.
@@ -823,7 +859,7 @@ static void test_telemetry()
             for (int i = 0; i < 4; i++) {
                 float q;
                 memcpy(&q, payload + 4 + 4 * i, 4);
-                CHECK(close_to(q, i == 1 ? q : V::status_q[i], 0.1));
+                CHECK(close_to(q, V::rig_q[i], 1e-6));
             }
             CHECK(get_u16(payload + 36) == 32);
             break;
@@ -836,6 +872,14 @@ static void test_telemetry()
     run(rig, 100);
     const unsigned faster = count_messages(run(rig, 2000), 285);
     CHECK(faster >= 39 && faster <= 41);
+
+    // A pose that is no longer measured must not be sent as if it were.
+    rig.fresh = false;
+    run(rig, 200);
+    CHECK(count_messages(run(rig, 1000), 285) == 0);
+    rig.fresh = true;
+    run(rig, 100);
+    CHECK(count_messages(run(rig, 1000), 285) >= 19);
 
     // The quaternion, exactly, with all three angles set.
     Status status{};
