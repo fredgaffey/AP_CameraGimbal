@@ -202,6 +202,10 @@ static void pointing()
     in.yaw_mode = Gimbal::Yaw_Mode::FOLLOW;
     add_pointing(in, 77, out);
     CHECK(out.motion_mode == 1);
+    CHECK(!out.fault_bits && !out.mavlink_failure_flags);
+    in.imu_railed = true;  // named, although the motors stay on
+    add_pointing(in, 77, out);
+    CHECK(out.fault_bits == Gimbal::fault_bit(Gimbal::Fault::AXIS_INVALID) && out.mavlink_failure_flags == 8);
 
     // Roll is reported too, upright and hanging, in the SDK and in the private pose.
     for (const Mounting mounting : {Mounting::UPRIGHT, Mounting::INVERTED}) {

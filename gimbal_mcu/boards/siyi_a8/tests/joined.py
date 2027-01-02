@@ -210,6 +210,8 @@ def stops_from_real_drive():
         """In flight this makes only the horizon doubtful. A dropped camera would be worse."""
         sense = x.sense
         x.sense = lambda y: (sense(y), rail(y))
+        status = x.flight.status(0.27)
+        need(status["health"] == 2 and status["horizon"] & 1 and status["faults"] == 1 << 7, f"not reported in time: {status}")  # AXIS_INVALID
         x.run(0.6, until=lambda y: need(y.motors() != "released", "released for a gyro at its rail"))  # 0 V for 2 ms at the change
         need(x.motors() == "driven", f"{x.motors()} for a gyro at its rail")
         status = x.flight.status()

@@ -321,6 +321,7 @@ void Stabiliser::step(const Stabiliser_Input &input, Stabiliser_Output &output)
     output.target_rad[PITCH] = target_pitch_;
     output.target_rad[YAW] = target_yaw_;
     output.faults = faults_;
+    output.doubts = guard_.doubts();
     output.aided = aided_;
     output.moving = angle_active_;
     output.heading_valid = aided_ && vehicle_.heading_ready(HEADING_SETTLE_MS);
@@ -739,14 +740,15 @@ void Stabiliser::centre_loops()
     // Here the aim stays within reach of the joint and moves no faster than the camera slews.
     constexpr float REACH_RAD = 0.08726646f;
     constexpr float ACCEL_RADSS = 2.6179939f;  // 150 deg/s^2, or the joint overshoots the speed
-    centre_rads_ = centre_start_ || holding_ ? 0.0f : lesser(centre_rads_ + ACCEL_RADSS * SHAPE_S, RATE_MAX_RADS);
+    const bool rest = holding_ && !guard_.gyro_lost();
+    centre_rads_ = centre_start_ || rest ? 0.0f : lesser(centre_rads_ + ACCEL_RADSS * SHAPE_S, RATE_MAX_RADS);
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         const float joint = joint_counts_[i] * RAD_PER_COUNT;
         if (centre_start_) {
             centre_aim_[i] = holding_ || fabsf(joint) > REACH_RAD ? joint : 0.0f;
             centre_lp_[i] = holding_ || fabsf(joint) > REACH_RAD ? joint : centre_lp_[i];
         }
-        if (!holding_) {
+        if (!rest) {
             centre_aim_[i] -= clamp(centre_aim_[i], lesser(centre_rads_, config_.rate_max_rads[i]) * SHAPE_S);
         }
         centre_aim_[i] = within(centre_aim_[i], joint - REACH_RAD, joint + REACH_RAD);
@@ -968,7 +970,9 @@ uint32_t Stabiliser::supervise(const Stabiliser_Input &input)
     motion.camera_rad[ROLL] = attitude_.roll_rad;
     motion.camera_rad[PITCH] = attitude_.pitch_rad;
     motion.camera_rad[YAW] = camera_yaw_;
-    joint_rates(trig_, imu_.gyro_rads(), motion.joint_rads);
+    if (!guard_.gyro_railed()) {  // or a joint that something holds looks like a dead encoder
+        joint_rates(trig_, imu_.gyro_rads(), motion.joint_rads);
+    }
     for (uint8_t i = 0; i < AXIS_COUNT; i++) {
         motion.q_v[i] = q_v_[i];
         motion.count[i] = count_[i];
