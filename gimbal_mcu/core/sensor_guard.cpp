@@ -109,7 +109,10 @@ uint32_t Sensor_Guard::shut_off(uint32_t faults)
     if (!flight_) {
         return faults;
     }
-    doubt_ms_ = faults & ~DEAD ? DOUBT_MS : doubt_ms_;
+    if (faults & ~DEAD) {
+        doubt_ms_ = DOUBT_MS;
+        doubts_ |= faults & ~DEAD;
+    }
     return faults & DEAD;
 }
 
@@ -120,6 +123,7 @@ uint32_t Sensor_Guard::check_motion(const Motion &m)
     const uint32_t sample_us = paused ? FLIGHT_LATE_MAX_US + 1U : 1000U;
     paused_ = false;
     doubt_ms_ = doubt_ms_ ? static_cast<uint16_t>(doubt_ms_ - 1U) : uint16_t{0};
+    doubts_ = doubt_ms_ ? doubts_ : 0U;
     const float gravity = norm(m.mean_accel_g);
     if (settle_ms_ < 200) {
         settle_ms_++;  // the accelerometer average is still filling

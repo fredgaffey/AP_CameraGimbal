@@ -14,7 +14,8 @@
 //   5. Vehicle attitude older than 0.3 s stops aiding at once.
 //   6. A heading target easing into its lower yaw limit slows down. Stock uses the wrong sign
 //      for the heading margin there, which makes it speed up, by 45 times in one replay.
-//   7. A gyro at its rail for 5 ms returns to CENTRE, and the attitude must converge again.
+//   7. A gyro at its rail for 5 ms returns to CENTRE, and the attitude must converge again. CENTRE uses
+//      the encoders alone. It holds the joints at first, and after 250 ms takes them to neutral.
 //   8. CENTRE moves a joint that is more than 5 degrees away at rate_max_rads, gathering
 //      speed at 150 deg/s^2, not at full drive.
 //   9. The voltage limit is an input. It falls at once and recovers at 10 V/s.
@@ -139,6 +140,7 @@ struct Stabiliser_Output {
     bool heading_held;             // a heading goal is being corrected to the vehicle's
     uint8_t limited_axes;          // target out of reach, waiting at a joint limit
     uint32_t faults;             // latched sensor_fault_bit() values
+    uint32_t doubts;             // in flight, of sensors that only make the horizon doubtful
     bool aided;
     bool moving;                 // an angle command is still in progress
 };

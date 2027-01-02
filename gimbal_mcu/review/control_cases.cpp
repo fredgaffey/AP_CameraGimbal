@@ -1,6 +1,8 @@
 // Faults that a review of the control core found, and their siblings. control_cases [case]
 #include "rig.h"
 
+#include <vector>
+
 namespace {
 constexpr uint8_t P = axis_bit(PITCH), Y = axis_bit(YAW);
 
@@ -359,10 +361,135 @@ bool one_khz()
     return false;
 }
 
+// Every sensor failure in flight either switches the motors off or is reported, and stays so. What the
+// stabiliser does about it, such as giving up the attitude, must not hide it.
+bool reported()
+{
+    struct Failure { const char *name; void (*edit)(Rig &); int within_ms; bool off; };
+    constexpr Failure failures[] = {
+        {"roll gyro at its rail", [](Rig &x) { x.in.imu.gyro[1] = int16_t(32765 + x.tick % 3); }, 260, false},
+        {"pitch gyro at its rail", [](Rig &x) { x.in.imu.gyro[0] = int16_t(32765 + x.tick % 3); }, 260, false},
+        {"yaw gyro at its lower rail", [](Rig &x) { x.in.imu.gyro[2] = int16_t(-32765 - x.tick % 3); }, 260, false},
+        {"accelerometer at its rail", [](Rig &x) { x.in.imu.accel[1] = int16_t(32765 + x.tick % 3); }, 110, false},
+        {"accelerometer without gravity", [](Rig &x) { for (auto &a : x.in.imu.accel) a = int16_t(a / 8); }, 1300, false},
+        {"gyro word stuck", [](Rig &x) { x.in.imu.gyro[1] = 32767; }, 260, true},
+        {"IMU silent", [](Rig &x) { x.in.imu_valid = false; }, 10, true},
+        {"encoder silent", [](Rig &x) { x.in.encoder.valid_axes = P | Y; }, 10, true},
+    };
+    bool missed = false;
+    for (const Failure &f : failures) {
+        Rig r(false, Timing_Rule::FLIGHT);
+        start(r);
+        r.fly(1, order(Mode::HOLD, ALL_AXES, 0, 0, 0, 0));
+        require(!r.pointing.status().horizon_degraded, "sure of the horizon before");
+        r.tamper = f.edit;
+        const auto seen = [&r, &f] {
+            return f.off ? r.out.state == State::FAULT && !r.out.enabled_axes : live(r) && r.pointing.status().horizon_degraded;
+        };
+        const double began = r.t();
+        int first = -1, lost = 0;
+        r.fly(4, order(Mode::KEEP_ALIVE, 0, 0, 0, 0, 0), [&] {
+            const bool now = seen();
+            first = first < 0 && now ? int(1000 * (r.t() - began)) : first;
+            lost += first >= 0 && !now;
+        });
+        printf("%s: %s after %d ms, then hidden in %d ticks\n", f.name, f.off ? "off" : "reported", first, lost);
+        missed = missed || first < 0 || first > f.within_ms || lost;
+    }
+    return missed;
+}
+
+// A gyro that stays at its rail in flight. The motors may stay on only because nothing uses its rate: the
+// same flight with the other rail gives the same voltages to the last bit, and the joints go calmly to neutral.
+bool railed()
+{
+    bool wrong = false;
+    for (int moving = 0; moving < 3; moving++) {
+        for (int word = 0; word < 3; word++) {
+            std::vector<float> volts[2];
+            for (int lower = 0; lower < 2; lower++) {
+                Rig r(false, Timing_Rule::FLIGHT);
+                if (moving) {  // from 7 s to 16 s it turns at 60 deg/s and banks, or swings and rocks
+                    r.vehicle = [moving, turned = 0.0](double t) mutable {
+                        const double part = std::fmax(0, std::fmin(1, std::fmin(t - 7, 16 - t)));
+                        turned += 60 * D * part * (moving == 1 ? 1 : cos(2 * t)) / 4000;
+                        const double quick = moving == 1 ? 1 : 5;
+                        return Own::Vehicle{{(moving == 1 ? 20 : 8) * D * part * sin(quick * t), 8 * D * part * sin(1.3 * quick * t), turned}, {}};
+                    };
+                }
+                start(r);
+                r.fly(4, order(Mode::ANGLE, ALL_AXES, P | axis_bit(ROLL), 0, -40 * D, 50 * D));
+                require(live(r) && fabs(r.plant.joint[YAW] - 50 * D) < 5 * D, "looks to one side");
+                r.fly(1);
+                const double began = r.t();
+                r.tamper = [word, lower](Rig &x) { x.in.imu.gyro[word] = int16_t(lower ? -32765 - x.tick % 3 : 32765 + x.tick % 3); };
+                double speed = 0, most = 0, away = 0;
+                bool bad = false;
+                r.fly(8, order(Mode::KEEP_ALIVE, 0, 0, 0, 0, 0), [&] {
+                    const double since = r.t() - began;
+                    bad = bad || !live(r) || (since > 0.27 && !r.pointing.status().imu_railed);
+                    for (int i = 0; i < 3; i++) {
+                        speed = since > 0.1 ? std::fmax(speed, fabs(r.plant.rate[i])) : speed;
+                        most = since > 0.1 ? std::fmax(most, fabs(r.volts[i])) : most;
+                        away = since > 5 ? std::fmax(away, fabs(r.plant.joint[i])) : away;
+                        volts[lower].push_back(r.volts[i]);
+                    }
+                });
+                r.tamper = nullptr;
+                r.fly(8, order(Mode::KEEP_ALIVE, 0, 0, 0, 0, 0));
+                const auto &s = r.pointing.status();
+                const bool back = live(r) && s.state == Stabiliser_State::STABILISE && !s.horizon_degraded && !s.imu_railed;
+                printf("vehicle %d, gyro word %d, %s rail: joints at most %.0f deg/s, %.2f V, in the end %.1f deg off neutral, %s, %s\n",
+                       moving, word, lower ? "lower" : "upper", speed / D, most, away / D, bad ? "NOT REPORTED OR OFF" : "reported",
+                       back ? "stabilises again" : "DOES NOT COME BACK");
+                wrong = wrong || bad || !back || speed > 110 * D || most > 2.001 || away > 6 * D;
+            }
+            const bool same = volts[0] == volts[1];
+            printf("  voltages with both rails are %s\n", same ? "equal" : "DIFFERENT");
+            wrong = wrong || !same;
+        }
+    }
+    {   // Something holds the joint away from neutral. That is no dead encoder.
+        Rig r(false, Timing_Rule::FLIGHT);
+        start(r);
+        r.fly(4, order(Mode::ANGLE, ALL_AXES, P | axis_bit(ROLL), 0, 0, 50 * D));
+        r.tamper = [](Rig &x) {
+            x.in.imu.gyro[1] = int16_t(32765 + x.tick % 3);
+            x.plant.joint[YAW] = 50 * D;
+            x.plant.rate[YAW] = 0;
+        };
+        r.fly(6, order(Mode::KEEP_ALIVE, 0, 0, 0, 0, 0));
+        printf("held: faults %#x, sensor bits %#x\n", r.out.fault_bits, r.pointing.status().sensor_faults);
+        wrong = wrong || !live(r);
+    }
+    for (Timing_Rule rule : {Timing_Rule::FLIGHT, Timing_Rule::BENCH}) {  // before the motors start
+        Rig r(false, rule);
+        r.auto_arm = false;
+        r.tamper = [](Rig &x) { x.in.imu.gyro[2] = int16_t(32765 + x.tick % 3); };
+        r.run(1);
+        bool active = false;
+        r.auto_arm = true;
+        r.run(3, [&] { active = active || r.out.state == State::ACTIVE || r.out.enabled_axes; });
+        printf("before the start: %s\n", active ? "STARTED" : "refused");
+        wrong = wrong || active;
+        r.tamper = nullptr;
+        r.auto_arm = false;
+        r.run(0.1);
+        r.pointing.clear_fault();
+        r.run(1.5);
+        r.auto_arm = true;
+        r.armed = false;
+        r.fly(4);
+        printf("after it is back: %s\n", live(r) ? "starts" : "STAYS OFF");
+        wrong = wrong || !live(r);
+    }
+    return wrong;
+}
+
 struct Case { const char *name; bool (*run)(); };
 constexpr Case cases[] = {
     {"frozen", frozen}, {"mixed", mixed}, {"heat", heat}, {"probe", probe},
-    {"takeover", takeover}, {"one-khz", one_khz}, {"turns", turns}, {"bank", bank}, {"outward", outward}, {"jerk", jerk}, {"waiting", waiting}
+    {"takeover", takeover}, {"one-khz", one_khz}, {"turns", turns}, {"bank", bank}, {"outward", outward}, {"jerk", jerk}, {"waiting", waiting}, {"reported", reported}, {"railed", railed}
 };
 } // namespace
 

@@ -84,13 +84,7 @@ Starting and stopping (`gimbal-mcu-audit-joined` has a case for each in `boards/
 
 Sensors
 
-* A gyro stuck at its highest value does not raise a fault (`joined/stops-from-real-drive`).
 * If the motion sensor resets in flight, the motors go off.
-
-A8 timing
-
-* `path-timing` fails: with every fetch waiting for flash, control takes up to 140 us of its 138, and all interrupts of
-  one tick 208 us of 203. A tick is 250 us long.
 
 Links
 
@@ -220,6 +214,9 @@ Evidence for a fault has to last, and starts again when it ends or control pause
 In `FLIGHT` an uncertain horizon is only reported. `BENCH` also stops for travel, speed, a saturated
 or implausible IMU, gravity that disagrees with the vehicle, and any late tick.
 
+A gyro that stays at its highest value: in `FLIGHT` the encoders alone take the camera to neutral, and it is reported
+as degraded with `AXIS_INVALID`. Motors that are off do not start. On the `BENCH` they stop.
+
 A load above about 1.1 V in the first 10 s can look like a motor that runs the wrong way, since the
 first drive is limited to 1.5 V. Balance the camera before the first start.
 
@@ -279,7 +276,8 @@ capture. Regenerate them with `tests/make_protocol_vectors.py`.
 
 - A request lives 500 ms for rates and 5 s for angles, then expires. Rates must be repeated.
 - Control: any vehicle request, a stop included, takes it at once. The camera link (camera, web,
-  tracking) may take it only 5 s after the vehicle's last request, and never from a diagnostic session.
+  tracking) may take it, or start the motors, only 5 s after the vehicle's last request, and never from a
+  diagnostic session.
   An autopilot that streams targets, even zero rates, keeps it. Polls and replies only keep the motors
   powered. A camera stop cannot end a vehicle's move, because the camera program sends stops by itself.
   `6B/63` releases the motors whoever is in control: call `take_disarm()` before each controller step.

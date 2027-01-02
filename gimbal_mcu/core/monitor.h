@@ -60,7 +60,15 @@ public:
     // Judge the newest sample against the demand applied since the previous tick.
     uint32_t check(uint64_t now_us, uint64_t sample_us, float angle_rad, float rate_rads, float error_rad);
     // In the drive's unit, reduced while unproven or degraded.
-    float demand_limit() const;
+    float demand_limit() const
+    {
+        float limit = undegraded_limit();
+        const float reduced = full_limit_ * limits_.degraded_demand;
+        if (((degraded_ != Degraded::NONE && !flight_) || gentle_) && !fast_ && reduced < limit) {
+            limit = reduced;
+        }
+        return limit;
+    }
     // Turn a control demand into the one to apply. A test replaces it with its own.
     // cap: what the motor may get, whatever asks for it.
     void shape(Axis_Output &demand, float cap);
@@ -78,7 +86,10 @@ public:
     Degraded degraded() const { return degraded_; }
     const Axis_Protection &limits() const { return limits_; }
 
-    float undegraded_limit() const;
+    float undegraded_limit() const
+    {
+        return proven_ ? full_limit_ : full_limit_ * limits_.startup_demand;
+    }
 
 private:
     float joint_demand(const Axis_Output &demand) const;

@@ -20,7 +20,7 @@ constexpr float STARTUP_OPPOSED_DEMAND = 0.03f;  // of the start-up limit
 
 float magnitude(float value)
 {
-    return value < 0.0f ? -value : value;
+    return __builtin_fabsf(value);
 }
 
 }  // namespace
@@ -61,21 +61,6 @@ void Axis_Monitor::start(uint64_t now_us, uint64_t sample_us, float angle_rad)
     mismatch_since_us_ = previous_us_ = sample_us;
     stall_from_rad_ = previous_rad_ = angle_rad;
     proven_ = limits_.startup_demand == 0.0f;
-}
-
-float Axis_Monitor::undegraded_limit() const
-{
-    return proven_ ? full_limit_ : full_limit_ * limits_.startup_demand;
-}
-
-float Axis_Monitor::demand_limit() const
-{
-    float limit = undegraded_limit();
-    const float reduced = full_limit_ * limits_.degraded_demand;
-    if (((degraded_ != Degraded::NONE && !flight_) || gentle_) && !fast_ && reduced < limit) {
-        limit = reduced;
-    }
-    return limit;
 }
 
 float Axis_Monitor::joint_demand(const Axis_Output &demand) const

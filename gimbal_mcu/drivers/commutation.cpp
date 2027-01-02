@@ -28,7 +28,7 @@ Sine_Cosine sine_cosine(float angle)
     uint32_t quarter = 0;
     if (angle >= 0.7853981852531433f) {  // pi / 4
         constexpr float ROUND = 8388608.0f;      // 2^23 leaves no fraction bits
-        const volatile float shifted = angle * 0.6366197466850281f + ROUND;
+        const float shifted = angle * 0.6366197466850281f + ROUND;
         const float turns = shifted - ROUND;
         quarter = static_cast<uint32_t>(turns);
         angle -= turns * 1.5703125f;

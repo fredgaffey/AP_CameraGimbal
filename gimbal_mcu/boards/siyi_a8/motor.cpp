@@ -262,7 +262,7 @@ void limit_peak(const float (&demand_v)[ENCODER_COUNT])
     float sum = 0.0f;
     bool above = false, calm = true;
     for (float volts : demand_v) {
-        const float size = volts < 0.0f ? -volts : volts;
+        const float size = __builtin_fabsf(volts);
         sum += size;
         above = above || size > Stock::PEAK_V;
         calm = calm && size <= Stock::REDUCED_V;

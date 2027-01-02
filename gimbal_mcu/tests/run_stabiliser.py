@@ -56,7 +56,7 @@ ALLOWED_UNDEFINED = re.compile(r"(round|sin|cos|tan|asin|atan2|fmin|fmax|fabs|co
 # name, file, old text, new text, scenario that must differ from stock, test case that must fail
 MUTATIONS = (
     ("flipped sign", "stabiliser.cpp", "q_v_[i] = allowed * (i == ROLL ? u : -u);", "q_v_[i] = allowed * u;", "tilts", "modes"),
-    ("swapped axes", "kinematics.cpp", "joint_rads[PITCH] = camera_rads.x + trig.sin_roll * yaw_rads;\n    joint_rads[ROLL]",
+    ("swapped axes", "kinematics.h", "joint_rads[PITCH] = camera_rads.x + trig.sin_roll * yaw_rads;\n    joint_rads[ROLL]",
      "joint_rads[ROLL] = camera_rads.x + trig.sin_roll * yaw_rads;\n    joint_rads[PITCH]", "tilts", "modes"),
     ("wrong gain", "stabiliser.cpp", "{2.0f, 0.1f, 2.8f, 4.5f, 5.0f}", "{2.2f, 0.1f, 2.8f, 4.5f, 5.0f}", "push", None),
     ("wrong derivative gain", "stabiliser.cpp", "{2.0f, 0.1f, 2.8f, 4.5f, 5.0f}", "{2.0f, 0.1f, 2.5f, 4.5f, 5.0f}", "push", None),
@@ -139,6 +139,10 @@ MUTATIONS = (
     ("stop forgets LEVEL's target", "stabiliser.cpp", "(limited & axis_bit(PITCH))", "(state_ != Stabiliser_State::LEVEL && (limited & axis_bit(PITCH)))", None, "review2/hold_level"),
     ("vibration pulls the horizon", "estimator.cpp", "stock_ || starting || mean_norm_ < 0.5f ? length", "true ? length", None, "estimator_cases"),
     ("trials thrown against the stop", "monitor.cpp", "if (known_ && (at_limit ||", "if (false && (at_limit ||", None, "control_cases outward"),
+    ("doubt hidden when the attitude is lost", "pointing.cpp", "horizon_degraded = stabilised_.attitude_degraded;", "horizon_degraded = known && stabilised_.attitude_degraded;", None, "control_cases reported"),
+    ("lost gyro leaves the camera where it was", "stabiliser.cpp", "holding_ && !guard_.gyro_lost();", "holding_;", None, "control_cases railed"),
+    ("railed rate taken for a dead encoder", "stabiliser.cpp", "if (!guard_.gyro_railed()) {  // or", "if (true) {  // or", None, "control_cases railed"),
+    ("starts with a railed gyro", "pointing.cpp", "stabilised_.faults || unfit ?", "stabilised_.faults ?", None, "control_cases railed"),
     ("known motor tried once", "monitor.cpp", "WRONG_MAX = 4", "WRONG_MAX = 1", None, "control_cases jerk"),
     ("a joint at its limit is a stuck encoder", "stabiliser.cpp", "if (limited_axes_ && ((limited_axes_ & axis_bit(i)) || speed[i] < SENT_RADS)) {", "if (false) {", None, "control_cases waiting"),
     ("speed of a carried joint is a runaway", "controller.cpp", "faults |= !carried ? beyond : runaway ? driven : 0U;", "faults |= beyond;", None, "regressions violent-knock"),

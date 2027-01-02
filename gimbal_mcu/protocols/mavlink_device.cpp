@@ -144,7 +144,7 @@ void encode_heartbeat(uint8_t out[HEARTBEAT_SIZE], const Status &status)
     put_u32(out + Field::CUSTOM_MODE, status.fault_bits);
     out[Field::TYPE] = 26;                // MAV_TYPE_GIMBAL
     out[Field::AUTOPILOT] = 8;                 // MAV_AUTOPILOT_INVALID
-    out[Field::SYSTEM_STATUS] = status.faulted || status.horizon_degraded ? 5 : 4;  // MAV_STATE_CRITICAL or ACTIVE
+    out[Field::SYSTEM_STATUS] = status.faulted || status.horizon_degraded || status.motors_latched ? 5 : 4;  // MAV_STATE_CRITICAL or ACTIVE
     out[Field::MAVLINK_VERSION] = 3;
 }
 
