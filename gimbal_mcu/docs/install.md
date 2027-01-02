@@ -75,7 +75,9 @@ leaves a log file there, without the unit's identifier.
    ```
 
 7. **Restart when it says `DO THIS NOW`.** Unplug USB **and** power, wait 5 seconds, connect power, then USB in
-   the same socket. You have five minutes. Expect `SUCCESS`. After any other ending, do what `NEXT` says.
+   the same socket. You have five minutes. Expect `SUCCESS`, `The checksum matches the package` and
+   `finds every record valid`. The gimbal has then read its whole image back. After any other ending, do what
+   `NEXT` says. If a line starts with `WARNING`, do not fly.
 
 8. **Test the motors on a bench** before any flight. `SUCCESS` does not show that they are safe.
 
@@ -92,7 +94,13 @@ The gimbal first, then the camera.
 2. Put SIYI's card file for camera v0.3.7 on the card as `SIYI_4K_MINI_UpgradeSD.bin` and switch the camera on,
    as in step 3.
 
-The tool never writes to the calibration pages. Our settings stay in the gimbal, where stock does not use them.
+The tool never writes to the calibration pages, but **stock can**. If the version number of a record is damaged,
+stock replaces that record with its defaults at its next start. Before it goes back, the tool therefore asks our
+firmware which records are valid. If one is not, it asks whether you have a backup.
+
+`SUCCESS` means less here. Stock only reports its version. The factory loader compared a plain sum of all bytes,
+which does not notice two bytes that changed places, and it cannot read the image back. So check that the gimbal
+stabilizes as before. Our settings stay in the gimbal, where stock does not use them.
 
 ## If something goes wrong
 
