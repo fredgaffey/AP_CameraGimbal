@@ -194,8 +194,9 @@ void estimator()
         coast += e.status() == Attitude_Status::COASTING;
         if (e.status() == Attitude_Status::LOST) lost = k;
     }
-    between("lost after coasting for, ms", lost, 59900, 60300);
-    yes("coasting reported meanwhile", coast > 59000);
+    equal("a long coast loses nothing", lost, 0);
+    yes("but is reported", e.degraded());
+    yes("coasting reported meanwhile", coast > 69000);
 
     e.reset();
     double largest = 0;
@@ -303,7 +304,7 @@ void modes()
             fastest = std::max(fastest, std::fabs(l.output.target_rad[PITCH] - last));
             last = l.output.target_rad[PITCH];
         });
-        between("slew at 75 deg/s", fastest / DEG * 500, 74, 76);
+        between("fastest in 69 degrees at 75 deg/s^2, deg/s", fastest / DEG * 500, 71, 73);
         between("pitch target held", l.pitch_deg(), -1.2 / DEG - 0.5, -1.2 / DEG + 0.5);
         between("yaw joint target held", l.plant.joint_rad()[YAW] / DEG, -0.6 / DEG - 1, -0.6 / DEG + 1);
         yes("slew reported complete", !l.output.moving);
@@ -312,7 +313,7 @@ void modes()
         l.input.rate_rads[PITCH] = static_cast<float>((inverted ? -30 : 30) * DEG);
         l.run(1.5);
         const double moved = l.pitch_deg() - from;
-        between("30 deg/s for 1.5 s, less the input filter", moved, 41, 46);
+        between("30 deg/s for 1.5 s, less 0.4 s to speed up and the input filter", moved, 36, 40);
         l.input.rate_rads[PITCH] = static_cast<float>((inverted ? -75 : 75) * DEG);
         l.run(3.0);
         below("pitch stops at its upper limit, deg", l.pitch_deg(), 25.5);
@@ -418,7 +419,7 @@ void faults()
         {"accelerometer without gravity", [](Loop &l) { for (int16_t &a : l.input.imu.accel) a = static_cast<int16_t>(a / 8); }, 1100, bit(Sensor_Fault::IMU_IMPLAUSIBLE)},
         {"encoder driver reports failure", [](Loop &l) { l.input.encoder.valid_axes = axis_bit(ROLL) | axis_bit(YAW); }, 5, bit(Sensor_Fault::ENCODER_READ)},
         {"encoder count out of range", [](Loop &l) { l.input.encoder.count[YAW] = 0xFFFF; }, 5, bit(Sensor_Fault::ENCODER_READ)},
-        {"encoder reads 4095", [](Loop &l) { l.input.encoder.count[PITCH] = 4095; }, 2, bit(Sensor_Fault::ENCODER_JUMP)},
+        {"encoder reads half a turn away", [](Loop &l) { l.input.encoder.count[PITCH] = static_cast<uint16_t>((Sim::neutral_count(PITCH) + 2048) % 4096); }, 2, bit(Sensor_Fault::ENCODER_JUMP)},
         {"encoder jumps 90 degrees", [](Loop &l) { l.input.encoder.count[ROLL] = static_cast<uint16_t>((l.input.encoder.count[ROLL] + 1024) % 4096); }, 2, bit(Sensor_Fault::ENCODER_JUMP)},
     };
     for (const auto &c : cases) {
@@ -471,7 +472,7 @@ void stuck()
     {
         test = "yaw encoder stuck off centre in follow";
         Loop l = flying();
-        l.tamper = [](Loop &x) { x.input.encoder.count[YAW] = static_cast<uint16_t>(Sim::Gimbal_Plant::NEUTRAL[YAW] + 60 - (x.tick < 9000 ? (9000 - x.tick) * 60 / 1000 : 0)); };
+        l.tamper = [](Loop &x) { x.input.encoder.count[YAW] = static_cast<uint16_t>((Sim::neutral_count(YAW) + 4096 + 60 - (x.tick < 9000 ? int(9000 - x.tick) * 60 / 1000 : 0)) % 4096); };
         uint32_t seen = 0;
         const double ms = stop_ms(l, l.tamper, 60, &seen);
         between("camera turned by itself before the stop, deg", std::fabs(l.plant.joint_rad()[YAW] / DEG), 0, 40);
@@ -482,7 +483,7 @@ void stuck()
         test = "pitch encoder stuck while centring";
         Loop l({});
         uint32_t seen = 0;
-        const double ms = stop_ms(l, [](Loop &x) { x.input.encoder.count[PITCH] = 1611 + 300; }, 3, &seen);
+        const double ms = stop_ms(l, [](Loop &x) { x.input.encoder.count[PITCH] = (Sim::neutral_count(PITCH) + 300) % 4096; }, 3, &seen);
         below("voltage removed within, ms", ms, 1200);
         yes("cause", (seen & bit(Sensor_Fault::ENCODER_STUCK)) != 0);
     }

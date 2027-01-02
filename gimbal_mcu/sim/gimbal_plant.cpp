@@ -1,4 +1,5 @@
 #include "gimbal_plant.h"
+#include "neutral.h"
 
 #include <algorithm>
 #include <cmath>
@@ -184,7 +185,7 @@ Gimbal::Encoder_Raw Gimbal_Plant::encoder() const
 {
     Gimbal::Encoder_Raw raw{};
     for (int i = 0; i < 3; i++) {
-        const long counts = NEUTRAL[i] + std::lround((i == R ? -1 : 1) * joint_[i] * 4096 / (2 * M_PI));
+        const long counts = neutral_count(i) + std::lround((i == R ? -1 : 1) * joint_[i] * 4096 / (2 * M_PI));
         raw.count[i] = static_cast<uint16_t>(((counts % 4096) + 4096) % 4096);
     }
     raw.valid_axes = Gimbal::ALL_AXES;
@@ -195,7 +196,7 @@ Gimbal::Stabiliser_Config Gimbal_Plant::controller_config(unsigned tick_hz)
 {
     Gimbal::Stabiliser_Config c{};
     c.tick_hz = tick_hz;
-    for (int i = 0; i < 3; i++) c.neutral_count[i] = static_cast<uint16_t>(NEUTRAL[i]);
+    for (int i = 0; i < 3; i++) c.neutral_count[i] = static_cast<uint16_t>(neutral_count(i));
     c.imu.accel_scale = {1, 1, 1};
     c.imu.gyro_alignment = Gimbal::gyro_alignment(0, 0);
     return c;
