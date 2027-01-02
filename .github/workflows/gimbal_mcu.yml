@@ -1,0 +1,72 @@
+name: Gimbal MCU tests
+# The quick set on each push. Everything, in shards, for pull requests and by hand.
+# The manufacturer's image is not in the repository. The cases that need it are shown as skipped, never as passed.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: gimbal-mcu-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  TOOLCHAIN: gcc-arm-none-eabi-10-2020-q4-major
+  TOOLCHAIN_SHA256: 21134caa478bbf5352e239fbc6e2da3038f8d2207e089efc96c3b55f1edcd618
+  SHARDS: 12
+
+jobs:
+  tests:
+    name: ${{ matrix.shard == 0 && 'quick' || format('shard {0}', matrix.shard) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        # 0 is the quick set. The others are the shards, as many as SHARDS says.
+        shard: ${{ fromJSON(github.event_name == 'push' && '[0]' || '[1,2,3,4,5,6,7,8,9,10,11,12]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: toolchain
+        with:
+          path: ~/${{ env.TOOLCHAIN }}
+          key: ${{ env.TOOLCHAIN_SHA256 }}
+      - name: Install the Arm compiler
+        if: steps.toolchain.outputs.cache-hit != 'true'
+        run: |
+          curl -sSfL --retry 3 -o /tmp/arm.tar.bz2 "https://developer.arm.com/-/media/Files/downloads/gnu-rm/10-2020q4/$TOOLCHAIN-x86_64-linux.tar.bz2"
+          echo "$TOOLCHAIN_SHA256  /tmp/arm.tar.bz2" | sha256sum --check
+          tar -xjf /tmp/arm.tar.bz2 -C ~
+      - name: Put the compiler where the makefiles look for it, and install the emulator
+        run: |
+          sudo ln -s ~/"$TOOLCHAIN" /opt/"$TOOLCHAIN"
+          python3 -m venv ~/emulator
+          ~/emulator/bin/pip install -q unicorn==2.1.4 -r gimbal_mcu/sim/requirements.txt
+          echo "GIMBAL_MCU_PYTHON=$HOME/emulator/bin/python" >> "$GITHUB_ENV"
+          echo "GIMBAL_MUJOCO=$HOME/emulator" >> "$GITHUB_ENV"
+      - name: Run the quick set
+        if: matrix.shard == 0
+        run: python3 gimbal_mcu/tests/run_all.py --quick --results results.json
+      - name: Run one shard
+        if: matrix.shard != 0
+        run: python3 gimbal_mcu/tests/run_all.py --shard ${{ matrix.shard }}/$SHARDS --results results.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gimbal-mcu-results-${{ matrix.shard }}
+          path: results.json
+
+  verdict:
+    name: all shards together
+    if: always() && github.event_name != 'push'
+    needs: tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: gimbal-mcu-results-*
+          path: results
+      - name: Every case ran, and the parts of the long ones add up
+        run: python3 gimbal_mcu/tests/run_all.py --merge results/*/results.json
