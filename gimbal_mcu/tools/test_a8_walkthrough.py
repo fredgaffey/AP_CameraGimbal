@@ -625,7 +625,8 @@ def main(arguments):
     if package() is None:
         print("test_a8_walkthrough: BLOCKED, nothing was run: make -f tools/dev.mk gimbal-mcu-bench-package")
         return 2
-    names = [n for n in CASES if not arguments or any(a in n for a in arguments)]
+    part, parts = map(int, os.environ.get("INSTALL_PART", "1of1").split("of"))    # every so many cases
+    names = [n for n in CASES if not arguments or any(a in n for a in arguments)][part - 1::parts]
     if not names:
         print("test_a8_walkthrough: nothing was run, no such case")
         return 2
