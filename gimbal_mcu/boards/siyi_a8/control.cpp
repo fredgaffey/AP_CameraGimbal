@@ -6,6 +6,7 @@
 #include "board_profile.h"
 #include "retained.h"
 #include "core/record.h"
+#include "core/units.h"
 #include "rules.h"
 
 namespace Siyi_A8 {
@@ -311,6 +312,22 @@ Protocol::Status control_status()
 {
     const Hold hold;
     return published;
+}
+
+bool control_imu(Protocol::Imu_Snapshot &out)
+{
+    constexpr float DEGREES = 180.0f / PI_F;
+    const Hold hold;
+    const Imu_Filter &imu = pointing.stabiliser().imu();
+    // Camera axes back to those of the part, see Imu_Filter::update().
+    const Vector3 &rate = imu.gyro_rads(), &accel = imu.accel_g();
+    const float rates[3] = {rate.x * DEGREES, rate.z * DEGREES, -rate.y * DEGREES};
+    const float accels[3] = {accel.x, accel.z, -accel.y};
+    for (uint8_t i = 0; i < 3; i++) {
+        out.rate_degs[i] = rates[i];
+        out.accel_g[i] = accels[i];
+    }
+    return clock_state.crystal_ok;
 }
 
 bool control_reserve(bool in_fault)

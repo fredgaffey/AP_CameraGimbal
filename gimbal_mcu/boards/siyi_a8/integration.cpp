@@ -141,6 +141,10 @@ Status status_now(uint64_t now_us)
     status.link_health[APCAM_GMCU_LINK_CAMERA] = link_health(board.camera_link);
     status.link_health[APCAM_GMCU_LINK_ADC] = link_health(board.adc);
     status.link_health[APCAM_GMCU_LINK_USB] = link_health(board.usb);
+    const Heater_Report &heater = heater_report();
+    status.imu.valid = control_imu(status.imu) && heater.valid;
+    status.imu.temperature_degc = heater.temperature_degc;
+    status.imu.heater = heater.state;
     status.motors_latched = motors_latched();
     if (status.motors_latched && status.refusal == 0) {
         status.refusal = static_cast<uint8_t>(Gimbal::Command_Result::NOT_ACTIVE);
@@ -202,8 +206,13 @@ void integration_init(const Calibration &calibration)
 void integration_poll(uint64_t now_us)
 {
     read_ports(now_us);
-    if (link.take_disarm()) {
-        motor_disarm();  // at once. Control follows before its next step
+    const bool disarm = link.take_disarm(), release = link.take_release();
+    if (disarm || release) {  // at once. Control follows before its next step
+        if (disarm) {
+            motor_disarm();
+        } else {
+            motor_stop();  // no latch: the next motion command may start them
+        }
         control_disarm();
         has_waiting = false;
     }

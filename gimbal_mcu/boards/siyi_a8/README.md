@@ -123,6 +123,17 @@ Stock has two more limits, for its FPV mode, which this firmware does not have.
 The case `stock-limits` compares `limits.h`, `hardware/motor_load.h` and both profiles with the evidence file
 `motor-hardware/limits.json` and allows one difference, the bench time. No value was tried on a real motor.
 
+## SIYI's requests on link 11
+
+The camera asks for these as it does on an MT11. SIYI's own A8 firmware has none of them on the camera link.
+
+| Request | Answer |
+|---|---|
+| `11/79` IMU | 38 bytes in the MT11 format, in every image. Filtered rates and acceleration in the axes of the IMU part, IMU temperature, heater state. No answer without a good reading of the last 0.1 s. Without the IMU calibration record the values are uncorrected. State 2, no temperature rise, is never sent |
+| `11/7A` 0, release motors | Motors off at once, from anybody, without an answer. The next motion command may start them |
+| `11/7A` 1, enable motors | Nothing. It starts no motor and does not end a DISARM |
+| `11/78` gyro calibration | Not supported and not answered. The camera refuses it before it sends anything |
+
 ## Settings
 
 Two flash pages, `0x0807C000` and `0x0807C800`, hold numbered records with a CRC. Saving only programs

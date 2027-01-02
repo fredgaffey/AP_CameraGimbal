@@ -115,7 +115,7 @@ Scan scan_camera_stream(const uint8_t *data, size_t size)
 }
 
 size_t build_a8(uint8_t *out, size_t capacity, uint8_t flags, uint16_t sequence, uint8_t command,
-                const uint8_t *payload, size_t size)
+                const uint8_t *payload, size_t size, uint8_t link, uint8_t destination)
 {
     const size_t total = A8_OVERHEAD + size;
     if (size > A8_PAYLOAD_MAX || total > capacity) {
@@ -128,8 +128,8 @@ size_t build_a8(uint8_t *out, size_t capacity, uint8_t flags, uint16_t sequence,
     out[4] = crc8_maxim(out, 4);
     put_u16(out + 5, sequence);
     out[7] = 0x2E;  // gimbal to camera
-    out[8] = 0x2C;
-    out[9] = 0x6B;
+    out[8] = destination;
+    out[9] = link;
     out[10] = command;
     if (size) {
         memcpy(out + A8_HEADER_SIZE, payload, size);

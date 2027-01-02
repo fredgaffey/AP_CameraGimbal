@@ -13,6 +13,14 @@ constexpr uint8_t FLAG_PLAIN = 0x08;
 constexpr uint8_t FLAG_REQUEST = 0x09;
 constexpr uint8_t FLAG_REPLY = 0x0A;
 
+// Link 11, as in SIYI's MT11. The A8's own firmware does not answer these on the camera link.
+constexpr uint8_t GIMBAL_LINK = 0x11;
+constexpr uint8_t NETWORK_CLIENT = 0x34;  // the camera passes on a request with this address
+constexpr uint8_t GIMBAL_GYRO_CALIBRATION = 0x78;
+constexpr uint8_t GIMBAL_IMU = 0x79;
+constexpr uint8_t GIMBAL_DRIVE = 0x7A;
+constexpr size_t GIMBAL_IMU_SIZE = 38;
+
 // Commands on private link 6B.
 constexpr uint8_t A8_RATE = 0x06;
 constexpr uint8_t A8_PRESET = 0x07;
@@ -243,7 +251,71 @@ bool Link::take_disarm()
     return wanted;
 }
 
+bool Link::take_release()
+{
+    const bool wanted = release_wanted_;
+    release_wanted_ = false;
+    return wanted;
+}
+
 // ---- Private camera link ----
+
+void Link::gimbal_request(const Frame &frame)
+{
+    const uint8_t *payload = frame.data + A8_HEADER_SIZE;
+    const size_t size = frame.size - A8_OVERHEAD;
+    if (frame.data[1] != FLAG_PLAIN && frame.data[1] != FLAG_REQUEST) {
+        count(counters_.malformed);
+        return;
+    }
+    switch (frame.data[10]) {
+    case GIMBAL_IMU: {
+        const Imu_Snapshot &imu = status_.imu;
+        if (size != 0) {
+            count(counters_.malformed);
+            return;
+        }
+        if (!imu.valid) {
+            return;  // the format has no way to say so, and silence shows as unavailable
+        }
+        // Whole numbers cut towards zero, as SIYI does.
+        const auto norm = [](const float (&v)[3]) { return __builtin_sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); };
+        constexpr float PER_DEGS = 32768.0f / 6500.0f;
+        const float values[9] = {imu.rate_degs[0] * PER_DEGS, imu.rate_degs[1] * PER_DEGS, imu.rate_degs[2] * PER_DEGS,
+                                 norm(imu.rate_degs) * PER_DEGS, imu.accel_g[0] * 100.0f, imu.accel_g[1] * 100.0f,
+                                 imu.accel_g[2] * 100.0f, norm(imu.accel_g) * 100.0f, imu.temperature_degc * 100.0f};
+        uint8_t out[GIMBAL_IMU_SIZE];
+        for (size_t i = 0; i < 9; i++) {
+            if (!(values[i] > -1e6f && values[i] < 1e6f)) {
+                return;  // NaN too
+            }
+            put_u32(out + 4 * i, static_cast<uint32_t>(static_cast<int32_t>(values[i])));
+        }
+        out[36] = 1;
+        out[37] = imu.heater;
+        uint8_t reply[A8_OVERHEAD + GIMBAL_IMU_SIZE];
+        const size_t built = build_a8(reply, sizeof(reply), FLAG_REPLY, private_sequence_++, GIMBAL_IMU, out, sizeof(out),
+                                      GIMBAL_LINK, frame.data[7]);
+        camera_tx_.push(Priority::REPLY, reply, built, frame.receipt_us);
+        return;
+    }
+    case GIMBAL_DRIVE:
+        if (size != 1 || payload[0] > 1) {
+            count(counters_.malformed);
+        } else if (payload[0] == 0) {  // a stop, so from anybody
+            release_wanted_ = true;
+            for (bool &pending : has_pending_) {
+                pending = false;
+            }
+        }
+        // To enable does nothing: only motion starts the motors, and nothing but power ends a DISARM.
+        return;
+    case GIMBAL_GYRO_CALIBRATION:  // not answered, so the camera stops before it releases the motors
+    default:
+        count(counters_.unsupported);
+        return;
+    }
+}
 
 void Link::camera_frame(const Frame &frame)
 {
@@ -253,6 +325,10 @@ void Link::camera_frame(const Frame &frame)
     const size_t size = frame.size - A8_OVERHEAD;
     const uint64_t now_us = frame.receipt_us;
 
+    if (frame.data[8] == 0x2E && frame.data[9] == GIMBAL_LINK && (frame.data[7] == 0x2C || frame.data[7] == NETWORK_CLIENT)) {
+        gimbal_request(frame);
+        return;
+    }
     if (frame.data[7] != 0x2C || frame.data[8] != 0x2E || frame.data[9] != 0x6B) {
         count(counters_.misaddressed);
         return;

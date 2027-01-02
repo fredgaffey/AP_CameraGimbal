@@ -14,6 +14,7 @@ namespace {
 
 enum Main_Step : uint32_t { STEP_UARTS = 1, STEP_LINKS = 2, STEP_ADC = 4, STEP_HEATER = 8, ALL_STEPS = 15 };
 
+constexpr uint32_t TEMPERATURE_STALE_US = 100000;
 constexpr uint32_t CHECK_US = 20000;            // heater, LEDs and watchdog at 50 Hz
 constexpr uint32_t HEALTHY_US = 5000000;
 constexpr uint32_t SLOW_CONTROL_STALL_US = 10000;  // internal oscillator, motors inhibited
@@ -22,6 +23,7 @@ constexpr uint32_t SENSOR_STALL_US = 50000;
 
 Calibration calibration;
 Gimbal::Heater_Control heater;
+Heater_Report heater_reported;
 Gimbal::Supervisor supervisor;
 volatile uint32_t control_ticks;
 volatile uint32_t main_passes;
@@ -79,6 +81,18 @@ __attribute__((noinline)) Sensor_Frame copy_frame()  // the tests stop at it
     return frame;
 }
 
+uint8_t heater_state(float degc)
+{
+    if (!SIYI_A8_HEATER || heater_output_killed()) {
+        return 0;
+    }
+    switch (heater.state()) {
+    case Gimbal::Heater_State::REGULATING: return degc < calibration.heater_setpoint_degc - 2.0f ? 1 : 3;
+    case Gimbal::Heater_State::OVER_TEMPERATURE: return 4;
+    default: return 0;
+    }
+}
+
 void heater_step()
 {
     const Sensor_Frame frame = copy_frame();
@@ -86,6 +100,8 @@ void heater_step()
     const float degc = static_cast<float>(frame.temperature_raw) / 132.48f + 25.0f;
     heater_output_set(heater.update(now, frame.time_us, frame.temperature_raw, degc,
                                     frame.imu_valid && calibration.heater_setting_valid));
+    heater_reported = {frame.imu_valid && frame.time_us <= now && now - frame.time_us <= TEMPERATURE_STALE_US, degc,
+                       heater_state(degc)};
 }
 
 #if SIYI_A8_USB_LOADER_ENTRY
@@ -103,6 +119,11 @@ Gimbal::Progress progress(uint32_t steps)
 }
 
 }  // namespace
+
+const Heater_Report &heater_report()
+{
+    return heater_reported;
+}
 
 uint32_t control_overruns()
 {
@@ -194,7 +215,7 @@ void main_loop()
     heater_output_init();
     calibration_load(calibration);
     image_check_init(calibration);  // some milliseconds
-    heater.init({calibration.heater_setpoint_degc, 8.0f, 72.0f, -35.0f, 100000, 1000000,
+    heater.init({calibration.heater_setpoint_degc, 8.0f, 72.0f, -35.0f, TEMPERATURE_STALE_US, 1000000,
                  5000000, HEATER_OFF});
     uarts_init();
     adc_init();

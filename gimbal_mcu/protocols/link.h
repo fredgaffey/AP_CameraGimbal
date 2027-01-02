@@ -30,6 +30,7 @@ public:
     // True once for each 6B/63. The caller must then disarm the controller before the next
     // update(), which answers when the state has left ACTIVE.
     bool take_disarm();
+    bool take_release();  // motors off now, until the next motion command
 
     // Bytes the port may transmit now.
     size_t pull_camera(uint8_t *out, size_t capacity, uint64_t now_us);
@@ -90,6 +91,7 @@ private:
     void directly_addressed(const Mavlink_View &view, uint8_t target_system, uint8_t target_component, uint64_t now_us);
     void adopt_heard(uint64_t now_us);
     bool autopilot_heard(uint8_t system) const;
+    void gimbal_request(const Frame &frame);
     void disarm_request(const uint8_t *payload, size_t size, uint64_t now_us);
     void answer_disarm(uint64_t now_us);
     Motion_Command make_command(Motion motion, Link_Source source, uint64_t now_us) const;
@@ -134,6 +136,7 @@ private:
     bool has_write_reply_{};
     bool camera_answered_{};
     bool disarm_wanted_{};
+    bool release_wanted_{};
     bool disarm_unanswered_{};
     uint32_t disarm_request_{};
     uint8_t camera_version_[4]{};  // patch, minor, major, model as the camera last said
