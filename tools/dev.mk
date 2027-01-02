@@ -742,6 +742,11 @@ gimbal-mcu-usbdev-test:
 gimbal-mcu-links-review-test:
 	gimbal_mcu/tests/run_review_links.sh $(CASE)
 
+.PHONY: gimbal-mcu-log-test
+gimbal-mcu-log-test:
+	gimbal_mcu/tests/run_black_box.sh
+	$(MAKE) -C camera_app gimbal-mcu-log-test
+
 .PHONY: gimbal-mcu-protocol-test
 gimbal-mcu-protocol-test:
 	gimbal_mcu/tests/run_protocol_tests.sh

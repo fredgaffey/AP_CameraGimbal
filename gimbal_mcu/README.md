@@ -99,6 +99,10 @@ beyond the overspeed limit still latches. A disconnected motor looks like a held
 Not implemented yet: earth-frame control, which is refused, and the `pid_filtered` build.
 Target tick time is unverified.
 
+## Logging
+
+[docs/logging.md](docs/logging.md) lists every log record, its rate and cost, what survives a reset and the messages to the pilot.
+
 ## Simulation
 
 [MechanicalA8](simulation.py) reuses the [SITL gimbal](../sitl/gimbal_sim.py)
