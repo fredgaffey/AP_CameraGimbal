@@ -914,25 +914,34 @@ def fault_lasts():
     def lost(x):
         x.spi_hang = True
 
+    def held(x):
+        """Otherwise the camera sinks past a stop, and that is a new fault which hides that the old one went away."""
+        x.held = getattr(x, "held", None) or tuple(x.encoders)
+        x.encoders = list(x.held)
+
     def still_off(x):
         need(x.motors() == "off" and state(x) == FAULT, f"{x.motors()}, state {state(x)} after the cause was gone")
 
-    def breaks(change, seconds):
+    def breaks(change, seconds, after=None):
         def run(x):
             plain, noise = x.sense, x.imu_noise
 
             def sense(y):
                 plain(y)
                 change(y)
+                if after:
+                    after(y)
             if change is lost:
                 x.spi_hang = True
             else:
                 x.sense = sense
             need(x.run(seconds) is None and x.motors() == "off", f"{x.motors()} during the fault")
-            x.sense, x.imu_noise, x.spi_hang = plain, noise, False
+            x.sense = (lambda y: (plain(y), after(y))) if after else plain
+            x.imu_noise, x.spi_hang = noise, False
             ask(x, 3.0, still_off)
         return run
     return S.each_forked(m, [("encoders gone", breaks(encoders, 0.1)), ("IMU frozen", breaks(frozen, 0.3)),
+                             ("IMU frozen, joints held", breaks(frozen, 0.3, held)),
                              ("sensor bus late", breaks(lost, 0.02))])
 
 
