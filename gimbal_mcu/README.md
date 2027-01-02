@@ -33,15 +33,18 @@ Run from the repository root, with `make -f tools/dev.mk TARGET`. Tests and imag
 | `gimbal-mcu-core-test` | Controller rules, and that broken versions fail | |
 | `gimbal-mcu-profiles-test` | Board profiles, memory and resource limits | |
 | `gimbal-mcu-closed-loop-test` | Controller with simulated mechanics | |
-| `gimbal-mcu-stabiliser-test` | Estimator and stabiliser on simulated gimbals with sensor and motor faults | Stock evidence for the comparison |
+| `gimbal-mcu-plant-test` | The simulated gimbal against formulas, energy and momentum | MuJoCo |
+| `gimbal-mcu-stabiliser-test` | Estimator and stabiliser on simulated gimbals with sensor and motor faults | MuJoCo, stock evidence for the comparison |
 | `gimbal-mcu-protocol-test` | Links against reference encoders, and fuzzing | |
 | `gimbal-mcu-review-test`, `gimbal-mcu-links-review-test` | Defects that reviews found | |
 | `gimbal-mcu-port` | Builds the A8 image, motors locked | |
-| `gimbal-mcu-port-test` | The A8 image in an emulator, its motor output against stock, and broken versions | Unicorn, stock image |
+| `gimbal-mcu-port-test` | The A8 image in an emulator, its motor output against stock, and broken versions | Unicorn, stock image, MuJoCo |
 | `gimbal-mcu-usbdev-test` | USB and the boot guard with the original loader | Unicorn, stock image |
 | `gimbal-mcu-updater-test`, `gimbal-mcu-install-test` | The installer, with cable pulls and power cuts | Unicorn, stock image |
 | `gimbal-mcu-renode-test`, `gimbal-mcu-renode-plant-test` | The controller on an emulated Cortex-M | Renode |
 
+* MuJoCo 4.2.0, in the git-ignored `build/`: `python3 -m venv build/mujoco && build/mujoco/bin/pip install -r gimbal_mcu/sim/requirements.txt`.
+  Set `GIMBAL_MUJOCO` if it is elsewhere. Without it, what needs it is reported as `skipped` with exit status 2. That is not a pass.
 * Unicorn: `pip install unicorn==2.1.4`, and set `GIMBAL_MCU_PYTHON` to that Python.
 * Stock image: `firmware/share/SIYI-A8-mini-V3-N32G4FR-full-512KiB.bin` of
   [gimble-rev](https://github.com/fredgaffey/gimble-rev). Set `A8_MCU_IMAGE` to its path.
@@ -208,6 +211,12 @@ All gains and mechanical parameters of this simulation are synthetic. The model 
 gravity imbalance, base motion, dry friction and motor electronics. The test targets
 have no motor output or flashing path. The default SITL simulator and camera release
 packages are unchanged.
+
+The stabiliser's tests use another gimbal, [sim/gimbal_plant.h](sim/gimbal_plant.h). MuJoCo solves its coupled bodies, weight,
+friction, stops and cable; our layer adds the motor winding, delays, the base's motion and sensor errors.
+[sim/MUJOCO.md](sim/MUJOCO.md) says why, with accuracy and speed. Its parameters are named numbers in one file per
+board, now [boards/siyi_a8/plant.txt](boards/siyi_a8/plant.txt), all invented until a recording is fitted. Cable, current and
+voltage limits, IMU offset, encoder error and noise densities are off at 0.
 
 ## Protocol layer
 
