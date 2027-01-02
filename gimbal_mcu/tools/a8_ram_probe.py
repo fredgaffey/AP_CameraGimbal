@@ -59,6 +59,9 @@ NO_WIRE = """The reset wire (NRST) does not work, so the test was not started.
 It needs that wire. Without it SIYI's firmware is already running when the probe connects: it may be driving
 the motors, and its watchdog cannot be stopped. Cut the gimbal's power, then check the wire."""
 
+NO_CATCH = """The MCU did not stop at its first instruction after the restart, so the test was not started.
+It was restarted once more, without stopping it."""
+
 
 class Stop(Exception):
     """Ends the run with a message for the user."""
@@ -230,8 +233,12 @@ def check_wire(options):
     print("The reset wire works: the MCU restarted")
 
 
-def halt_at_reset(link):
-    """The core stands before the first instruction of any firmware, or this raises."""
+def halt_at_reset(link, message):
+    """The core stands before the first instruction of any firmware, or this raises.
+
+    Without the reset wire, OpenOCD arms the core's reset catch and asks for a system reset (hl_assert_reset in
+    its hla_target.c). It sends no halt, so a core that misses the catch runs on.
+    """
     answer = link.send("reset halt")
     try:
         halted = link.word(DHCSR) >> 17 & 1
@@ -239,9 +246,9 @@ def halt_at_reset(link):
         first = link.word(FLASH + 4) & ~1
         untouched = link.word(APB1_CLOCKS) == 0 and link.word(APB2_CLOCKS) == 0
     except Stop as error:
-        raise Stop(f"{NO_WIRE}\n({error}. {answer.strip()[:200]})")
+        raise Stop(f"{message}\n({error}. {answer.strip()[:200]})")
     if not halted or not pc or int(pc[1], 16) != first or not untouched:
-        raise Stop(NO_WIRE)
+        raise Stop(message)
 
 
 def decode(raw):
@@ -344,11 +351,15 @@ def run(options, image):
     path = Path(options.out or time.strftime("ram-probe-PRIVATE-%Y%m%d-%H%M%S.json"))
     if "PRIVATE" not in path.name or path.exists():
         raise Stop("--out needs a new file with PRIVATE in its name")
-    check_wire(options)
-    link, held, lost = Link(options.openocd, RESET_WIRE), False, True
+    wire = not options.no_reset_wire
+    if wire:
+        check_wire(options)
+    link, held, lost = Link(options.openocd, RESET_WIRE if wire else NO_RESET), False, True
     try:
-        halt_at_reset(link)
+        if not wire:
+            identify(link)      # before the MCU is disturbed
         held = True
+        halt_at_reset(link, NO_WIRE if wire else NO_CATCH)
         identify(link)
         for command in load_commands(image):
             link.send(command)
@@ -413,7 +424,8 @@ def check(openocd, image):
     print(f"  read_memory 0x{FLASH:08x} 32 {CHUNK}    and so on to 0x{FLASH + FLASH_SIZE:08x}\n  shutdown\n\nwire, and the start of run:\n  {line(PULSE)}\n  {PULSE_STEPS[0]}")
     for address in (CPUID, CHIP_ID, OPTIONS, DHCSR, DHCSR):
         print(f"  read_memory 0x{address:08x} 32 1")
-    print(f"  {PULSE_STEPS[1]}\n  {PULSE_STEPS[2]}\n  read_memory 0x{DHCSR:08x} 32 1\n  shutdown\n\nrun:\n  {line(RESET_WIRE)}")
+    print(f"  {PULSE_STEPS[1]}\n  {PULSE_STEPS[2]}\n  read_memory 0x{DHCSR:08x} 32 1\n  shutdown\n\n"
+          f"run --no-reset-wire skips that, and has '{NO_RESET}' in the next line.\n\nrun:\n  {line(RESET_WIRE)}")
     print(f"  reset halt\n  read_memory 0x{DHCSR:08x} 32 1\n  reg pc")
     for address in (FLASH + 4, APB1_CLOCKS, APB2_CLOCKS, CPUID, CHIP_ID, OPTIONS):
         print(f"  read_memory 0x{address:08x} 32 1")
@@ -431,6 +443,7 @@ def main(arguments=None):
     parser.add_argument("action", choices=("check", "compare", "wire", "run"))
     parser.add_argument("backup", nargs="?", help="for compare: the 512 KiB flash backup of this unit")
     parser.add_argument("--connect", action="store_true", help="really use the ST-Link")
+    parser.add_argument("--no-reset-wire", action="store_true", help="for run: restart the MCU by command instead")
     parser.add_argument("--image", default=IMAGE, help="the program, ram_probe.bin")
     parser.add_argument("--openocd", default="openocd")
     parser.add_argument("--out", help="result file, with PRIVATE in its name")

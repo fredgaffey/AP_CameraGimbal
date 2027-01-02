@@ -68,6 +68,9 @@ From the repository root:
    publish that file: it holds the zero positions stored in this unit's encoders. Then the tool resets the MCU,
    and **SIYI's motors come on**.
 
+   If the probe's RST pin does nothing, as on many small ones, add `--no-reset-wire`. The MCU is then told to
+   restart and to stop before its first instruction. If it does not stop there, the tool restarts it and ends.
+
 6. **Run it again** with each joint turned by hand meanwhile. `moved` should grow for that joint only. Then
    `rotation` and `acceleration` may say `PROBLEM`.
 

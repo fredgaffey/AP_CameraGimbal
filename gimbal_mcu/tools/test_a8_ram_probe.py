@@ -34,7 +34,7 @@ def answer(c):
     if c == "adapter deassert srst" and state["low"]:
         state["was_reset"] = mode != "no reset wire"
     if c == "reset halt":
-        state["halted"] = mode != "no reset wire"
+        state["halted"] = mode not in ("no reset wire", "no catch")
         return "" if state["halted"] else "TARGET: a8.cpu - Not halted"
     if c == "reset run":
         state["halted"] = mode == "reset fails"
@@ -132,8 +132,8 @@ class Tool(unittest.TestCase):
             self.assertTrue(tool.allowed(command), command)
         return code, out.getvalue()
 
-    def run_mode(self, mode, **more):
-        return self.go(mode, "run", "--connect", "--out", str(self.folder / f"{mode}-PRIVATE.json"), **more)
+    def run_mode(self, mode, *arguments, **more):
+        return self.go(mode, "run", "--connect", *arguments, "--out", str(self.folder / f"{mode}-PRIVATE.json"), **more)
 
     def test_good_run(self):
         code, text = self.run_mode("good")
@@ -160,7 +160,7 @@ class Tool(unittest.TestCase):
                 self.assertIn(words, text)
                 self.assertFalse([c for c in self.log if c.startswith(("write", "resume"))])
                 # Only a core that we hold is started again. One that we do not hold runs already.
-                held = mode == "hardware watchdog"
+                held = mode in ("hardware watchdog", "stock has run")
                 self.assertEqual("reset run" in self.log, held)
 
     def test_no_halt_without_the_reset_wire(self):
@@ -171,6 +171,21 @@ class Tool(unittest.TestCase):
                 self.assertFalse([c for c in self.log if c.startswith(("reset ", "write", "resume", tool.RESET_WIRE))])
         self.assertEqual(self.go("good", "wire", "--connect")[0], 0)
         self.assertFalse([c for c in self.log if c.startswith(("reset ", "write", "resume", tool.RESET_WIRE))])
+
+    def test_without_the_reset_wire(self):
+        code, text = self.run_mode("no wire needed", "--no-reset-wire")
+        self.assertEqual((code, "All checks passed" in text), (0, True))
+        self.assertIn(tool.NO_RESET, self.log)
+        self.assertFalse({tool.RESET_WIRE, tool.PULSE, *tool.PULSE_STEPS} & set(self.log))
+        self.assertLess(self.log.index(f"read_memory 0x{tool.CHIP_ID:08x} 32 1"), self.log.index("reset halt"))
+        for mode in ("no catch", "stock has run"):      # not stopped, or stopped too late: it must run again
+            code, text = self.run_mode(mode, "--no-reset-wire")
+            self.assertEqual((code, "did not stop" in text), (2, True))
+            self.assertFalse([c for c in self.log if c.startswith(("write", "resume"))])
+            self.assertLess(self.log.index("reset halt"), self.log.index("reset run"))
+        for mode in ("wrong chip", "protected", "hardware watchdog"):
+            self.assertEqual(self.run_mode(mode, "--no-reset-wire")[0], 2)
+            self.assertFalse([c for c in self.log if c.startswith(("reset ", "write", "resume"))])
 
     def test_failures_while_running(self):
         for mode, words in {"bad load": "not started", "does not start": "did not start", "reset while running": "vanished",
