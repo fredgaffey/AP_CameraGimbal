@@ -764,6 +764,24 @@ static void test_device_messages()
         faulted.link.update(faulted.now_us, faulted.status);
         CHECK(begins(faulted.drain(false), V::out_heartbeat_fault));
     }
+    {   // Trouble does not wait for the next beat, but one that flickers does not fill the link.
+        Rig rig(Mounting::UPRIGHT, fixed_identity());
+        rig.advance(1200);
+        (void)rig.drain(false, 20000);
+        const auto sent = [&rig](bool degraded) {
+            rig.now_us += 1000;
+            rig.status.horizon_degraded = degraded;
+            rig.link.update(rig.now_us, rig.status);
+            return !rig.drain(false, 20000).none();
+        };
+        CHECK(!sent(false) && sent(true) && !sent(true));
+        uint64_t beats = 0;
+        const uint64_t began_us = rig.now_us;
+        for (int ms = 0; ms < 500; ms++) {
+            beats += sent(ms % 2 != 0);
+        }
+        CHECK(beats > 0 && beats <= (rig.now_us - began_us) / 100000 + 1);
+    }
 }
 
 // The vehicle's attitude as pymavlink packs it, for this gimbal, for everyone or for others.

@@ -159,11 +159,25 @@ size_t Link::pull_external(uint8_t *out, size_t capacity, uint64_t now_us)
 void Link::update(uint64_t now_us, const Status &status)
 {
     status_ = status;
+    if (pose_fresh(now_us)) {
+        last_pose_.time_us = status.pose_us;
+        memcpy(last_pose_.angle_rad, status.angle_rad, sizeof(last_pose_.angle_rad));
+        memcpy(last_pose_.rate_rads, status.rate_rads, sizeof(last_pose_.rate_rads));
+    }
     camera_scanner_.poll(now_us, [this](const Frame &frame) { camera_frame(frame); });
     external_scanner_.poll(now_us, [this](const Frame &frame) { external_frame(frame); });
     camera_stream_.poll(now_us, [this](const Frame &frame) { camera_stream_frame(frame); });
 
-    if (!link_status_started_ || since(now_us, link_status_us_) >= LINK_STATUS_INTERVAL_US) {
+    // Trouble is told at once, but what flickers may not fill the links.
+    constexpr uint64_t NEWS_US = 100000;
+    const bool news = (status_.fault_bits != told_faults_ || status_.horizon_degraded != told_doubt_) &&
+                      since(now_us, told_us_) >= NEWS_US;
+    if (news) {
+        told_faults_ = status_.fault_bits;
+        told_doubt_ = status_.horizon_degraded;
+        told_us_ = now_us;
+    }
+    if (news || !link_status_started_ || since(now_us, link_status_us_) >= LINK_STATUS_INTERVAL_US) {
         link_status_started_ = true;
         link_status_us_ = now_us;
         send_status(now_us);
@@ -179,9 +193,9 @@ void Link::update(uint64_t now_us, const Status &status)
     if (system_id_ == 0) {
         return;
     }
-    if (!heartbeat_started_ || since(now_us, heartbeat_us_) >= HEARTBEAT_INTERVAL_US) {
+    if (news || !heartbeat_started_ || since(now_us, heartbeat_us_) >= HEARTBEAT_INTERVAL_US) {
         // Keep the average at 1 Hz unless a whole beat was missed.
-        const bool late = !heartbeat_started_ || since(now_us, heartbeat_us_) >= 2 * HEARTBEAT_INTERVAL_US;
+        const bool late = news || !heartbeat_started_ || since(now_us, heartbeat_us_) >= 2 * HEARTBEAT_INTERVAL_US;
         heartbeat_us_ = late ? now_us : heartbeat_us_ + HEARTBEAT_INTERVAL_US;
         heartbeat_started_ = true;
         uint8_t heartbeat[HEARTBEAT_SIZE];
@@ -194,7 +208,7 @@ void Link::update(uint64_t now_us, const Status &status)
     if (told_travel_ && status_.mounting != Mounting::UNKNOWN && told_inverted_ != (status_.mounting == Mounting::INVERTED)) {
         send_information(now_us);
     }
-    if (status_interval_us_ && since(now_us, status_sent_us_) >= status_interval_us_ && pose_fresh(now_us)) {
+    if (status_interval_us_ && since(now_us, status_sent_us_) >= status_interval_us_ && attitude_reportable(now_us)) {
         status_sent_us_ = now_us;
         send_attitude_status(Priority::TELEMETRY, now_us);
     }
@@ -441,6 +455,9 @@ void Link::write_setting(const uint8_t *payload, size_t size, uint64_t now_us)
         write_reply_[20] = result;
         put_float(write_reply_ + 21, param.value);
         has_write_reply_ = result == APCAM_GMCU_STORED;
+        if (has_write_reply_) {
+            status_.state = APCAM_GMCU_CHECKS;  // they may start again, and the next update() tells
+        }
     }
     send_private(Priority::REPLY, FLAG_REPLY, APCAM_GMCU_PARAM_WRITE, write_reply_, sizeof(write_reply_), now_us);
 }
@@ -583,8 +600,7 @@ void Link::siyi_request(const uint8_t *data, size_t size, Link_Source source, ui
     const uint8_t opcode = data[7];
     const uint8_t *payload = data + SIYI_HEADER_SIZE;
     const size_t length = size - SIYI_OVERHEAD;
-    const bool listens = status_.state == APCAM_GMCU_READY || status_.state == APCAM_GMCU_ACTIVE;
-    const uint8_t received = motion_allowed() && listens ? 1 : 0;
+    const uint8_t received = accepts(source, now_us) ? 1 : 0;
 
     switch (opcode) {
     case SDK_RATE:
@@ -957,7 +973,7 @@ Mav_Result Link::run_command(uint16_t command, const uint8_t *payload, uint64_t 
             return Mav_Result::ACCEPTED;
         }
         if (message == static_cast<float>(Mavlink_Id::GIMBAL_DEVICE_ATTITUDE_STATUS)) {
-            if (!pose_fresh(now_us)) {
+            if (!attitude_reportable(now_us)) {
                 return Mav_Result::TEMPORARILY_REJECTED;
             }
             send_attitude_status(Priority::REPLY, now_us);
@@ -1007,12 +1023,15 @@ void Link::send_information(uint64_t now_us)
     }
 }
 
+// Motors that are latched off are reported also without a pose: then with the last one and its own time.
 void Link::send_attitude_status(Priority priority, uint64_t now_us)
 {
     uint8_t payload[ATTITUDE_STATUS_SIZE];
     Status status = status_;
     status.limited_axes |= beyond_axes_;
-    encode_attitude_status(payload, status, static_cast<uint32_t>(status_.pose_us / 1000));
+    memcpy(status.angle_rad, last_pose_.angle_rad, sizeof(status.angle_rad));
+    memcpy(status.rate_rads, last_pose_.rate_rads, sizeof(status.rate_rads));
+    encode_attitude_status(payload, status, static_cast<uint32_t>(last_pose_.time_us / 1000));
     send_mavlink(priority, Mavlink_Id::GIMBAL_DEVICE_ATTITUDE_STATUS, payload, sizeof(payload), now_us);
 }
 
@@ -1043,20 +1062,17 @@ bool Link::rate_request(const uint8_t *payload, size_t size, Link_Source source,
 {
     Motion_Command command = make_command(Motion::RATE, source, now_us);
     command.axes = POINTING_AXES;
-    if (!stop_rates(payload, size) && size == 2 && status_.mounting == Mounting::UNKNOWN &&
-        rates_from_wire(static_cast<int8_t>(payload[0]), static_cast<int8_t>(payload[1]), Mounting::UPRIGHT,
-                        command.rate_rads)) {
-        start_request(source, now_us);
-        return true;
-    }
     if (size != 2 || !rates_from_wire(static_cast<int8_t>(payload[0]), static_cast<int8_t>(payload[1]),
                                       status_.mounting, command.rate_rads)) {
         count(counters_.malformed);
         return false;
     }
     if (command.rate_rads[PITCH_AXIS] == 0.0f && command.rate_rads[YAW_AXIS] == 0.0f) {
-        command = make_command(Motion::HOLD, source, now_us);
+        command = make_command(Motion::HOLD, source, now_us);  // also within the dead zone of a stick
         command.axes = POINTING_AXES;
+    } else if (status_.mounting == Mounting::UNKNOWN) {
+        start_request(source, now_us);
+        return true;
     }
     add_horizon(command);
     if (config_.stabilised && yaw_lock_) {
@@ -1084,6 +1100,14 @@ bool Link::preset_request(const uint8_t *payload, size_t size, Link_Source sourc
     return true;
 }
 
+// The one decision on a request: the reply tells it, and takeover carries it to the controller. Motors
+// start only for a request with takeover that asks for motion.
+bool Link::accepts(Link_Source source, uint64_t now_us) const
+{
+    return motion_allowed() && (status_.state == APCAM_GMCU_READY || status_.state == APCAM_GMCU_ACTIVE) &&
+           (source == Link_Source::VEHICLE || control_free(now_us));
+}
+
 // Who may take control from whom. The controller gives control to the source of the last
 // request that carries takeover, and polls or replies never carry it.
 // - The vehicle takes it at once with any request, a stop included.
@@ -1099,14 +1123,13 @@ void Link::submit(const Motion_Command &request)
         return;
     }
     Motion_Command command = request;
+    const bool accepted = accepts(command.source, command.receipt_us);
     if (command.source == Link_Source::VEHICLE) {
-        command.takeover = true;
         vehicle_request_us_ = command.receipt_us;
         has_vehicle_request_ = true;
-    } else {
-        command.takeover = command.motion != Motion::HOLD && control_free(command.receipt_us);
     }
-    if (command.source == Link_Source::VEHICLE || control_free(command.receipt_us)) {
+    command.takeover = accepted && (command.source == Link_Source::VEHICLE || command.motion != Motion::HOLD);
+    if (accepted) {
         beyond_axes_ = beyond_travel(command);
     }
     const uint8_t slot = index(command.source);

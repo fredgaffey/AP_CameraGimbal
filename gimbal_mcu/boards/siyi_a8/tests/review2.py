@@ -137,7 +137,36 @@ def fixed_request_during_save():
             count = sum(d[2] == "driven" for d in x.during)
             need(count == 0, f"{count} of 9 words written with motors driven")
         return run
-    found = forked(m, [("controller", asks(CONTROLLER)), ("fixed", asks(1))])
+
+    def starts(mode):
+        """How long after the request the motors are driven."""
+        def run(x):
+            began = x.time
+            x.put("motor_bench_request", mode)
+            x.run(1.0, until=lambda y: y.motors() == "driven")
+            need(x.motors() == "driven", "the request itself does nothing")
+            return x.time - began
+        return run
+
+    def asks_before(mode, lead):
+        """The start falls into the save. It may refuse the save, or the save delays it."""
+        def run(x):
+            x.put("motor_bench_request", mode)
+            x.run(lead / 1e6)
+            x.flight.private(PARAM_WRITE, path.parameter(1, "pitch_rate_max", 30.0))
+            x.during = []
+            x.program_us, x.chunk = 110, 20  # without this all words are written between two motor updates
+            x.run(0.003)
+            count = sum(d[2] == "driven" for d in x.during)
+            need(count == 0, f"{count} of {len(x.during)} words written with motors driven")
+            return len(x.during)
+        return run
+    modes = {"controller": CONTROLLER, "fixed": 1}
+    after = {k: forked(m, [(k, starts(mode))])[k] for k, mode in modes.items()}  # one by one: every part needs both
+    no_failures(after)
+    found = forked(m, [(k, asks(mode)) for k, mode in modes.items()]
+                   + [(f"{k}, save {early} us before the start", asks_before(mode, float(after[k]) - early))
+                      for k, mode in modes.items() for early in range(50, 1000, 50)])
     no_failures(found)
 
 

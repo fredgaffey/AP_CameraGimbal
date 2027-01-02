@@ -76,6 +76,10 @@ inline void add_pointing(const Pointing_Status &in, uint64_t pose_us, Status &ou
     if (in.horizon_degraded && out.health == HEALTH_OK) {
         out.health = HEALTH_DEGRADED;
     }
+    if (in.imu_railed) {  // named as on a bench, where it is a fault and stops the motors
+        out.fault_bits |= fault_bit(Fault::AXIS_INVALID);
+        out.mavlink_failure_flags |= 8U;
+    }
     out.earth_axes = (1U << ROLL_AXIS) | (1U << PITCH_AXIS);
     out.motion_mode = in.yaw_mode == Yaw_Mode::LOCK ? 0 : 1;
 }

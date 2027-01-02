@@ -36,7 +36,7 @@ struct Pointing_Status {
     Stabiliser_State state;
     Mount mount;
     bool aligned;              // targets can be accepted
-    bool horizon_degraded;     // roll and pitch may be off: long without trusted gravity
+    bool horizon_degraded;     // roll and pitch may be off: long without trusted gravity, or a sensor gives doubt
     float angle_rad[AXIS_COUNT];  // roll and pitch from the horizon, yaw from the vehicle
     float rate_rads[AXIS_COUNT];  // of the joints
     Yaw_Mode yaw_mode;
@@ -45,6 +45,7 @@ struct Pointing_Status {
     bool heading_held;         // a heading target is being corrected to the vehicle's heading
     uint8_t limited_axes;      // waiting at a joint limit for a target out of reach
     uint32_t sensor_faults;    // sensor_fault_bit() values
+    bool imu_railed;           // a word of the IMU stays at its rail. Alone it stops no motor in flight
     uint8_t implausible_axes;  // cannot arm: the encoder has shown no life, or a joint beyond its stop
 };
 

@@ -1747,7 +1747,7 @@ OFF = "    motor_off();\n    heater_output_kill();"
 PHASE_BC = "+ 4) = compares.axis[i].{};\n        reg16(FIRST[i] + 8) = compares.axis[i].{};"
 # name: (check that must fail, its variant, file, original text, defect)
 MUTANTS = {
-    "flight-timing-not-passed-on": ("path-pause", "flightrules", B + "board_profile.cpp", "    TIMING,\n", ""),
+    "flight-timing-not-passed-on": ("path-pause", "flightrules", B + "board_profile.cpp", "    TIMING,\n", "    Gimbal::Timing_Rule::BENCH,\n"),
     "flight-drives-blind": ("path-pause", "flightrules", B + "rules.h", "Gimbal::FLIGHT_LATE_MAX_US,", "1000000,"),
     "flight-resets-early": ("path-pause", "flightrules", B + "rules.h", "Gimbal::FLIGHT_PAUSE_MAX_US + 20000", "2000"),
     "slower-control": ("path-timing", "unlocked", B + "control.cpp", "    const uint32_t tick = tick_count();\n",
@@ -1854,7 +1854,7 @@ MUTANTS = {
     "imu-assumed-calibrated": ("calibrated-axes", "unlocked", B + "control.cpp", "imu.valid ? ALL_AXES : uint8_t{0}", "ALL_AXES"),
     "uncalibrated-not-reported": ("calibrated-axes", "unlocked", B + "control.cpp", "    published.uncalibrated_axes = output.uncalibrated_axes;\n", ""),
     "idle-fault-sticks": ("path-locked", "locked", B + "control.cpp", "++idle_fault_ms >= 1000", "false"),
-    "fault-clears-itself": ("path-fault-lasts", "flightrules", B + "control.cpp", "worked = worked || output.state == State::ACTIVE;", "worked = false;"),
+    "fault-clears-itself": ("path-fault-lasts", "flightrules", B + "control.cpp", "worked = output.state == State::ACTIVE || (worked && output.state == State::FAULT);", "worked = false;"),
     "gyro-delta-dropped": ("imu-calibration-equal", "locked", B + "storage.cpp", "(table ? 0x2CC : 0x04)", "(table ? 0x04 : 0x04)"),
     "identity-not-checked": ("damaged-frames", "unlocked", B + "sensors.cpp", "!intact || spi_receive[IDENTITY][1] != IMU_ID", "!intact"),
     "extra-byte-not-checked": ("damaged-frames", "unlocked", B + "sensors.cpp", "!intact || spi_receive[IDENTITY][1] != IMU_ID", "spi_receive[IDENTITY][1] != IMU_ID"),
@@ -1890,10 +1890,10 @@ MUTANTS = {
 
 
 def mutate(folder, path, old, new):
-    """A copy of the board sources, and of the core if it is there, with one deliberate defect."""
+    """A copy of the board sources, and of the shared ones if it is there, with one deliberate defect."""
     shutil.rmtree(folder, ignore_errors=True)
     source = folder / "source"
-    for part in ("boards/siyi_a8", "drivers") + (("core", "protocols") if path.startswith("core/") else ()):
+    for part in ("boards/siyi_a8", "drivers") + (("core", "protocols") if path.startswith(("core/", "protocols/")) else ()):
         shutil.copytree(SOURCE / part, source / part, ignore=shutil.ignore_patterns("tests"))
     text = (source / path).read_text()
     need(text.count(old) == 1 or old.startswith("#if"), f"defect no longer applies to {path}")

@@ -170,14 +170,16 @@ def main():
     suite = unittest.defaultTestLoader.loadTestsFromNames(MODULES)
     names = [test.id() for module in suite for group in module for test in group]
     names = list(dict.fromkeys(names))
+    part, parts = map(int, os.environ.get("UPDATER_PART", "1of1").split("of"))    # every so many checks
     with ThreadPoolExecutor(int(os.environ.get("A8_JOBS", os.cpu_count() or 1))) as pool:
-        jobs = [(name, pool.submit(run, name)) for name in names]
-        jobs += [(f"rule removed, {m[3]} fails: {m[1].strip()[:60]}", pool.submit(mutated, m))
+        jobs = [(name, run, name) for name in names]
+        jobs += [(f"rule removed, {m[3]} fails: {m[1].strip()[:60]}", mutated, m)
                  for m in MUTATIONS]
-        jobs += [(f"edited, no second transfer: {edit[0].strip()[:60]!r}", pool.submit(around, (edit,), False))
+        jobs += [(f"edited, no second transfer: {edit[0].strip()[:60]!r}", around, (edit,), False)
                  for edit in AROUND]
         jobs.append(("without the guard the same faults do reach a second transfer",
-                     pool.submit(around, UNGUARDED, True)))
+                     around, UNGUARDED, True))
+        jobs = [(name, pool.submit(*call)) for name, *call in jobs[part - 1::parts]]
         results = [(name, *job.result()) for name, job in jobs]
     failed = 0
     for name, passed, output in results:

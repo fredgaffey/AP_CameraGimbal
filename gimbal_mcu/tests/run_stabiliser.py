@@ -38,9 +38,9 @@ NEUTRALS = ("15,4080,2048", ",".join(str(random.randrange(4096)) for _ in range(
 # it answers within 120 + 3 * 40 = 240 us of its 250 us. This limit includes flash wait states.
 TICK_BUDGET_US = 120.0
 REVIEW = ("defects", "regressions", "reversed", "loop", "longrun 0.05", "healthy_start",
-          "estimator_cases", "pointing_cases", "status", "envelope 1 60", "envelope 400 30 i", "load_cases", "audit_cases", "control_cases", "properties")
+          "estimator_cases", "pointing_cases", "status", "envelope 1 30", "envelope 31 30", "envelope 400 30 i", "load_cases", "audit_cases", "control_cases", "properties")
 REVIEW2 = ("mismatch", "scale_step 1.022 0", "scale_step .978 0", "scale_step .975 1", "reject .97", "reject 1.0", "rollout 0",
-           "wrong_horizon 1.0 8 0", "wrong_horizon 1.008 8 0", "wrong_horizon 1.008 8 1", "start_moving", "orbit", "pause",
+           "wrong_horizon 1.0 8 0", "wrong_horizon 1.008 8 0", "wrong_horizon 1.008 8 1", "start_moving", "orbit 1 2", "orbit 1 12", "orbit 0 2", "orbit 0 12", "pause",
            "hold_level", "queue", "opposed 1 300")
 REVIEW_PROGRAMS = {program.split()[0] for program in REVIEW}
 # Everything else in review/. A file in neither list fails the run.
@@ -56,7 +56,7 @@ ALLOWED_UNDEFINED = re.compile(r"(round|sin|cos|tan|asin|atan2|fmin|fmax|fabs|co
 # name, file, old text, new text, scenario that must differ from stock, test case that must fail
 MUTATIONS = (
     ("flipped sign", "stabiliser.cpp", "q_v_[i] = allowed * (i == ROLL ? u : -u);", "q_v_[i] = allowed * u;", "tilts", "modes"),
-    ("swapped axes", "kinematics.cpp", "joint_rads[PITCH] = camera_rads.x + trig.sin_roll * yaw_rads;\n    joint_rads[ROLL]",
+    ("swapped axes", "kinematics.h", "joint_rads[PITCH] = camera_rads.x + trig.sin_roll * yaw_rads;\n    joint_rads[ROLL]",
      "joint_rads[ROLL] = camera_rads.x + trig.sin_roll * yaw_rads;\n    joint_rads[PITCH]", "tilts", "modes"),
     ("wrong gain", "stabiliser.cpp", "{2.0f, 0.1f, 2.8f, 4.5f, 5.0f}", "{2.2f, 0.1f, 2.8f, 4.5f, 5.0f}", "push", None),
     ("wrong derivative gain", "stabiliser.cpp", "{2.0f, 0.1f, 2.8f, 4.5f, 5.0f}", "{2.0f, 0.1f, 2.5f, 4.5f, 5.0f}", "push", None),
@@ -132,17 +132,21 @@ MUTATIONS = (
     ("strong correction for 10 s after the start", "estimator.h", "SETTLE_MS = 1000", "SETTLE_MS = 10000", None, "control_cases bank"),
     ("overload never stops", "controller.cpp", "load_.off() ? fault_bit(Fault::OVERLOAD) : 0U", "0U", None, "load_cases"),
     ("overload skips the neutral pose", "pointing.cpp", "if (output.recentre) {", "if (false) {", None, "load_cases"),
-    ("still yaw is a stuck encoder", "sensor_guard.cpp", "if (follows && flight_ && stuck) {", "if (false) {", None, "review2/orbit"),
+    ("still yaw is a stuck encoder", "sensor_guard.cpp", "if (follows && flight_ && stuck) {", "if (false) {", None, "review2/orbit 0 12 0"),
     ("turned while held is a stuck encoder", "sensor_guard.cpp", "((resumed || paused) && flight_)", "false", None, "review2/start_moving"),
     ("accelerometer's rest value fixed", "estimator.cpp", "reference_g_ = within(reference_g_ + gain", "reference_g_ = within(reference_g_ + 0.0f * gain", None, "estimator_cases"),
     ("wrong horizon never believed wrong", "estimator.cpp", "belief_ += dt_s * (wrong - belief_);", "belief_ = 0.0f;", None, "estimator_cases"),
     ("stop forgets LEVEL's target", "stabiliser.cpp", "(limited & axis_bit(PITCH))", "(state_ != Stabiliser_State::LEVEL && (limited & axis_bit(PITCH)))", None, "review2/hold_level"),
     ("vibration pulls the horizon", "estimator.cpp", "stock_ || starting || mean_norm_ < 0.5f ? length", "true ? length", None, "estimator_cases"),
     ("trials thrown against the stop", "monitor.cpp", "if (known_ && (at_limit ||", "if (false && (at_limit ||", None, "control_cases outward"),
+    ("doubt hidden when the attitude is lost", "pointing.cpp", "horizon_degraded = stabilised_.attitude_degraded;", "horizon_degraded = known && stabilised_.attitude_degraded;", None, "control_cases reported"),
+    ("lost gyro leaves the camera where it was", "stabiliser.cpp", "holding_ && !guard_.gyro_lost();", "holding_;", None, "control_cases railed"),
+    ("railed rate taken for a dead encoder", "stabiliser.cpp", "if (!guard_.gyro_railed()) {  // or", "if (true) {  // or", None, "control_cases railed"),
+    ("starts with a railed gyro", "pointing.cpp", "stabilised_.faults || unfit ?", "stabilised_.faults ?", None, "control_cases railed"),
     ("known motor tried once", "monitor.cpp", "WRONG_MAX = 4", "WRONG_MAX = 1", None, "control_cases jerk"),
     ("a joint at its limit is a stuck encoder", "stabiliser.cpp", "if (limited_axes_ && ((limited_axes_ & axis_bit(i)) || speed[i] < SENT_RADS)) {", "if (false) {", None, "control_cases waiting"),
     ("speed of a carried joint is a runaway", "controller.cpp", "faults |= !carried ? beyond : runaway ? driven : 0U;", "faults |= beyond;", None, "regressions violent-knock"),
-    ("lost attitude recentres", "stabiliser.cpp", "resume_ = !config_.stock_heading;", "resume_ = false;", None, "attitude-loss"),
+    ("lost attitude recentres", "stabiliser.cpp", "resume_ = !config_.stock_heading;", "resume_ = false;", None, "regressions attitude-loss"),
     ("yaw during a pause lost", "stabiliser.cpp", "yaw_turned_ + yaw_step;", "yaw_step;", None, "review2/pause"),
     ("refused command wins the queue", "pointing.cpp", "return command.source == held_.lease_source ||", "return true ||", None, "review2/queue"),
     ("reversed motor called known at once", "monitor.cpp", "moved_rad_ >= KNOWN_TRAVEL_RAD && now_us - started_us_ >= KNOWN_US", "true", None, "review2/opposed 1 300"),
