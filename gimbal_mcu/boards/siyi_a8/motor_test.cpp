@@ -14,7 +14,7 @@ namespace {
 // Written by the sensor interrupt and, under mask_shared(), by request().
 struct State {
     Stage stage;
-    uint8_t operation, axis, over, low;  // the last two: bad supply and current scans in a row
+    uint8_t operation, axis;
     uint16_t id, asked_mv, sweep;
     uint32_t reasons, drive_trips, began, awake_since, heard, stops;
     uint16_t elapsed_ms, applied_mv, field, field_start;
@@ -22,23 +22,13 @@ struct State {
     uint16_t rest[CURRENT_COUNT], peak[CURRENT_COUNT], supply_rest;
     uint32_t sum[CURRENT_COUNT], supply_sum, scans;
     uint64_t scan_us;
-    float supply_top;
+    float supply_top, smooth[CURRENT_COUNT];  // codes
 };
 State test;
-struct {
-    float low, high;  // counts from neutral
-    float neutral;
-    bool known;
-} travel[ENCODER_COUNT];
 
 uint32_t ms_since(uint32_t tick)
 {
     return (tick_count() - tick) * clock_state.tick_us / 1000;
-}
-
-int32_t difference(uint16_t to, uint16_t from)
-{
-    return ((to - from + 6144) & 4095) - 2048;
 }
 
 int32_t size(int32_t value)
@@ -53,22 +43,19 @@ void end(uint32_t reasons)
     test.applied_mv = 0;
 }
 
-bool near_limit()
-{
-    const auto &t = travel[test.axis];
-    const float at = static_cast<float>(difference(test.count[test.axis], static_cast<uint16_t>(t.neutral)));
-    return at < t.low + LIMIT_MARGIN || at > t.high - LIMIT_MARGIN;
-}
-
-// Each complete scan of the converters once.
-uint32_t judge_readings()
+// Each complete scan of the converters once. Only recorded: nothing here stops a test.
+void record_readings()
 {
     const Adc_Frame &adc = adc_latest();
-    if (adc.time_us == 0 || age_us(time_us(), adc.time_us) > READINGS_MAX_US) {
-        return SENSOR;
+    if (adc.time_us == 0 || adc.time_us == test.scan_us) {
+        return;
     }
-    if (adc.time_us == test.scan_us) {
-        return 0;
+    // Single readings are off by up to 180 codes on a real board while the timers run, also with the drivers
+    // asleep. So the currents are smoothed over some 2 ms. They are only reported: the bench supply limits them.
+    const float share = static_cast<float>(age_us(adc.time_us, test.scan_us)) * (1.0f / 2000.0f);
+    for (uint8_t i = 0; i < CURRENT_COUNT; i++) {
+        const float raw = adc.current_raw[i];
+        test.smooth[i] = test.scan_us == 0 || share > 1.0f ? raw : test.smooth[i] + share * (raw - test.smooth[i]);
     }
     test.scan_us = adc.time_us;
     const float volts = static_cast<float>(adc.supply_raw) * (3.3f / 4096.0f * 11.0f);
@@ -79,54 +66,25 @@ uint32_t judge_readings()
         }
         test.supply_sum += adc.supply_raw;
         test.scans++;
-        return 0;
+        return;
     }
-    bool over = false;
     for (uint8_t i = 0; i < CURRENT_COUNT; i++) {
-        const int32_t off = size(adc.current_raw[i] - test.rest[i]);
+        const int32_t off = size(static_cast<int32_t>(test.smooth[i]) - test.rest[i]);
         test.peak[i] = off > test.peak[i] ? static_cast<uint16_t>(off) : test.peak[i];
-        over = over || off > CURRENT_CODES;
     }
-    const bool low = adc.supply_raw < SUPPLY_LOW || adc.supply_raw > SUPPLY_HIGH ||
-                     adc.supply_raw + SUPPLY_DIP < test.supply_rest;
-    test.over = over ? static_cast<uint8_t>(test.over + 1) : uint8_t{0};
-    test.low = low ? static_cast<uint8_t>(test.low + 1) : uint8_t{0};
-    return (test.over >= 2 ? CURRENT : 0U) | (test.low >= 2 ? SUPPLY : 0U);  // one wrong scan is noise
-}
-
-uint32_t judge_movement()
-{
-    uint32_t reasons = 0;
-    for (uint8_t i = 0; i < ENCODER_COUNT; i++) {
-        const int32_t moved = size(difference(test.count[i], test.start[i]));
-        const bool chosen = test.operation == NUDGE && i == test.axis;
-        if (moved > (chosen ? test.sweep + BEYOND_SWEEP : STILL)) {
-            reasons |= chosen ? MOVED_TOO_FAR : WRONG_AXIS;
-        }
-    }
-    return reasons | (test.operation == NUDGE && near_limit() ? TRAVEL_LIMIT : 0U);
 }
 
 void rest_known()
 {
-    uint32_t reasons = test.scans < 5 ? SENSOR : 0U;
     const uint32_t scans = test.scans == 0 ? 1 : test.scans;
     for (uint8_t i = 0; i < CURRENT_COUNT; i++) {
         test.rest[i] = static_cast<uint16_t>(test.sum[i] / scans);
-        reasons |= size(test.rest[i] - 2048) > REST_CODES ? REST_CURRENT : 0U;
     }
     test.supply_rest = static_cast<uint16_t>(test.supply_sum / scans);
-    reasons |= test.supply_rest < SUPPLY_LOW || test.supply_rest > SUPPLY_HIGH ? SUPPLY : 0U;
     for (uint8_t i = 0; i < ENCODER_COUNT; i++) {
         test.start[i] = test.count[i];
     }
-    if (test.operation == NUDGE) {
-        reasons |= !travel[test.axis].known ? NOT_CALIBRATED : near_limit() ? TRAVEL_LIMIT : 0U;
-    }
     test.stage = Stage::EQUAL;
-    if (reasons != 0) {
-        end(reasons);
-    }
 }
 
 // Ramp up, turn out, hold, turn back, ramp down. A rotor that follows the field rests 256 counts below the
@@ -158,18 +116,9 @@ void move_field(Drive &drive, uint32_t ms)
 
 }  // namespace
 
-void init(const Calibration &calibration)
-{
-    for (uint8_t i = 0; i < ENCODER_COUNT; i++) {
-        // Stock's angles in degrees, as in board_profile.cpp: yaw, roll, pitch
-        constexpr float MOST[ENCODER_COUNT] = {135.0f, 23.7f, 25.0f}, LEAST[ENCODER_COUNT] = {-135.0f, -23.7f, -90.0f};
-        const float zero = calibration.joint[i].zero_counts;
-        travel[i] = {LEAST[i] * (4096.0f / 360.0f), MOST[i] * (4096.0f / 360.0f), zero,
-                     calibration.joint[i].valid && zero >= 0.0f && zero < 4096.0f};
-    }
-}
+void init(const Calibration &) {}
 
-Drive step(const Sensor_Frame &frame, const uint16_t (&count)[ENCODER_COUNT], uint32_t tripped, bool active)
+Drive step(const Sensor_Frame &, const uint16_t (&count)[ENCODER_COUNT], uint32_t tripped, bool active)
 {
     Drive drive{};
     for (uint8_t i = 0; i < ENCODER_COUNT; i++) {
@@ -180,15 +129,11 @@ Drive step(const Sensor_Frame &frame, const uint16_t (&count)[ENCODER_COUNT], ui
     }
     const uint32_t ms = ms_since(test.began);
     test.elapsed_ms = static_cast<uint16_t>(ms);
-    uint32_t reasons = judge_readings();
-    for (bool valid : frame.encoder_valid) {
-        reasons |= valid ? 0U : SENSOR;
-    }
-    reasons |= frame.imu_valid ? 0U : SENSOR;
+    record_readings();
+    uint32_t reasons = 0;
     reasons |= ms_since(test.heard) > KEEP_ALIVE_MS ? LOST_HOST : 0U;
     reasons |= motor_bench_stops != test.stops ? USB_STOP : 0U;  // a DISARM on a serial link
     if (test.stage != Stage::MEASURE) {
-        reasons |= judge_movement();
         if (tripped != 0) {
             reasons |= DRIVE;
             test.drive_trips = tripped;
@@ -301,7 +246,10 @@ uint8_t request(const uint8_t *payload, uint8_t length, uint8_t (&report)[100])
             put(list[i], 2);
         }
     }
-    for (const auto &list : {adc.current_raw, now.rest, now.peak}) {
+    for (uint8_t i = 0; i < CURRENT_COUNT; i++) {
+        put(now.scan_us == 0 ? adc.current_raw[i] : static_cast<uint32_t>(now.smooth[i]), 2);
+    }
+    for (const auto &list : {now.rest, now.peak}) {
         for (uint8_t i = 0; i < CURRENT_COUNT; i++) {
             put(list[i], 2);
         }

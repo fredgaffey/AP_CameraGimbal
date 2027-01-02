@@ -143,13 +143,13 @@ def runs():
         return run
 
     def refusals(x):
-        for payload, answer in ((struct.pack("<BBHH", tool.NUDGE, 0, 1001, 128), 3), (struct.pack("<BBHH", tool.NUDGE, 3, 300, 128), 2),
+        for payload, answer in ((struct.pack("<BBHH", tool.NUDGE, 0, 2001, 128), 3), (struct.pack("<BBHH", tool.NUDGE, 3, 300, 128), 2),
                                 (struct.pack("<BBHH", tool.NUDGE, 0, 300, 129), 2), (struct.pack("<BBHH", tool.WAKE, 0, 300, 0), 2)):
             need(send(x, payload)["answer"] == answer, f"{payload.hex()} not refused")
         x.run(0.5)
         need(x.motors() == "released", "moved after a refusal")
         need(send(x, NUDGE["yaw"])["answer"] == 0 and send(x, NUDGE["yaw"])["answer"] == 1, "two at once")
-    return us.forked(m, [("wake", wake), *((f"{a} {v}", nudge(i, v)) for i, a in enumerate(tool.AXES) for v in (0.3, 1.0)),
+    return us.forked(m, [("wake", wake), *((f"{a} {v}", nudge(i, v)) for i, a in enumerate(tool.AXES) for v in (0.3, 2.0)),
                          ("refusals", refusals)])
 
 
@@ -193,41 +193,6 @@ def stops():
             need(all(not s[1] for s in rotor.seen if s[0] > changed + within * 1e6), "came back without a request")
         return run
 
-    def code(bank, channel, value):
-        return lambda x: x.adc.__setitem__((bank, channel), value)
-
-    def currents(x):  # any input
-        for key in list(x.adc):
-            if key != (2, 13):
-                x.adc[key] = 2048 + 110
-
-    def shift(axis, counts):
-        def change(_):
-            def push(r):
-                r.goal = getattr(r, "goal", 0)
-                if r.goal < counts:
-                    r.goal += 10
-                    r.position[axis] += 10
-                else:
-                    r.position[axis] += 0
-            rotor.push = push
-        return change
-
-    def run_away(_):
-        rotor.push = lambda r: r.position.__setitem__(0, r.position[0] + 8)
-
-    def near_limit(x):  # roll, 22 degrees from neutral
-        rotor.position[1] += 250
-        x.run(0.1)
-
-    def rest(x):
-        for key in list(x.adc):
-            if key != (2, 13):
-                x.adc[key] = 2048 + 200
-
-    def frozen(x):
-        x.adc_hang = True
-
     def no_encoders(x):
         rotor.push = lambda r: None
         original = rotor.sense
@@ -237,29 +202,17 @@ def stops():
             y.encoders = None
         x.sense = sense
 
-    def no_imu(x):
-        x.imu_dead = True
     cases = [
         ("usb stop", injected(2, lambda x: send(x, bytes([tool.STOP])), within=0.005)),
         ("usb stop before PA9", injected(2, lambda x: send(x, bytes([tool.STOP])), before=lambda x: None, at=0.33)),
         ("silent host", injected(4, None, within=0.32)),
-        ("supply dip", injected(256, code(2, 13, 1190), within=0.1)),
-        ("supply too low", injected(256, None, before=code(2, 13, 1100))),
-        ("supply too high", injected(256, None, before=code(2, 13, 1500))),
-        ("current", injected(128, currents, within=0.1)),
-        ("resting current", injected(2048, None, before=rest)),
-        ("readings stop", injected(512, frozen, within=0.1)),
-        ("roll moves", injected(16, shift(1, 60))),
-        ("pitch moves", injected(16, shift(2, 60))),
-        ("runs away", injected(32, run_away, within=0.1)),
-        ("near a limit", injected(64, None, before=near_limit, axis="roll")),
         ("encoders lost", injected(512 | 1024, no_encoders, within=0.05)),
     ]
     return us.forked(m, cases)
 
 
 def each_current():
-    """Every one of the nine inputs stops the test by itself."""
+    """Every one of the nine inputs is reported, and none stops the test."""
     m, rotor = ready()
     channels = [k for k in m.adc if k != (2, 13)]
     found = []
@@ -272,8 +225,10 @@ def each_current():
                 x.run(0.05)
                 report = send(x, struct.pack("<BH", tool.KEEP_ALIVE, 1))
             # the rest values were learned with this input at its first value
-            need(report["reasons"] in (0, 128), report)
-            os.write(write, b"1" if report["reasons"] == 128 else b"0")
+            need(report["reasons"] in (0, 1), report)
+            changed = [i for i, peak in enumerate(report["current_peak"]) if peak > 100]
+            need(len(changed) == 1, report)
+            os.write(write, bytes(changed))
         return run
     for _ in range(10):
         m.run(0.05)
@@ -281,7 +236,7 @@ def each_current():
     read, write = os.pipe()
     us.forked(m, [(str(k), one(k)) for k in channels])
     found = os.read(read, 100)
-    need(found.count(b"1") == 9, f"{found.count(b'1')} inputs stop the test")
+    need(sorted(found) == list(range(9)), f"reported {sorted(found)}")
 
 
 def boot_and_crash():

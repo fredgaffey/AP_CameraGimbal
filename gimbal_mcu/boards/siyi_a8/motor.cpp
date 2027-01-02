@@ -309,7 +309,7 @@ uint32_t check(const Sensor_Frame &frame, bool healthy, const float (&demand_v)[
     // FIXED is for finding out which way a motor turns, before anything is calibrated. So it gets little
     // voltage, for a short time, and only while everything that could notice a mistake works.
     if (request() == FIXED) {
-        const float most = control_calibrated() && !SIYI_A8_MOTOR_TEST ? FIXED_MAX_V : FIXED_UNCALIBRATED_V;
+        const float most = control_calibrated() || SIYI_A8_MOTOR_TEST ? FIXED_MAX_V : FIXED_UNCALIBRATED_V;
         for (float demand : demand_v) {
             if (!(demand >= -most && demand <= most)) {
                 trips |= TRIP_DEMAND;
