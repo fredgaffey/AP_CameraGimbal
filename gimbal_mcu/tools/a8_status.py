@@ -4,7 +4,7 @@
     a8_status.py status                 what runs, its health and each link
     a8_status.py measure --out FILE     samples of every sensor, and all encoder registers
 
-NEVER TRIED ON HARDWARE. It sends only questions, and only to the replacement firmware. Nothing
+Tried on one real gimbal. It sends only questions, and only to the replacement firmware. Nothing
 it sends can write flash, an encoder register or a motor output.
 
 KEEP THE MEASUREMENT FILE AND DO NOT PUBLISH IT. The encoder registers hold this unit's electrical

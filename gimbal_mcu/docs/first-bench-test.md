@@ -5,7 +5,7 @@ Follow this list from top to bottom. You do not need `install.md` for it.
 This replaces the gimbal MCU firmware with an image that **cannot move the motors**. It shows that the
 sensors, the links, USB recovery and the way back to stock work. It does not stabilize. Do not fly it.
 
-**(U)** marks what only a simulation has shown. No part of this has run on a gimbal.
+**(U)** marks what only a simulation has shown. Installing, reading the sensors and going back have since worked on one gimbal.
 
 ## Have ready
 

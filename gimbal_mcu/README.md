@@ -4,8 +4,17 @@ Replacement firmware for the motor controller of a camera gimbal. It stabilises 
 and talks to the camera and the autopilot. The first target is the SIYI A8 mini (Nations N32G4FR, Cortex-M4F,
 144 MHz). The camera's own computer runs separate software in [`camera_app/`](../camera_app).
 
-**It has never run on a real gimbal.** Everything below was tested in simulation and by running the built image in an
-emulator. The default A8 image cannot drive the motors.
+**The motor-locked image has run on one real A8 mini. No motor has been driven on hardware yet.** The rest was tested in
+simulation and by running the built image in an emulator. The default A8 image cannot drive the motors.
+
+Seen on that gimbal on 2 January 2027:
+
+* Installing over USB, going back to stock 0.4.12 over USB, also from the loader after crashes, and installing again.
+* The motion sensor, all three encoders, supply and current inputs give plausible readings. Each encoder moves with its joint
+  and counts the same way as the gyro. The camera's messages arrive.
+* The first image crashed about 18 times within some minutes, and its boot guard handed over to the loader as intended. One
+  crash record shows an interrupt that jumped to the code behind a sleep instruction. Without that instruction the next
+  image ran for more than 8 minutes until it was replaced.
 
 ## Layout
 
@@ -95,33 +104,15 @@ python3 gimbal_mcu/tools/a8_ui.py status         # also watch and record: the sa
 
 ## Known problems
 
-Found by independent reviews and the full test run. Each one is reproduced, and fixes are being written.
-
-Starting and stopping (`gimbal-mcu-audit-joined` has a case for each in `boards/siyi_a8/tests/audit_joined.py`)
-
-* A centre request during the start checks is refused, but starts the motors a moment later.
-* After a stop from the vehicle, the camera can take the motors within 2.2 s. The vehicle's reservation should last 5 s.
-* A joystick input too small to mean any speed starts the motors.
-* If the motion sensor resets while the motors are idle, its fault stays after it has recovered.
-* MAVLink does not show a DISARM that comes between two reports.
-
-Sensors
-
+* One start froze in the sensor set-up, with the image that crashed. The cause is not known, and it has not been seen since.
+* The sensor test that runs from RAM gets no answer from any sensor on the real board, though the installed image does.
 * If the motion sensor resets in flight, the motors go off.
-
-Links
-
-* Mounted upside down and controlled over SIYI's protocol, ArduPilot publishes a wrong camera direction. Use
-  MAVLink there.
-
-Simulation
-
-* All parameters of the simulated gimbal are invented. Comparisons with stock were made before its physics was
-  corrected, and need to be repeated.
-
-Tests
-
-* The full run on the joined code is not complete yet. Some tests of the tests fail in their own scripts.
+* Mounted upside down and controlled over SIYI's protocol, ArduPilot publishes a wrong camera direction. Use MAVLink there.
+* All parameters of the simulated gimbal are invented. Comparisons with stock were made before its physics was corrected,
+  and need to be repeated.
+* The encoder-aided attitude estimator, an algorithm by Pieter van Goor, is included but not connected to the motor control.
+* The last full test run was on an earlier state, `447dd39`: 844 of 860 cases passed. The faults it found are fixed, and the
+  cases near later changes were run again, but not the whole set.
 * Mutation testing of the core and links: 1,031 of 1,334 broken versions were noticed at first. Tests were added for 28
   of the others, and the rest are not sorted yet. The board code has not had this.
 

@@ -6,7 +6,7 @@
     a8_update.py install PACKAGE --stock FILE    dry run; add --write to install
     a8_update.py restore STOCK                   dry run; add --write to restore
 
-NEVER TRIED ON HARDWARE. See gimbal_mcu/docs/install.md.
+Tried on one real gimbal. See gimbal_mcu/docs/install.md.
 
 This file opens no port itself. The serial code is in a8_usb_serial.py, which is loaded only
 by main() when a command needs a device. Tests pass in a simulated bus instead.

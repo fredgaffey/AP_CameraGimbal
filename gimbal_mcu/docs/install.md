@@ -1,7 +1,7 @@
 # Install this project's firmware on an A8 mini, or go back to stock
 
-**Nobody has tried this on a real camera or gimbal.** The camera package was built once as a trial, but it has
-not run on a camera. The gimbal steps have only run in simulation. Do not use a gimbal you cannot afford to lose.
+**The gimbal steps have been tried on one real gimbal, the camera steps on none.** The camera package was built once as a trial, but it has
+not run on a camera. Do not use a gimbal you cannot afford to lose.
 
 **There is no release package for the gimbal yet.** The only one has `motors-locked` in its name and is for
 a bench test. Step 1 works with it, and then sends you to the bench test.
