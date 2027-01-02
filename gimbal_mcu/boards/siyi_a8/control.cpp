@@ -43,6 +43,7 @@ Output answer;        // the one with the result of command, until it is reporte
 bool answered;
 bool worked;         // ACTIVE since the last cleared fault or disarm
 uint32_t idle_fault_ms;
+volatile uint32_t unsafe_ms;  // since the last fault in UNSAFE, counted down
 
 // Written by control
 Protocol::Status published;
@@ -96,6 +97,21 @@ void clear_idle_fault()
         idle_fault_ms = 0;
         pointing.clear_fault();
     }
+}
+
+// Faults of sensors, timing and program, which forbid a debugger's fixed demand as well. The others are of
+// the motors and joints, and such a demand is there to look into them.
+constexpr uint32_t UNSAFE = fault_bit(Fault::CONFIG) | fault_bit(Fault::TIME_REVERSED) | fault_bit(Fault::TIME_EARLY) |
+                            fault_bit(Fault::DEADLINE_MISSED) | fault_bit(Fault::SAMPLE_FUTURE) |
+                            fault_bit(Fault::SAMPLE_REVERSED) | fault_bit(Fault::SAMPLE_STALE) |
+                            fault_bit(Fault::AXIS_INVALID) | fault_bit(Fault::NON_FINITE) | fault_bit(Fault::CONTROL) |
+                            fault_bit(Fault::SENSOR_MISMATCH);
+
+// An idle fault is cleared every second and comes back once the sensors are judged again. That gap must
+// not look safe.
+void watch_unsafe()
+{
+    unsafe_ms = (output.fault_bits & UNSAFE) != 0 || !profile_accepted ? 1500 : unsafe_ms - (unsafe_ms != 0 ? 1 : 0);
 }
 
 // Time in READY without a break before the motors may start. The core clears its counters with a
@@ -227,6 +243,7 @@ void integration_tick(uint64_t now_us, const Sensor_Frame &frame)
     const bool light = (steps & 3) == LIGHT_STEP;
     bool pass = false;
     if (light) {
+        watch_unsafe();
         clear_idle_fault();
         decide_arming();
         pass = has_command && !in_flight;
@@ -241,6 +258,16 @@ void integration_tick(uint64_t now_us, const Sensor_Frame &frame)
     if (light) {
         publish_status(now_us, frame.time_us);
     }
+}
+
+bool control_unsafe()
+{
+    return unsafe_ms != 0;
+}
+
+bool control_calibrated()
+{
+    return calibrated_axes == ALL_AXES;
 }
 
 Controller_Status integration_status()

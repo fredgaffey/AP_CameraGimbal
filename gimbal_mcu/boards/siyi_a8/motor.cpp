@@ -3,6 +3,7 @@
 // factory loader leaves it. The bench build (SIYI_A8_MOTOR_UNLOCK=1) drives the stock
 // registers, but only through the runtime gate below.
 #include "board.h"
+#include "control.h"
 #include "limits.h"
 #include "registers.h"
 #include "retained.h"
@@ -122,6 +123,7 @@ enum Trip : uint32_t {
     TRIP_DEMAND = 64,
     TRIP_EXPIRED = 128,
     TRIP_CONTROL_LATE = 256,  // control has not finished a step for 1 ms. Bench only
+    TRIP_CONTROLLER = 2048,   // FIXED only: the controller saw a sensor, timing or program fault
     TRIP_FRAME_LOST = 1024,   // sensor frames late or damaged, see RULES.lost_frames_max
     TRIP_STOPPED = 512,       // the controller itself stopped. No fault of the drive
 };
@@ -136,7 +138,8 @@ uint32_t off_seen;  // off_calls as the last update found it. motor_tick() only
 uint32_t current_calls, current_checks, current_hits;
 uint64_t readings_us;  // last good supply and current readings
 volatile bool current_limited;
-uint32_t peak_ticks;  // FIXED only
+uint32_t peak_ticks;
+uint32_t fixed_ticks;  // drive time of FIXED, less the rest since
 bool peak_limited;
 Motor_Demand latest;  // written by control under mask_shared()
 
@@ -234,7 +237,8 @@ float reduced(float volts)
 }
 
 // Stock's overload step: after 0.25 s above 4.5 V on an axis or 10 V in all, at most 2 V until no axis asks
-// for more. In controller mode the core's stabiliser has this rule, so this is for FIXED.
+// for more. The core's stabiliser has the same rule and acts first. This one also holds for every other
+// source of a demand, so it is 5 ms later.
 void limit_peak(const float (&demand_v)[ENCODER_COUNT])
 {
     float sum = 0.0f;
@@ -246,7 +250,7 @@ void limit_peak(const float (&demand_v)[ENCODER_COUNT])
         calm = calm && size <= Stock::REDUCED_V;
     }
     peak_ticks = above || sum > Stock::PEAK_SUM_V ? peak_ticks + 1 : 0;
-    peak_limited = !calm && (peak_limited || peak_ticks >= Stock::PEAK_TICKS);
+    peak_limited = !calm && (peak_limited || peak_ticks >= Stock::PEAK_TICKS + 20);
 }
 
 uint32_t check(const Sensor_Frame &frame, bool healthy, const float (&demand_v)[ENCODER_COUNT])
@@ -270,8 +274,21 @@ uint32_t check(const Sensor_Frame &frame, bool healthy, const float (&demand_v)[
             trips |= TRIP_DEMAND;
         }
     }
-    if (request() == FIXED && static_cast<int32_t>(motor_bench_deadline - tick_count()) <= 0) {
-        trips |= TRIP_EXPIRED;
+    // FIXED is for finding out which way a motor turns, before anything is calibrated. So it gets little
+    // voltage, for a short time, and only while everything that could notice a mistake works.
+    if (request() == FIXED) {
+        const float most = control_calibrated() ? FIXED_MAX_V : FIXED_UNCALIBRATED_V;
+        for (float demand : demand_v) {
+            if (!(demand >= -most && demand <= most)) {
+                trips |= TRIP_DEMAND;
+            }
+        }
+        if (static_cast<int32_t>(motor_bench_deadline - tick_count()) <= 0 || fixed_ticks >= FIXED_MAX_TICKS) {
+            trips |= TRIP_EXPIRED;
+        }
+        if (!frame.imu_valid || control_unsafe()) {
+            trips |= TRIP_CONTROLLER;
+        }
     }
     if (demand_late()) {
         trips |= TRIP_CONTROL_LATE;
@@ -447,6 +464,7 @@ void motor_tick(const Sensor_Frame &frame, bool healthy)
     const bool stopped = off_before != off_seen;  // since the last update
     off_seen = off_before;
     const uint32_t wanted = request();
+    fixed_ticks = stage == Stage::ACTIVE && wanted == FIXED ? fixed_ticks + 1 : fixed_ticks - (fixed_ticks != 0 ? 1 : 0);
     if (wanted != FIXED && wanted != CONTROLLER) {
         if (stage != Stage::RELEASED) {
             motor_off();
@@ -498,10 +516,8 @@ void motor_tick(const Sensor_Frame &frame, bool healthy)
         stage = Stage::TRIPPED;
         return;
     }
-    if (!follow) {
-        limit_peak(demand_v);
-    }
-    const bool limited = current_limited || (!follow && peak_limited);
+    limit_peak(demand_v);
+    const bool limited = current_limited || peak_limited;
     Compares compares;
     for (uint8_t i = 0; i < ENCODER_COUNT; i++) {
         demand_v[i] = limited ? reduced(demand_v[i]) : demand_v[i];

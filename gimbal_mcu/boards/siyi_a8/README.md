@@ -97,7 +97,8 @@ Stock also reads, controls and drives at 4 kHz. Neither firmware has a 10 kHz mo
 | First motion 2 V, held joint 2 V, for at most 60 s | `limits.h` | Stock's output in its start and stall states |
 | Time at 2 V or more: 174 s with flight rules | `limits.h` | Stock, 173.97 s from rest |
 | The same on a bench: 87 s | `limits.h`, `SUSTAINED_SHARE` | **Ours**: half of stock's time, for the first tests |
-| Above 4.5 V on an axis or 10 V in all for 0.25 s: 2 V | Core's stabiliser. `motor.cpp` for a debugger's fixed demand | Stock's overload step |
+| Above 4.5 V on an axis or 10 V in all for 0.25 s: 2 V | Core's stabiliser, and `motor.cpp` 5 ms later for any demand | Stock's overload step |
+| A debugger's fixed demand: 2 V, 1 V without calibration, 10 s | `limits.h` | **Ours** |
 | Current reading of 2823 raw in a third of 30 s: every axis down to 2 V, motors stay on | `motor.cpp` | Stock `[current_monitor]`. Its value in amperes is unknown |
 | No action at a low supply | `motor.cpp` | Stock, which only flags 10 V or less |
 | Motors off when a joint moves against its motor or its two sensors contradict each other, and the trial of a suspicious motor | `board_profile` | **Ours**: wrong wiring or a damaged sensor, which stock does not notice |
@@ -293,6 +294,10 @@ acknowledgement, and SIYI rate and centre requests are answered with 0.
    request from before it is void. Then write the demand, if it is fixed: `motor_bench_demand_v` for yaw, roll and
    pitch, and as `motor_bench_deadline` the `tick_count()` at which it ends.
 3. Write 1 to `motor_bench_request` for the fixed demand, or 2 for the controller. 0 stops.
+
+A fixed demand shows which way a motor turns. It may be 2 V, or 1 V until the IMU and all joints have a calibration,
+and lasts 10 s at most. Then the motor must rest for as long as it ran. It is refused, and stops, in any fault of a sensor,
+of the supply readings, of the timing or of the program, and for 1.5 s after it.
 
 `motor_trip_reasons` tells why it stopped, with the bits of `enum Trip` in `motor.cpp`.
 

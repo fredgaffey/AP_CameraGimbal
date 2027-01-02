@@ -29,6 +29,10 @@ constexpr uint32_t CURRENT_WINDOW = 30000;      // current_trip_window 0x0802E50
 // Ours, for the first tests: on a bench sustained load ends after half of stock's time.
 constexpr uint32_t SUSTAINED_SHARE = TIMING == Gimbal::Timing_Rule::BENCH ? 2 : 1;
 constexpr uint32_t SUSTAINED_OFF_US = Stock::SUSTAINED_OFF_MS * 1000 / SUSTAINED_SHARE;
+// Ours: a debugger's fixed demand, each at most as long as it rested before. Stock has 2 V for its own
+// calibration runs, and nothing for a board without calibration.
+constexpr float FIXED_MAX_V = Stock::REDUCED_V, FIXED_UNCALIBRATED_V = 1.0f;
+constexpr uint32_t FIXED_MAX_TICKS = 40000;  // 10 s
 constexpr uint32_t STALL_US = Stock::STALL_CHECKS * 250;
 
 }  // namespace Siyi_A8

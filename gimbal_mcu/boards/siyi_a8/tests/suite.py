@@ -24,6 +24,7 @@ from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UcError
 from unicorn.arm_const import UC_ARM_REG_BASEPRI, UC_ARM_REG_PC, UC_ARM_REG_PRIMASK, UC_ARM_REG_R0, UC_ARM_REG_SP
 
 import bus_cases
+import drive_cases
 import whole_path
 from machine import APP, ARM, COMPARES, FF, FLASH, MARKS, PHASES, READY, RETAINED, SETTINGS, STATE, Machine, PowerCut, \
     flash_image, symbols
@@ -319,8 +320,9 @@ def same_flight(faults, seconds):
 
     def fly(x, duration):
         def turn(y):
-            t = y.get("ticks")
+            t = y.get("ticks") - first_tick
             y.encoders = [(1000 + 7 * t) % 4096, (1200 + 3 * t) % 4096, (1400 + 5 * t) % 4096]
+        first_tick = x.get("ticks")
         x.at("tick_irq", turn)
         x.put("motor_bench_deadline", x.get("ticks") + 400000)
         x.compare_log, x.feeds, x.began = [], [], x.time
@@ -953,6 +955,23 @@ def active(variant="unlocked", demand=(2.0, -1.5, 1.0), loader=False):
     return m
 
 
+def drive(m, *volts):
+    """Any voltage, as the controller would ask for it. A debugger's own demand is limited to 2 V."""
+    def write(x):
+        for axis, v in enumerate(x.volts):
+            x.w32(x.names["latest"] + 4 * axis, struct.unpack("<I", struct.pack("<f", v))[0])
+        x.w32(x.names["latest"] + 12, 1)
+        x.w32(x.names["latest"] + 16, x.get("ticks"))
+    m.volts = volts
+    m.at("motor_tick", write)
+    if m.get("motor_bench_request") != 2:
+        m.put("motor_bench_request", 0)
+        m.run(0.01)
+        m.put("motor_bench_after", m.get("motor_bench_stops"))
+        m.put("motor_bench_request", 2)
+        m.run(0.01)
+
+
 def request(m):
     m.put("motor_bench_request", 0)
     m.run(0.01)
@@ -1354,13 +1373,16 @@ def motor_equal(part):
     """Original 0x0800E0F8 against this driver: every count, all axes, exact compares."""
     stock = stock_machine()
     m = active("bench")
+    drive(m, 1.0, 1.0, 1.0)
+    m.at("motor_tick", lambda x: x.put("peak_ticks", 0))  # its own case, in motor-trips
+    need(m.motors() == "driven", "controller demand")
     m.next_tick = None
     frame = 0x2000E000
     compared = 0
     for demand in DEMANDS[part::SPLIT]:
         for axis, word in enumerate((0x20001C14, 0x20001C10, 0x20001C0C)):
             stock.uc.mem_write(word, struct.pack("<f", demand))
-            m.put("motor_bench_demand_v", float(demand), axis)
+            m.w32(m.names["latest"] + 4 * axis, struct.unpack("<I", struct.pack("<f", demand))[0])
         for count in range(4096):
             raw = struct.pack("<3H", count, count + 1365 & 4095, count + 2730 & 4095)
             stock.uc.mem_write(0x20002770, raw)
@@ -1418,6 +1440,13 @@ def motor_trips():
     def encoders(value):
         return lambda x: setattr(x, "encoders", value)
     good = [1000, 1200, 1400]
+
+    def calm(value):
+        def run(x):
+            x.encoders = value
+            x.run(2.7)  # the controller forgets a sensor fault only after a while
+        return run
+
     def update(x):
         x.put("test_update_request", 1)
         need(x.run(0.05) is None and x.motors() == "driven", "loader request accepted while driving")
@@ -1439,19 +1468,17 @@ def motor_trips():
     def peak(volts, share):
         """Stock: 0.25 s above 4.5 V on an axis, or 10 V in all, is followed by at most 2 V."""
         def run(x):
-            x.put("motor_bench_deadline", x.get("ticks") + 400000)
-            for axis, v in enumerate(volts):
-                x.put("motor_bench_demand_v", v, axis)
+            drive(x, 1.0, 1.0, 1.0)
+            x.volts = volts
             x.run(0.23)
             full = spread(x)
             x.run(0.03)
             need(x.motors() == "driven" and abs(spread(x) / full - share) < 0.02, f"{spread(x)} of {full}")
             x.run(0.3)
             need(abs(spread(x) / full - share) < 0.02, "came back")
-            for axis in range(3):
-                x.put("motor_bench_demand_v", 1.0, axis)
+            x.volts = (1.0, 1.0, 1.0)
             x.run(0.01)
-            x.put("motor_bench_demand_v", volts[0], 0)
+            x.volts = volts
             x.run(0.05)
             need(spread(x) == full, "not free again")
         return run
@@ -1459,9 +1486,7 @@ def motor_trips():
     def current(code, limited):
         """Stock: 10 s in 30 s at the limit reduce every axis to 2 V, and nothing goes off."""
         def run(x):
-            x.put("motor_bench_deadline", x.get("ticks") + 400000)
-            for axis in range(3):
-                x.put("motor_bench_demand_v", 3.0, axis)
+            drive(x, 3.0, 3.0, 3.0)
             x.run(0.05)
             full = spread(x)
             adc(1, 7, code)(x)
@@ -1489,11 +1514,12 @@ def motor_trips():
         ("one axis above 4.5 V", peak((4.6, 0, 0), 2 / 4.6)), ("sum above 10 V", peak((3.5, 3.4, 3.2), 2 / 3.5)),
         ("just below both", peak((4.4, 3.0, 2.5), 1)),
         ("current", current(2823, True)), ("current below the limit", current(2822, False)),
-        ("encoder line low", trip(8, encoders([0, 0, 0]), encoders(good))),
-        ("encoder line high", trip(8, encoders(None), encoders(good))),
+        ("encoder line low", trip(8 | 2048, encoders([0, 0, 0]), calm(good))),
+        ("encoder line high", trip(8 | 2048, encoders(None), calm(good))),
         ("not a number", trip(64, lambda x: x.put("motor_bench_demand_v", float("nan"), 1),
                               lambda x: x.put("motor_bench_demand_v", 1.0, 1))),
-        ("demand over 10 V", trip(64, lambda x: x.put("motor_bench_demand_v", 10.5, 2))),
+        ("demand over 2 V", trip(64, lambda x: x.put("motor_bench_demand_v", -2.01, 2),
+                                 lambda x: x.put("motor_bench_demand_v", 2.0, 2))),
         ("permit withdrawn", trip(1, lambda x: x.put("motor_bench_permits", 7),
                                   lambda x: x.put("motor_bench_permits", 15))),
         ("demand expired", trip(128, lambda x: None, None, 1.1))])
@@ -1587,8 +1613,8 @@ CASES = {f.__name__.replace("_", "-"): (f,) for f in (
     heater_default_off, blocked_is_not_passed, page_wear, flash_refuses, injected_faults, stalls, watchdog_alone, heater_overrun, imu_faults, no_crystal,
     serial_and_adc, image_contract, image_end, motor_config, motor_one_writer, motor_trips, stock_limits,
     motor_sleep_option, host_logic)}
-CASES.update({name: (function,) for part in (whole_path, bus_cases) for name, function in part.CASES.items()})
-whole_path.S = bus_cases.S = sys.modules[__name__]
+CASES.update({name: (function,) for part in (whole_path, bus_cases, drive_cases) for name, function in part.CASES.items()})
+whole_path.S = bus_cases.S = drive_cases.S = sys.modules[__name__]
 for _place in ("startup", "clock_init", "sensors_init", "tick_irq", "control_irq", "uarts_poll"):
     for _how in ("crash", "hang"):
         CASES[f"early-{_how}-{_place}"] = (early_crash, _place, _how)
@@ -1667,7 +1693,11 @@ MUTANTS = {
     "limit-raised": ("stock-limits", "locked", B + "limits.h", "OUTPUT_MAX_V = 5.0f", "OUTPUT_MAX_V = 5.04f"),
     "flight-times-halved": ("stock-limits", "locked", B + "limits.h", "Timing_Rule::BENCH ? 2 : 1", "Timing_Rule::BENCH ? 2 : 2"),
     "start-demand-raised": ("stock-limits", "locked", B + "board_profile.cpp", "startup_demand = START_V / OUTPUT_MAX_V", "startup_demand = 0.5f"),
-    "peak-not-limited": ("motor-trips", "unlocked", B + "motor.cpp", "peak_ticks >= Stock::PEAK_TICKS", "peak_ticks >= 1100"),
+    "fixed-in-fault": ("fixed-limits", "unlocked", B + "motor.cpp", "!frame.imu_valid || control_unsafe()", "false"),
+    "fixed-between-faults": ("fixed-limits", "unlocked", B + "control.cpp", "? 1500 :", "? 1 :"),
+    "fixed-uncalibrated-2v": ("fixed-limits", "unlocked", B + "motor.cpp", "control_calibrated() ? FIXED_MAX_V : FIXED_UNCALIBRATED_V", "FIXED_MAX_V"),
+    "fixed-for-ever": ("fixed-limits", "unlocked", B + "motor.cpp", " || fixed_ticks >= FIXED_MAX_TICKS", ""),
+    "peak-not-limited": ("motor-trips", "unlocked", B + "motor.cpp", "peak_ticks >= Stock::PEAK_TICKS + 20", "peak_ticks >= 1200"),
     "current-not-limited": ("motor-trips", "unlocked", B + "motor.cpp", "current_limited = true;", "current_limited = false;"),
     "no-supply-check": ("motor-trips", "unlocked", B + "motor.cpp", "trips |= TRIP_SUPPLY;", ""),
     "pwm-mode-1": ("motor-config", "unlocked", B + "motor.cpp", "timer_setup(TIM3, 0, 0x7878", "timer_setup(TIM3, 0, 0x6868"),

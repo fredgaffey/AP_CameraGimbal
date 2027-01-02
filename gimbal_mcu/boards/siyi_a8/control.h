@@ -23,6 +23,8 @@ Gimbal::Protocol::Status control_status();
 
 // Between a true answer and control_apply() the controller does not start. False while it
 // is active or about to start, and in fault unless that is allowed.
+bool control_unsafe();      // a fault of sensors, timing or program now or just before. Any context
+bool control_calibrated();  // IMU and all joints
 bool control_reserve(bool in_fault = false);
 void control_apply(const Gimbal::Profile *changed);  // null: nothing changed
 
