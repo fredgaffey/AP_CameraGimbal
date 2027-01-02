@@ -2,7 +2,9 @@
 import os
 from pathlib import Path
 
-from .evidence import ROOT, Blocked
+from gimbal_mcu.sim import mujoco_build
+
+from .evidence import ROOT, Blocked, Skipped
 
 MCU = ROOT / "gimbal_mcu"
 ARM = os.environ.get("GIMBAL_ARM_PREFIX", "/opt/gcc-arm-none-eabi-10-2020-q4-major/bin/arm-none-eabi-")
@@ -15,6 +17,14 @@ HOST_MODES = {
 ARM_FLAGS = ["-mcpu=cortex-m4", "-mthumb", "-mfpu=fpv4-sp-d16", "-mfloat-abi=hard", "-Os", "-g",
              "-ffreestanding", "-ffunction-sections", "-fdata-sections", "-fcallgraph-info=su"]
 BOARD = {"pid_min": "sim_a8", "servo_min": "sim_two_axis", "pid_voltage": "sim_a8_voltage"}
+
+
+def mujoco():
+    """Options to compile sim/gimbal_plant.cpp. Without MuJoCo the task is skipped."""
+    try:
+        return mujoco_build.flags()
+    except mujoco_build.Missing as problem:
+        raise Skipped(str(problem)) from None
 
 
 def core_sources(algorithm, mcu=MCU):

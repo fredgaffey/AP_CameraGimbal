@@ -798,6 +798,11 @@ gimbal-mcu-review-test:
 	python3 -B -m gimbal_mcu.tests.review.differential 0 1500
 	python3 -B -m gimbal_mcu.tests.review.run fuzz 0 3000
 
+# The simulated gimbal against formulas, energy and momentum. Needs MuJoCo, see gimbal_mcu/README.md.
+.PHONY: gimbal-mcu-plant-test
+gimbal-mcu-plant-test:
+	python3 -B -m gimbal_mcu.tests.run_plant
+
 # Estimator, kinematics and stabilising control, compared with the stock control task.
 .PHONY: gimbal-mcu-stabiliser-test
 gimbal-mcu-stabiliser-test:

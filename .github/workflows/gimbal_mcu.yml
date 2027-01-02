@@ -42,8 +42,9 @@ jobs:
         run: |
           sudo ln -s ~/"$TOOLCHAIN" /opt/"$TOOLCHAIN"
           python3 -m venv ~/emulator
-          ~/emulator/bin/pip install -q unicorn==2.1.4
+          ~/emulator/bin/pip install -q unicorn==2.1.4 -r gimbal_mcu/sim/requirements.txt
           echo "GIMBAL_MCU_PYTHON=$HOME/emulator/bin/python" >> "$GITHUB_ENV"
+          echo "GIMBAL_MUJOCO=$HOME/emulator" >> "$GITHUB_ENV"
       - name: Run the quick set
         if: matrix.shard == 0
         run: python3 gimbal_mcu/tests/run_all.py --quick --results results.json

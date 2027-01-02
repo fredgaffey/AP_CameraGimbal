@@ -28,6 +28,8 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from gimbal_mcu.sim import mujoco_build  # noqa: E402
 BOARD = {"min": "sim_a8", "servo": "sim_two_axis", "voltage": "sim_a8_voltage"}
 ALGORITHM = {"min": "pid_min", "servo": "servo_min", "voltage": "pid_voltage"}
 CONTROLLER = ("controller", "profile", "trajectory", "monitor")
@@ -267,7 +269,7 @@ class Builder:
     def compile(self, program, source, out):
         target = out / (re.sub(r"\W", "_", source + "".join(program.flags)) + ".o")
         language = ["gcc", "-std=c11"] if source.endswith(".c") else ["g++", "-std=gnu++17", "-fno-exceptions", "-fno-rtti", "-fno-math-errno"]
-        done = subprocess.run([*language, "-O2", "-w", "-MMD", *program.flags, "-Iinclude", "-c", f"gimbal_mcu/{source}", "-o", target],
+        done = subprocess.run([*language, "-O2", "-w", "-MMD", *program.flags, *(mujoco_build.flags()[:2] if source.startswith("sim/gimbal_plant") else []), "-Iinclude", "-c", f"gimbal_mcu/{source}", "-o", target],
                               cwd=self.tree, capture_output=True, text=True)
         if done.returncode:
             raise Failure(done.stderr[:2000])
@@ -275,7 +277,8 @@ class Builder:
 
     def link(self, program, objects, out):
         target = out / program.name.replace("/", "-")
-        done = subprocess.run(["g++", "-O2", *(["-shared"] if program.shared else []), *objects, "-lm", "-o", target], capture_output=True, text=True)
+        done = subprocess.run(["g++", "-O2", *(["-shared"] if program.shared else []), *objects, *(mujoco_build.flags() if "sim/gimbal_plant.cpp" in program.sources else []),
+                               "-lm", "-o", target], capture_output=True, text=True)
         if done.returncode:
             raise Failure(done.stderr[:2000])
         return target

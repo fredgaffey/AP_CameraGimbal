@@ -42,6 +42,13 @@ class ResultTest(unittest.TestCase):
         code, report = self.outcome(lambda e: e.tool("no-such-compiler"))
         self.assertEqual((code, report["result"]), (1, "blocked"))
 
+    def test_optional_program_missing(self):
+        def body(task):
+            task.check("A", "ok", True)
+            raise evidence.Skipped("no MuJoCo")
+        code, report = self.outcome(body)
+        self.assertEqual((code, report["result"]), (2, "skipped"))
+
     def test_failed_check(self):
         code, report = self.outcome(lambda e: [e.check("A", "ok", True), e.check("A", "bad", False, 1, 2)])
         self.assertEqual((code, report["result"]), (1, "fail"))

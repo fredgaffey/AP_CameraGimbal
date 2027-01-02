@@ -16,6 +16,7 @@ from unicorn.arm_const import UC_ARM_REG_BASEPRI, UC_ARM_REG_PC, UC_ARM_REG_R12
 from machine import ARM, COMPARES, FF, FLASH, PENDSV, PRIORITY, SETTINGS, SPI, TICK, PowerCut, calibration, flash_image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
+from gimbal_mcu.sim import mujoco_build  # noqa: E402
 from gimbal_mcu.tests.count_instructions import cycles  # noqa: E402
 from sitl.gimbal_sim import A8_CAMERA_CPU, GIMBAL_MCU, a8_private_frame, parse_a8_private, parse_siyi, siyi_frame  # noqa: E402
 
@@ -37,12 +38,17 @@ def need(condition, message):
 
 
 def plant_library():
+    """Without MuJoCo nothing is built, and every Flight raises Missing."""
+    try:
+        mujoco = mujoco_build.flags()
+    except mujoco_build.Missing:
+        return
     target = S.BUILD / "plant_abi.so"
     sources = [S.SOURCE / p for p in ("boards/siyi_a8/tests/plant_abi.cpp", "sim/gimbal_plant.cpp", "drivers/commutation.cpp")]
     sources += [p for p in (S.SOURCE / "core").glob("*.cpp") if p.name != "servo_min.cpp"]
     temporary = target.with_suffix(f".{S.os.getpid()}")
     subprocess.run(["g++", "-std=c++17", "-O2", "-shared", "-fPIC", "-ffp-contract=off", "-DGIMBAL_ALGORITHM_PID_VOLTAGE",
-                    "-I", S.SOURCE, "-o", temporary, *sources, "-x", "c", S.SOURCE / "axis_pid.c"], check=True, stderr=subprocess.DEVNULL)
+                    "-I", S.SOURCE, "-o", temporary, *mujoco, *sources, "-x", "c", S.SOURCE / "axis_pid.c"], check=True, stderr=subprocess.DEVNULL)
     temporary.replace(target)
 
 
@@ -51,6 +57,7 @@ class Flight:
 
     def __init__(self, m, seed=3):
         self.m = m
+        mujoco_build.flags()
         self.library = ctypes.CDLL(str(S.BUILD / "plant_abi.so"))
         self.library.plant_new.restype = ctypes.c_void_p
         self.library.plant_q.restype = ctypes.c_float

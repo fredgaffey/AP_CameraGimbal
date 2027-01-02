@@ -18,6 +18,10 @@ class Blocked(Exception):
     """A prerequisite is missing."""
 
 
+class Skipped(Blocked):
+    """An optional program is not installed. The task has not passed."""
+
+
 def source_state():
     """Revision plus a hash over committed, edited and untracked relevant files."""
     def git(*args):
@@ -94,7 +98,9 @@ class Evidence:
     def finish(self, error=None):
         """Decide the result. Only a complete set of passing checks passes."""
         missing = sorted(self.required - {item["id"] for item in self.checks})
-        if isinstance(error, Blocked):
+        if isinstance(error, Skipped):
+            self.report["result"] = "skipped"
+        elif isinstance(error, Blocked):
             self.report["result"] = "blocked"
         elif error or missing or not self.checks or any(item["status"] != "pass" for item in self.checks):
             self.report["result"] = "fail"
@@ -110,7 +116,7 @@ class Evidence:
         if "error" in self.report:
             print("  " + self.report["error"])
         print(f"  {self.directory / 'report.json'}")
-        return 0 if self.report["result"] == "pass" else 1
+        return {"pass": 0, "skipped": 2}.get(self.report["result"], 1)
 
 
 def run_task(task, required, body):

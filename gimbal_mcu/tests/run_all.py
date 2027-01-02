@@ -20,6 +20,7 @@ import importlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -31,6 +32,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from gimbal_mcu.sim import mujoco_build  # noqa: E402
+os.environ.setdefault("GIMBAL_MUJOCO", str(ROOT / "build/mujoco"))    # some cases run in a copy without build/
 BOARD = ROOT / "gimbal_mcu/boards/siyi_a8/tests"
 CASE_FILE = Path(__file__).with_name("cases.json")
 DEFAULT_SECONDS = 60
@@ -57,6 +61,7 @@ COMMANDS = {
     "host/review-findings": (REVIEW + "run findings", ()),
     "host/review-differential": (REVIEW + "differential 0 1500", ()),
     "host/review-fuzz": (REVIEW + "run fuzz 0 3000", ()),
+    "host/plant": (MAKE + "gimbal-mcu-plant-test", ("mujoco",)),
     "updater/simulation": (MAKE + "gimbal-mcu-usb-test", ()),
     "updater/sd": (MAKE + "gimbal-mcu-sd-test", ("unicorn", "stock")),
     "updater/updater": (MAKE + "gimbal-mcu-updater-test", ("unicorn", "stock")),
@@ -88,6 +93,11 @@ def missing(need):
     if need == "renode":
         cached = Path.home() / ".cache/ardupilot/renode/selected.json"    # run.py looks there as well
         return None if shutil.which("renode") or os.environ.get("RENODE") or cached.is_file() else "no Renode"
+    if need == "mujoco":
+        try:
+            return mujoco_build.flags() and None
+        except mujoco_build.Missing as problem:
+            return str(problem)
     module = {"unicorn": "unicorn", "web": "playwright"}[need]
     python = PYTHON if need == "unicorn" else "python3"
     found = subprocess.run([python, "-c", f"import {module}"], capture_output=True)
@@ -160,7 +170,7 @@ def child_case(name, folder):
     try:
         status, detail = "passed", suite_cases[case]() or ""
     except BaseException as error:
-        status = "skipped" if type(error).__name__ == "Blocked" else "failed"
+        status = "skipped" if type(error).__name__ in ("Blocked", "Missing") else "failed"
         detail = str(error) if status == "skipped" else traceback.format_exc(limit=-3)
     trials = importlib.import_module("trials")
     checks = dict(made=trials.MADE, joint=trials.JOINT) if trials.PARTS > 1 else None
@@ -274,7 +284,7 @@ def run_case(name, seconds, builds):
             joint = [line[6:] for line in text.splitlines() if line.startswith("JOINT ")]
             if code == 0 and joint:
                 status, checks = "passed", json.loads(joint[-1])
-            elif code == 1 and "stabiliser: blocked" in text and "FAIL" not in text:
+            elif code in (1, 2) and re.search("stabiliser: (blocked|skipped)", text) and "FAIL" not in text:
                 status = "skipped"
             detail = f"exit {code}: {text[-3000:]}"
         elif name in COMMANDS:

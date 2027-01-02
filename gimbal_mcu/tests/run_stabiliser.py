@@ -176,11 +176,12 @@ def units(evidence=None):
             objects.append(out / f"{name}-{source.stem}.o")
             evidence.run([evidence.tool("g++"), *build.CXX_FLAGS, *build.WARNINGS, *flags, "-c", source, "-o", objects[-1]])
         tail = [MCU / path for path in ("sim/gimbal_plant.cpp", *sources)]
-        evidence.run([evidence.tool("g++"), "-std=gnu++17", "-Wall", "-Wextra", "-Werror", *flags, *objects, *tail, "-lm", "-o", target])
+        evidence.run([evidence.tool("g++"), "-std=gnu++17", "-Wall", "-Wextra", "-Werror", *flags, *objects, *tail, *build.mujoco(), "-lm", "-o", target])
         return target
 
     def link_chain(name, flags, mcu, strict=True):
         """Links, controller, stabiliser and plant in one program."""
+        mujoco = build.mujoco()
         gxx = evidence.tool("g++")
         place = out / f"{name}.d"
         place.mkdir()
@@ -191,8 +192,8 @@ def units(evidence=None):
         for source in [*checked, *others]:
             objects.append(place / f"{source.parent.name}-{source.stem}.o")
             warnings = [*build.CXX_FLAGS, *build.WARNINGS] if strict and source in checked else ["-std=gnu++17", "-Wall", "-Wextra"]
-            evidence.run([gxx, *warnings, *flags, VOLTAGE, "-I", MCU.parent / "include", "-c", source, "-o", objects[-1]])
-        evidence.run([gxx, *flags, *objects, "-lm", "-o", out / name])
+            evidence.run([gxx, *warnings, *flags, VOLTAGE, "-I", MCU.parent / "include", *mujoco[:2], "-c", source, "-o", objects[-1]])
+        evidence.run([gxx, *flags, *objects, *mujoco, "-lm", "-o", out / name])
         return out / name
 
     def link_review(name, mcu, target, folder="review"):
@@ -288,7 +289,7 @@ def units(evidence=None):
         everything = [copy / "core" / f"{unit}.cpp" for unit in CORE] + [copy / "sim/gimbal_plant.cpp"]
 
         def simple(kind, flags, source):
-            evidence.run([evidence.tool("g++"), "-std=gnu++17", *flags, *everything, copy / "tests" / source, "-lm", "-o", copy / kind])
+            evidence.run([evidence.tool("g++"), "-std=gnu++17", *flags, *everything, copy / "tests" / source, *build.mujoco(), "-lm", "-o", copy / kind])
             return copy / kind
         if case:
             words = case.split()
