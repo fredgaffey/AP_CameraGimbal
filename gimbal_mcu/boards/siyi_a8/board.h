@@ -230,6 +230,7 @@ struct Motor_Demand {
 void motor_demand(const Motor_Demand &demand);  // control, all or nothing
 enum class Motor_Follow : uint8_t { NO, ON_REQUEST, ON_COMMAND };
 Motor_Follow motor_follow();  // whether the controller may arm, and what for
+uint32_t motor_trip();        // why, as TRIP_ bits. For the log
 bool motor_tripped();         // the drive refused. A fault to the controller
 
 // Integration with the portable controller (control.cpp) and protocols (integration.cpp)

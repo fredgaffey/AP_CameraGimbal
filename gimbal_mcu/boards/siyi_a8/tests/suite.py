@@ -24,6 +24,7 @@ from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UcError
 from unicorn.arm_const import UC_ARM_REG_BASEPRI, UC_ARM_REG_PC, UC_ARM_REG_PRIMASK, UC_ARM_REG_R0, UC_ARM_REG_SP
 
 import bus_cases
+import logging_cases
 import whole_path
 from machine import APP, ARM, COMPARES, FF, FLASH, MARKS, PHASES, READY, RETAINED, SETTINGS, STATE, Machine, PowerCut, \
     flash_image, symbols
@@ -1561,7 +1562,7 @@ CASES = {f.__name__.replace("_", "-"): (f,) for f in (
     heater_default_off, blocked_is_not_passed, page_wear, flash_refuses, injected_faults, stalls, watchdog_alone, heater_overrun, imu_faults, no_crystal,
     serial_and_adc, image_contract, image_end, motor_config, motor_one_writer, motor_trips, stock_limits,
     motor_sleep_option, host_logic)}
-CASES.update({name: (function,) for part in (whole_path, bus_cases) for name, function in part.CASES.items()})
+CASES.update({name: (function,) for part in (whole_path, bus_cases, logging_cases) for name, function in part.CASES.items()})
 whole_path.S = bus_cases.S = sys.modules[__name__]
 for _place in ("startup", "clock_init", "sensors_init", "tick_irq", "control_irq", "uarts_poll"):
     for _how in ("crash", "hang"):
@@ -1581,6 +1582,12 @@ OFF = "    motor_off();\n    heater_output_kill();"
 PHASE_BC = "+ 4) = compares.axis[i].{};\n        reg16(FIRST[i] + 8) = compares.axis[i].{};"
 # name: (check that must fail, its variant, file, original text, defect)
 MUTANTS = {
+    "log-drives-a-motor": ("log-no-effect", "unlocked", "boards/siyi_a8/logging.cpp", "    passes++;\n",
+                           "    passes++;\n    if (asked) {\n        Motor_Demand d{};\n        d.tick = tick_count();\n        d.enabled = true;\n"
+                           "        d.voltage_v[0] = 0.01f;\n        motor_demand(d);\n    }\n"),
+    "log-not-kept": ("log-fault-and-reset", "unlocked", "drivers/black_box.cpp", "const bool kept = warm &&", "const bool kept = false && warm &&"),
+    "log-no-burst": ("log-fault-and-reset", "unlocked", "drivers/black_box.cpp", "frozen_ = !no_freeze_;", "frozen_ = false;"),
+    "log-silent": ("log-own-words", "unlocked", "boards/siyi_a8/logging.cpp", "severity >= 0 &&", "severity > 99 &&"),
     "flight-timing-not-passed-on": ("path-pause", "flightrules", B + "board_profile.cpp", "    TIMING,\n", ""),
     "flight-drives-blind": ("path-pause", "flightrules", B + "rules.h", "Gimbal::FLIGHT_LATE_MAX_US,", "1000000,"),
     "flight-resets-early": ("path-pause", "flightrules", B + "rules.h", "Gimbal::FLIGHT_PAUSE_MAX_US + 20000", "2000"),

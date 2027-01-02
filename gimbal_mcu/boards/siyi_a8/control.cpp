@@ -4,6 +4,7 @@
 
 #include "boot_guard.h"
 #include "board_profile.h"
+#include "logging.h"
 #include "retained.h"
 #include "rules.h"
 
@@ -230,11 +231,13 @@ void integration_tick(uint64_t now_us, const Sensor_Frame &frame)
     pointing.step(read_input(now_us, frame), pass ? &command : nullptr, output);
     in_flight = in_flight || pass;
     publish_demand(tick);
+    log_tick(frame, output);
     if (in_flight && output.command_result != Command_Result::NONE) {
         answer = output;
         answered = true;
     }
     if (light) {
+        log_control(now_us, frame, pointing, answered ? answer : output, answered ? &command : nullptr);
         publish_status(now_us, frame.time_us);
     }
 }

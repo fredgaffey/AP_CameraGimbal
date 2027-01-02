@@ -1165,9 +1165,58 @@ def parser_on_host():
 
 PARTS = 4
 SLOW = ("proof-", "healthy-", "unhealthy-", "not-proof", "not-constant", "updater-")     # these start first
+def tuning_stream():
+    """The tuning rig's stream: 200 frames a second with every sample once, which ends by itself and
+    resumes after a pause. Its cost is counted in instructions, without interrupts of higher priority."""
+    m = connected()
+    listing = subprocess.run([suite.whole_path.ARM + "nm", "-SC", suite.BUILD / (suite.PREFIX + "locked") / "app.elf"], capture_output=True, text=True, check=True)
+    entries = {int(x.split()[0], 16) & ~1: n for x in listing.stdout.splitlines()
+               for n in ("log_tick", "log_control", "requests_stream") if f"Siyi_A8::{n}(" in x}
+    need(len(entries) == 3, entries)
+    spent, active = {n: [] for n in entries.values()}, []
+
+    def count(u, pc, _size, _data):
+        if active and pc == active[-1][1] and len(m.stack) == active[-1][3]:
+            name, _, n, _ = active.pop()
+            spent[name].append(n)
+        if pc in entries:
+            active.append([entries[pc], u.reg_read(UC_ARM_REG_LR) & ~1, 0, len(m.stack)])
+        elif active and len(m.stack) == active[-1][3]:
+            active[-1][2] += 1
+    from unicorn.arm_const import UC_ARM_REG_LR
+    def read_for(seconds):
+        data, end = b"", m.time + seconds * 1e6
+        while m.time < end:
+            data += m.host.collect(20)
+        return data
+    hook = m.uc.hook_add(UC_HOOK_CODE, count)
+    m.host.send(proto.build_frame(0x73, b"\1"))
+    data = read_for(1.2)
+    m.uc.hook_del(hook)
+    frames = [p for c, p in replies(data) if c == 0x73]
+    need(190 <= len(frames) <= 201, f"{len(frames)} frames")
+    heads = [struct.unpack_from("<4B3IHh6H", p) for p in frames]
+    need(all(len(p) == 192 and h[:2] == (1, 5) for p, h in zip(frames, heads)), heads[0])
+    steps = [b[4] - a[4] for a, b in zip(heads, heads[1:])]
+    need(all(19 <= x <= 21 for x in steps) and abs(sum(steps) - 20 * len(steps)) < 3, f"ticks between frames {set(steps)}")
+    need(heads[-1][14] == 0 and heads[0][7] > 5000, f"{heads[-1]}")
+    accel = struct.unpack_from("<3h", frames[0], 32 + 6)
+    need(any(accel) and max(map(abs, accel)) < 6000, accel)
+
+    m.host.send(proto.build_frame(0x73, b"\1"))
+    need(m.run(0.6) is None, "reset")  # the computer hangs, then reads on
+    data = read_for(0.6)
+    late = [struct.unpack_from("<4B3IHh6H", p) for c, p in replies(data) if c == 0x73]
+    need(late and late[-1][14] > 200, f"lost samples not counted: {late[-1] if late else None}")
+    alive(m)
+    need(all(spent.values()), {n: len(x) for n, x in spent.items()})
+    return (f"{len(frames)} frames; instructions, median and most: "
+            + ", ".join(f"{n} {sorted(x)[len(x) // 2]} {max(x)}" for n, x in spent.items()))
+
+
 CASES = {f.__name__.replace("_", "-"): (f,) for f in (
     registers_match_stock, identity_matches_stock, control_requests_match_stock, link_matches_stock,
-    refuses_everything_else, status_report, suspend_and_resume, plug_and_unplug, packets, stalls_and_recovery,
+    refuses_everything_else, tuning_stream, status_report, suspend_and_resume, plug_and_unplug, packets, stalls_and_recovery,
     cut_short_requests, floods, never_reads, time_bound, entry_states, entry_when_healthy, entry_while_armed,
     entry_in_failing_units, flash_refuses, proof_cannot_be_written, set_interface, packet_buffers, driver_recovers, full_chain, parser_on_host,
     no_second_transfer_hazard, installer_contract)}
@@ -1188,6 +1237,8 @@ U, R, D = "boards/siyi_a8/usb.cpp", "boards/siyi_a8/usb_requests.cpp", "drivers/
 OFF = "    motor_off();\n    heater_output_kill();\n    for"
 SEND = "    if (configuration == 0 || !transmit.push(data, length)) {"
 MUTANTS = {
+    "stream-hides-loss": ("tuning-stream", "locked", "boards/siyi_a8/logging.cpp", "stream_lost + ready - 5", "stream_lost"),
+    "stream-never-ends": ("tuning-stream", "locked", "boards/siyi_a8/logging.cpp", "if (!within(stream_ticks, STREAM_US) || ready < 5)", "if (ready < 5)"),
     "wrong-vendor": ("identity-matches-stock", "locked", U, "64, 0x83, 0x04", "64, 0x84, 0x04"),
     "ready-word-kept": ("no-second-transfer-hazard", "locked", "boards/siyi_a8/boot_guard.cpp", "    erase_page(STATE_PAGE);\n    if (word(STATE_PAGE, 0) == READY_WORD) {\n        program(STATE_PAGE, 0, 0);\n    }\n    if (word(STATE_PAGE, 0) != READY_WORD) {", "    if (true) {"),
     "wrong-build-reply": ("installer-contract", "locked", R, "out.put(_build_id[i], 1);\n    }\n    out.put(unit", "out.put(_build_id[i + 1], 1);\n    }\n    out.put(unit"),

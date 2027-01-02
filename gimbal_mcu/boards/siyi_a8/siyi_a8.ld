@@ -28,6 +28,8 @@ SECTIONS
     .data : ALIGN(8) { _data_start = .; *(.data*) . = ALIGN(8); _data_end = .; } > RAM AT > FLASH
     _data_load = LOADADDR(.data);
     .bss (NOLOAD) : ALIGN(8) { _bss_start = .; *(.bss*) *(COMMON) . = ALIGN(8); _bss_end = .; } > RAM
+    /* Startup leaves it alone, and the loader was seen to: the last moments before a reset. */
+    .noinit (NOLOAD) : ALIGN(8) { *(.noinit*) } > RAM
     .retained (NOLOAD) : { KEEP(*(.retained)) } > RETAINED
     _image_end = LOADADDR(.data) + SIZEOF(.data);
     /DISCARD/ : { *(.comment) *(.ARM.attributes) }

@@ -76,6 +76,11 @@ Motor_Follow motor_follow()
     return Motor_Follow::NO;
 }
 
+uint32_t motor_trip()
+{
+    return 0;
+}
+
 bool motor_tripped()
 {
     return false;
@@ -387,6 +392,11 @@ Motor_Follow motor_follow()
         return Motor_Follow::NO;
     }
     return RULES.needs_request ? Motor_Follow::ON_REQUEST : Motor_Follow::ON_COMMAND;
+}
+
+uint32_t motor_trip()
+{
+    return stage == Stage::TRIPPED ? motor_trip_reasons : 0;
 }
 
 bool motor_tripped()

@@ -31,9 +31,11 @@ const Usb_Counters &usb_counters();
 
 // USB interrupt only. All or nothing. Never waits: a reply that does not fit is dropped.
 bool usb_send(const uint8_t *data, size_t length);
+size_t usb_room();  // bytes it would take now, 0 without a host
 
 // Request handling in usb_requests.cpp, called from the USB interrupt.
 void requests_init();
+void requests_stream();    // once a millisecond
 void requests_reset();     // the host went away: forget a partial request
 void requests_receive(const uint8_t *data, size_t length);
 bool requests_self_test();

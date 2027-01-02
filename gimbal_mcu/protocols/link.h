@@ -9,6 +9,7 @@
 #include "mavlink_device.h"
 #include "tx_queue.h"
 #include "types.h"
+#include "apcam/gimbal_mcu_log.h"
 
 namespace Gimbal {
 namespace Protocol {
@@ -31,6 +32,11 @@ public:
     // update(), which answers when the state has left ACTIVE.
     bool take_disarm();
 
+    // The log, apcam/gimbal_mcu_log.h. It is sent in the gaps that everything else leaves.
+    bool take_log_request(apcam_gmcu_log_request &request);
+    size_t log_frame(uint8_t *out, size_t capacity, const uint8_t *payload, size_t size);  // 0 unless the link is idle
+    void say(uint8_t severity, const char *text, uint64_t now_us);  // STATUSTEXT to the autopilot
+
     // Bytes the port may transmit now.
     size_t pull_camera(uint8_t *out, size_t capacity, uint64_t now_us);
     size_t pull_external(uint8_t *out, size_t capacity, uint64_t now_us);
@@ -44,6 +50,9 @@ public:
     const Tx_Counters &external_tx() const { return external_tx_.counters(); }
 
 private:
+    apcam_gmcu_log_request log_request_{};
+    bool log_wanted_{};
+
     struct Seen {
         uint64_t time_us;
         uint32_t key;

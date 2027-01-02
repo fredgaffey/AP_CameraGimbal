@@ -56,7 +56,7 @@ Stock also reads, controls and drives at 4 kHz. Neither firmware has a 10 kHz mo
   its next step. Nothing received later overtakes it.
 * **Timing budget.** In the worst case, when every fetch waits for flash, control may take 138 us and all
   interrupts of one 250 us tick together 203. `path-timing` fails if the estimate grows past either. It
-  counts instructions, so measure it on the part. It now gives 126 and 185. If control does miss a tick,
+  counts instructions, so measure it on the part. It now gives 130 and 192. If control does miss a tick,
   the overrun is counted, and a core that stays too slow turns the motors off.
 * **The camera must answer first.** No link can move a motor until the camera has answered message `6B/64`
   since the last reset. An older camera build never does, so with it the motors stay off.
@@ -162,6 +162,7 @@ frames. `usb.cpp` is the driver, `usb_requests.cpp` the requests.
 | `0x70` status, read only | Build, boot counts, reset cause, health of each link, faults: `gimbal_mcu/tools/a8_status.py` decodes it |
 | `0x71` measurements, read only | Encoders, IMU, supply, currents, PA9 level, tick timing |
 | `0x72` encoder registers, read only | All 32 of each encoder, as read twice at the start. The image cannot write one |
+| `0x73` tuning stream, `0x78` log, read only | Samples and events, [docs/logging.md](../../docs/logging.md) |
 | `0xB0` build and health | What `a8_update.py` needs to confirm an installation |
 | Anything else | `EE 00` |
 

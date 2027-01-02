@@ -123,6 +123,9 @@ public:
         return done;
     }
 
+    // Nothing is waiting or half sent.
+    bool idle() const { return remaining_ == 0 && reply_.empty() && forward_.empty() && telemetry_.empty(); }
+
     const Tx_Counters &counters() const { return counters_; }
 
 private:

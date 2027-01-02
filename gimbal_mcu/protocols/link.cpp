@@ -214,6 +214,31 @@ bool Link::take_command(uint64_t now_us, Motion_Command &command)
     }
 }
 
+bool Link::take_log_request(apcam_gmcu_log_request &request)
+{
+    const bool wanted = log_wanted_;
+    log_wanted_ = false;
+    request = log_request_;
+    return wanted;
+}
+
+size_t Link::log_frame(uint8_t *out, size_t capacity, const uint8_t *payload, size_t size)
+{
+    return camera_tx_.idle() ? build_a8(out, capacity, FLAG_PLAIN, private_sequence_++, APCAM_GMCU_LOG, payload, size) : 0;
+}
+
+void Link::say(uint8_t severity, const char *text, uint64_t now_us)
+{
+    if (system_id_ == 0 || !external_tx_.idle()) {
+        return;
+    }
+    uint8_t payload[51] = {severity};
+    for (size_t i = 0; i < 50 && text[i] != 0; i++) {
+        payload[1 + i] = static_cast<uint8_t>(text[i]);
+    }
+    send_mavlink(Priority::TELEMETRY, Mavlink_Id::STATUSTEXT, payload, sizeof(payload), now_us);
+}
+
 bool Link::take_disarm()
 {
     const bool wanted = disarm_wanted_;
@@ -246,7 +271,7 @@ void Link::camera_frame(const Frame &frame)
         count(counters_.malformed);
         return;
     }
-    if (command != APCAM_GMCU_HEALTH) {  // sent by itself, so it must not keep a lease alive
+    if (command != APCAM_GMCU_HEALTH && command != APCAM_GMCU_LOG) {  // sent by themselves, so they must not keep a lease alive
         alive(Link_Source::CAMERA, now_us);
     }
 
@@ -325,6 +350,14 @@ void Link::camera_frame(const Frame &frame)
             count(counters_.malformed);
         } else if (get_u32(payload) == config_.boot_id) {
             camera_answered_ = true;
+        }
+        return;
+    case APCAM_GMCU_LOG:
+        if (flags != FLAG_REQUEST || size != sizeof(log_request_) || payload[0] != APCAM_GMCU_LOG_LAYOUT) {
+            count(counters_.malformed);
+        } else {
+            memcpy(&log_request_, payload, sizeof(log_request_));
+            log_wanted_ = true;
         }
         return;
     case A8_STARTUP_14:  // meaning unknown, and the camera does not wait for a reply

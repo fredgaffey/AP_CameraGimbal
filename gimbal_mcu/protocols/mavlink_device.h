@@ -9,6 +9,7 @@ namespace Protocol {
 
 namespace Mavlink_Id {
 constexpr uint32_t HEARTBEAT = 0;
+constexpr uint32_t STATUSTEXT = 253;
 constexpr uint32_t ATTITUDE = 30;
 constexpr uint32_t COMMAND_INT = 75;
 constexpr uint32_t COMMAND_LONG = 76;

@@ -489,6 +489,7 @@ void frame_start()
         endpoint_set(DATA_OUT, RX_STATE, rx(VALID));
     }
     receive_waits = false;
+    requests_stream();
 }
 
 bool registers_ok()
@@ -570,6 +571,11 @@ bool usb_serviced()
 const Usb_Counters &usb_counters()
 {
     return counters;
+}
+
+size_t usb_room()
+{
+    return configuration == 0 ? 0 : transmit.space();
 }
 
 bool usb_send(const uint8_t *data, size_t length)

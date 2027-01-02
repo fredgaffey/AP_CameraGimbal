@@ -6,6 +6,7 @@
 #include "boot_guard.h"
 #include "control.h"
 #include "board_profile.h"
+#include "logging.h"
 #include "protocols/core_settings.h"
 #include "registers.h"
 #include "retained.h"
@@ -60,6 +61,7 @@ public:
         const bool changed = result == APCAM_GMCU_STORED && before.value != value;
         const Gimbal::Profile profile = core_.profile();
         control_apply(changed ? &profile : nullptr);
+        log_setting(index, value, result);
         return result;
     }
 
@@ -168,7 +170,11 @@ void transmit(uint64_t now_us)
 {
     uint8_t data[128];
     if (uart_wants_data(PORT_CAMERA)) {
-        uart_write(PORT_CAMERA, data, link.pull_camera(data, sizeof(data), now_us));
+        size_t size = link.pull_camera(data, sizeof(data), now_us);
+        if (size == 0) {
+            size = log_frame(data, sizeof(data), link, now_us);
+        }
+        uart_write(PORT_CAMERA, data, size);
     }
     if (uart_wants_data(PORT_EXTERNAL)) {
         uart_write(PORT_EXTERNAL, data, link.pull_external(data, sizeof(data), now_us));
@@ -181,6 +187,7 @@ void integration_init(const Calibration &calibration)
 {
     new (settings_memory) Board_Settings;
     const Gimbal::Profile profile = settings.begin();
+    log_init();
     control_init(calibration, profile);
 
     make_build_text();
@@ -227,6 +234,7 @@ void integration_poll(uint64_t now_us)
         attitude_us = link.attitude().receipt_us;
         control_vehicle(aircraft_attitude(link.attitude()));
     }
+    log_poll(now_us, link, status_now);
     transmit(now_us);
 #if SIYI_A8_USB_LOADER_ENTRY
     usb_loader_entry(now_us);

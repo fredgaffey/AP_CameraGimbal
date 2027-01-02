@@ -9,6 +9,7 @@
 //   other requests are refused with REFUSED. Bytes that are not a request get no answer
 #include <initializer_list>
 
+#include "logging.h"
 #include "../../drivers/pc_link.h"
 #include "board.h"
 #include "boot_guard.h"
@@ -58,6 +59,7 @@ __attribute__((section(".fwid"), used)) const Identity_Block identity_block = {
     &identity_block};
 static_assert(sizeof(Identity_Block) == 36, "identity block layout");
 
+constexpr uint8_t STREAM = 0x73, LOG = 0x78;  // read only, apcam/gimbal_mcu_log.h
 Gimbal::Pc_Link_Parser parser;
 uint32_t last_receive;
 uint16_t sequence;
@@ -294,6 +296,12 @@ void handle(const Gimbal::Pc_Link_Frame &frame)
         answer_measurements();
     } else if (frame.command == ENCODERS && frame.length == 0) {
         answer_encoder_registers();
+    } else if (frame.command == STREAM && frame.length == 1) {
+        log_stream_want();
+    } else if (frame.command == LOG && frame.length == 3) {
+        uint8_t payload[APCAM_GMCU_LOG_PAYLOAD];
+        const uint16_t from = static_cast<uint16_t>(frame.payload[1] | frame.payload[2] << 8);
+        answer(LOG, payload, log_read(frame.payload[0], from, payload));
     } else if (frame.command == BUILD && frame.length == 0) {
         answer_build();
     } else if (frame.command == UPDATE && frame.length >= 4) {
@@ -317,6 +325,20 @@ void requests_init()
 {
     hardware_id(identity);
     boots = boot_guard_counts();
+}
+
+// Once a millisecond
+void requests_stream()
+{
+    apcam_gmcu_bench out;
+    if (!log_stream_ready(out)) {
+        return;
+    }
+    uint8_t frame[sizeof(out) + 16];
+    const size_t size = Gimbal::pc_link_reply(frame, sizeof(frame), ++sequence, STREAM,
+                                              reinterpret_cast<const uint8_t *>(&out), sizeof(out));
+    // The rest of the queue stays free for answers
+    log_stream_sent(size != 0 && usb_room() >= size + 128 && usb_send(frame, size));
 }
 
 void requests_reset()
